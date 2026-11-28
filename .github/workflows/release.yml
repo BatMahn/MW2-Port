@@ -176,6 +176,12 @@ jobs:
           mkdir -p dist/MW2-Port
           sh scripts/check_release_binary.sh mw2.exe
           cp mw2.exe $SDL2_PREFIX/bin/SDL2.dll dist/MW2-Port/
+          i686-w64-mingw32-strip --strip-all dist/MW2-Port/SDL2.dll
+          i686-w64-mingw32-objdump -h dist/MW2-Port/mw2.exe dist/MW2-Port/SDL2.dll > windows-legacy-sections.txt
+          if grep -E '[[:space:]]\.(debug|zdebug)' windows-legacy-sections.txt; then
+            echo "Windows legacy release contains debug sections" >&2
+            exit 1
+          fi
           cp -r assets dist/MW2-Port/
           cp README.md CHANGELOG.md FOLDER_SETUP.md THIRD_PARTY.md LICENSE packaging/windows/README-legacy.txt dist/MW2-Port/
           cd dist && zip -r MW2-Port-${{ github.ref_name }}-windows-x86-legacy.zip MW2-Port

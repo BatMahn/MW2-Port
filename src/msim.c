@@ -4996,6 +4996,7 @@ typedef struct {
     struct qnode *qn; int nqn, capqn;
     int *qidx; int nqidx, capqidx;
     cell_t *ccell;
+    int *cglobal; int ncglobal;   /* moving objects and spheres that can reach beyond their grid cell */
 } terrain_t;
 
 static void cell_add(cell_t *c, int v)
@@ -5012,7 +5013,7 @@ static void terrain_free(terrain_t *t)
     free(t->wall);
     free(t->obj); free(t->obj_box); free(t->obj_sph); free(t->ocell); free(t->thing_of); free(t->stamp);
     for (i = 0; t->ccell && i < t->gw * t->gh; i++) free(t->ccell[i].idx);
-    free(t->ccell); free(t->co); free(t->cp); free(t->qn); free(t->qidx);
+    free(t->ccell); free(t->cglobal); free(t->co); free(t->cp); free(t->qn); free(t->qidx);
     free(t->dos_scenery); free(t->scenery_faces);
     free(t->mov); free(t->mov_box); free(t);
 }
@@ -5448,6 +5449,14 @@ static void clist_build(terrain_t *t, const mech3d *w, const int *seq, int nseq)
         c->root = r;
         for (b = 0; b < 4; b++) { int ch = qt_child(t, c, r, b); t->qn[r].ch[b] = ch; }
     }
+    /* Keep global candidates in the collision list's order. Terrain rebuilds refresh the index. */
+    int global_count = 0;
+    for (i = 0; i < t->nco; i++)
+        global_count += t->co[i].moving || t->co[i].type == 6;
+    t->cglobal = malloc((size_t)(global_count ? global_count : 1) * sizeof *t->cglobal);
+    if (t->cglobal)
+        for (i = 0; i < t->nco; i++)
+            if (t->co[i].moving || t->co[i].type == 6) t->cglobal[t->ncglobal++] = i;
     t->ccell = calloc((size_t)t->gw * (size_t)t->gh, sizeof *t->ccell);
     for (i = 0; t->ccell && i < t->nco; i++) {   /* each fixed entry in the cells its box covers (in list order) */
         const cobj_t *c = &t->co[i];
@@ -5614,11 +5623,15 @@ static int clist_near(const msim *s, float x0, float z0, float x1, float z1, int
                 }
             }
     }
-    for (k = 0; k < t->nco; k++)   /* the moving ones, and every sphere (its reach can pass its box) */
-        if ((t->co[k].moving || t->co[k].type == 6) && t->stamp[t->co[k].part] != t->stamp_now && cnt < n) {
-            t->stamp[t->co[k].part] = t->stamp_now;
-            out[cnt++] = k;
-        }
+    const int global_count = t->cglobal ? t->ncglobal : t->nco;
+    for (k = 0; k < global_count && cnt < n; k++) {
+        const int ci = t->cglobal ? t->cglobal[k] : k;
+        const cobj_t *c = &t->co[ci];
+        if (!t->cglobal && !c->moving && c->type != 6) continue;
+        if (t->stamp[c->part] == t->stamp_now) continue;
+        t->stamp[c->part] = t->stamp_now;
+        out[cnt++] = ci;
+    }
     for (a = 1; a < cnt; a++)   /* list order */
         for (b = a; b > 0 && out[b - 1] > out[b]; b--) { int q = out[b]; out[b] = out[b - 1]; out[b - 1] = q; }
     return cnt;

@@ -75,7 +75,12 @@ static void dos_scr(const float w[3], int o[2])
 static int dos_ebits(int b) { return ((int)(dos_vf(b, 12) + 0.5f) % 32) / 3; }
 
 /* ---- the vertex stage (world.vert) */
-static void vertex_stage(int vid, int i, wv *o)
+typedef struct {
+    int first_tri, end_tri;
+    float key;
+} dos_fog_cache;
+
+static void vertex_stage(int vid, int i, wv *o, dos_fog_cache *fog)
 {
     const float *a = g_v0 && (size_t)i < g_n0 ? g_v0 + (size_t)i * FPV : NULL;
     static const float Z[FPV];
@@ -131,9 +136,12 @@ static void vertex_stage(int vid, int i, wv *o)
         if (sc[0] * sc[0] + sc[1] * sc[1] + sc[2] * sc[2] > rr * rr || -sc[2] - sph[3] > F->u_far) { o->clip[0] = o->clip[1] = o->clip[2] = 2.0f; o->clip[3] = 1.0f; }
     }
     o->dkey = -1.0f;
-    if (F->u_dos != 0 && G.prog == RB_PROG_WORLD_DOS && g_sb) {   /* the DOS fog key: the polygon's farthest corner */
-        int t = vid / 3, k, c;
-        if (fabsf(dos_vf(vid, 0) - a[0]) + fabsf(dos_vf(vid, 2) - a[2]) < 0.01f) {
+    if (F->u_dos != 0 && F->u_dos_fogdist > 0.0f && G.prog == RB_PROG_WORLD_DOS && g_sb &&
+        fabsf(dos_vf(vid, 0) - a[0]) + fabsf(dos_vf(vid, 2) - a[2]) < 0.01f) {
+        /* Every triangle in a fan uses the same farthest corner. */
+        int tri = vid / 3;
+        if (tri < fog->first_tri || tri >= fog->end_tri) {
+            int t = tri, k, c;
             float km = -1e9f, w3[3];
             for (k = 0; k < 16 && t > 0; k++) { if (dos_ebits(3 * t) & 4) break; t--; }
             for (k = 0; k < 16; k++) {
@@ -141,8 +149,11 @@ static void vertex_stage(int vid, int i, wv *o)
                 for (c = 0; c < 3; c++) { float z; dos_vpos(b + c, w3); z = dos_camz(w3); if (z > km) km = z; }
                 if (dos_ebits(b) & 2) break;
             }
-            o->dkey = km;
+            fog->first_tri = t;
+            fog->end_tri = t + (k < 16 ? k + 1 : 16);
+            fog->key = km;
         }
+        o->dkey = fog->key;
     }
     mat4v(F->u_view, p, q);
     memcpy(o->viewpos, q, sizeof o->viewpos);
@@ -616,6 +627,10 @@ static int dos_gouraud_spans(const wv *v0, int lev)
 {
     const float g = ((float)lev + 1.0f) / 16.0f;
     const int s0 = v0->texsel - 1, vpo_x = (int)G.F.u_vpo[0], vpo_y = (int)G.F.u_vpo[1], vph = (int)G.F.u_vp[1];
+    const int xmin = G.vp[0], xmax = xmin + G.vp[2];
+    const int ybase = vph - 1 + vpo_y;
+    const int ymin = ybase - (G.vp[1] + G.vp[3] - 1);
+    const int ymax = ybase - G.vp[1];
     int V[20][2], CF[20], I[20], m = 0, t, top = 0, ybot, y, i;
     float pa = 0, pb = 0, pc = 0;   /* NDC z = pa x + pb y + pc */
     if (s0 < 0 || !g_sb || !g_pal_ok) return 0;
@@ -636,6 +651,15 @@ static int dos_gouraud_spans(const wv *v0, int lev)
         if (last) break;
     }
     if (m < 3) return 0;
+    ybot = V[0][1];
+    for (i = 1; i < m; i++) {
+        if (V[i][1] <= V[top][1]) top = i;
+        if (V[i][1] > ybot) ybot = V[i][1];
+    }
+    if (ybot < ymin || V[top][1] > ymax || ybot - V[top][1] > 4096) {
+        g_lastpoly = s0;
+        return 1;
+    }
     {   /* the depth plane from the vertex stage's corners (the cockpit's ranks included) */
         float X[20], Y[20], Z[20], best = 0;
         int n = 0, a, b, c;
@@ -659,12 +683,10 @@ static int dos_gouraud_spans(const wv *v0, int lev)
                 }
     }
     g_lastpoly = s0;
-    ybot = V[0][1];
-    for (i = 0; i < m; i++) { if (V[i][1] <= V[top][1]) top = i; if (V[i][1] > ybot) ybot = V[i][1]; }
-    if (ybot - V[top][1] > 4096) return 1;
-    for (y = V[top][1]; y <= ybot; y++) {
-        int e[2][2], d, x0, w, st, r = y - V[top][1];
-        const int py = vph - 1 - y + vpo_y;
+    /* Use the original span origin for shading and dither, even when skipping offscreen rows and runs. */
+    for (y = V[top][1] > ymin ? V[top][1] : ymin; y <= ybot && y <= ymax; y++) {
+        int e[2][2], d, x0, w, st;
+        const int py = ybase - y;
         const float y0n = ((float)py - (float)G.vp[1]) / (float)G.vp[3] * 2.0f - 1.0f, y1n = ((float)(py + 1) - (float)G.vp[1]) / (float)G.vp[3] * 2.0f - 1.0f;
         for (d = 0; d < 2; d++) {   /* dos_gchain: the backward (-1) and forward chains at row y, (x, c) in 16.16 */
             const int dir = d ? 1 : -1;
@@ -684,21 +706,25 @@ static int dos_gouraud_spans(const wv *v0, int lev)
         if (w < 0 || w > 8192) continue;
         {   /* pixel pair j (pixels 2j, 2j + 1) shares val = cL + j s: lo = val >> 16 and hi = (val + 0x7fff) >> 16 (lo or lo +
              * 1), hi on the pixels with k + r even = (px + py + B) even: column 1 where x + y + phase is odd, phase = B + 1 */
-            const int B = -vpo_x - x0 + vph - 1 + vpo_y - V[top][1], phase = (B + 1) & 1;
-            int j = 0, j1, n2 = w / 2 + 1;
-            (void)r;
-            while (j < n2) {
+            const int span_x = vpo_x + x0, phase = (ybase - V[top][1] - span_x + 1) & 1;
+            const int n2 = w / 2 + 1;
+            int j = 0, j1;
+            if (span_x + w < xmin) continue;
+            while (j < n2 && span_x + 2 * j < xmax) {
                 const unsigned val = (unsigned)e[0][1] + (unsigned)j * (unsigned)st;
                 const int lo = (int)((val >> 16) & 0xffu), hi = (int)(((val + 0x7fffu) >> 16) & 0xffu);
                 int kend;
-                for (j1 = j + 1; j1 < n2; j1++) {
-                    const unsigned v2 = (unsigned)e[0][1] + (unsigned)j1 * (unsigned)st;
-                    if ((int)((v2 >> 16) & 0xffu) != lo || (int)(((v2 + 0x7fffu) >> 16) & 0xffu) != hi) break;
+                if (st == 0) j1 = n2;
+                else {
+                    for (j1 = j + 1; j1 < n2; j1++) {
+                        const unsigned v2 = (unsigned)e[0][1] + (unsigned)j1 * (unsigned)st;
+                        if ((int)((v2 >> 16) & 0xffu) != lo || (int)(((v2 + 0x7fffu) >> 16) & 0xffu) != hi) break;
+                    }
                 }
                 kend = 2 * j1 - 1 < w ? 2 * j1 - 1 : w;   /* pixels 2j .. kend */
-                {
-                    const float xa = ((float)(vpo_x + x0 + 2 * j) - (float)G.vp[0]) / (float)G.vp[2] * 2.0f - 1.0f;
-                    const float xb = ((float)(vpo_x + x0 + kend + 1) - (float)G.vp[0]) / (float)G.vp[2] * 2.0f - 1.0f;
+                if (span_x + kend >= xmin) {
+                    const float xa = ((float)(span_x + 2 * j) - (float)xmin) / (float)G.vp[2] * 2.0f - 1.0f;
+                    const float xb = ((float)(span_x + kend + 1) - (float)xmin) / (float)G.vp[2] * 2.0f - 1.0f;
                     sv q[4];
                     q[0].x = xa; q[0].y = y0n; q[1].x = xb; q[1].y = y0n; q[2].x = xb; q[2].y = y1n; q[3].x = xa; q[3].y = y1n;
                     for (i = 0; i < 4; i++) { q[i].z = pa * q[i].x + pb * q[i].y + pc; q[i].s = 0; }
@@ -732,6 +758,14 @@ static void dos_gouraud_tri(const wv *v[3], int lev)
         float w = Q[i][3];
         if (w <= 1e-9f) return;   /* (behind the eye after all) */
         s[i].x = Q[i][0] / w; s[i].y = Q[i][1] / w; s[i].z = Q[i][2] / w; s[i].s = Q[i][4];
+    }
+    /* A fallback polygon fully outside one viewport edge cannot emit a visible shade band. */
+    for (k = 0; k < 4; k++) {
+        for (i = 0; i < n; i++) {
+            const float coord = k < 2 ? s[i].x : s[i].y;
+            if (!(k & 1 ? coord > 1.0f : coord < -1.0f)) break;
+        }
+        if (i == n) return;
     }
     key.tex = 0;
     if (G.F.u_dos_smooth) {   /* e = clamp(c + 0.25, the polygon's shades) */
@@ -1014,6 +1048,7 @@ void gl12_world_draw(int first, int count)
     const uint8_t *b;
     int i;
     gl12_tex *t0;
+    dos_fog_cache fog = {0};
     if (count > cap) {
         wv *q = realloc(vs, (size_t)count * sizeof *q);
         if (!q) return;
@@ -1050,7 +1085,7 @@ void gl12_world_draw(int first, int count)
     }
     key_init(&g_pkey);
     g_pkey.tex = G.tex[1]; g_pkey.var = GV_DOSPAIR;
-    for (i = 0; i < count; i++) vertex_stage(G.D.u_first + i, i, &vs[i]);
+    for (i = 0; i < count; i++) vertex_stage(G.D.u_first + i, i, &vs[i], &fog);
     g_vs = vs; g_vfirst = G.D.u_first; g_vcount = count; g_lastpoly = -1;
     g_nlines = g_nedges = 0;
     key_init(&g_ekey);

@@ -280,12 +280,25 @@ int vidfx_rows(vidfx *v, uint8_t *out, int pitch, int y0, int y1)
     ow = v->pw; oh = v->ph; sw = v->psw; sh = v->psh;
     if (y1 > oh) y1 = oh;
     if (v->pmode == VIDFX_ORIGINAL) {
+        int last_source_y = -1;
         for (y = y0; y < y1; y++) {
-            const uint8_t *row = v->pix + zs(y * sh / oh) * zs(sw);
+            const int source_y = y * sh / oh;
             uint8_t *d = out + zs(y - y0) * zs(pitch);
+            if (source_y == last_source_y) {
+                memcpy(d, d - pitch, zs(ow) * 3);
+                continue;
+            }
+            last_source_y = source_y;
+            const uint8_t *row = v->pix + zs(source_y) * zs(sw);
+            /* Accumulate x * sw modulo ow to get the same nearest source pixel without dividing per pixel. */
+            int source_x = 0, fraction = 0;
             for (x = 0; x < ow; x++, d += 3) {
-                const uint8_t *p = v->pal[row[x * sw / ow]];
-                d[0] = p[0]; d[1] = p[1]; d[2] = p[2];
+                memcpy(d, v->pal[row[source_x]], 3);
+                fraction += sw;
+                if (fraction >= ow) {
+                    fraction -= ow;
+                    source_x++;
+                }
             }
         }
         return 0;

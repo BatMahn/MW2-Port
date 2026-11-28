@@ -289,7 +289,7 @@ static void glr_bind_layer(const glr *r, int li)
     const glr_layer *L = &r->layer[li];
     rb_vertex(0, L->vbo, 0);
     rb_vertex(1, L->sph_vbo, 0);
-    rb_vertex(2, L->tic_vbo, 0);
+    rb_vertex(2, L->tic ? L->tic_vbo : 0, 0);
     rb_storage(r->dos ? L->vbo : 0);
 }
 
@@ -506,11 +506,13 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
     }
     buf = malloc((cap ? cap : 1) * FLOATS_PER_VERTEX * sizeof *buf);
     sph = malloc((cap ? cap : 1) * 4 * sizeof *sph);
-    tic = calloc((cap ? cap : 1) * 4, sizeof *tic);
-    tipn = calloc((cap ? cap : 1) * 6, sizeof *tipn);
+    if (r->ti_slots) {
+        tic = calloc((cap ? cap : 1) * 4, sizeof *tic);
+        tipn = calloc((cap ? cap : 1) * 6, sizeof *tipn);
+    }
     count = calloc(GLR_BATCHES, sizeof *count);
     pos = calloc(GLR_BATCHES, sizeof *pos);
-    if (!buf || !sph || !tic || !tipn || !count || !pos) { free(buf); free(sph); free(tic); free(tipn); free(count); free(pos); return -1; }
+    if (!buf || !sph || (r->ti_slots && (!tic || !tipn)) || !count || !pos) { free(buf); free(sph); free(tic); free(tipn); free(count); free(pos); return -1; }
     memset(L->dos_damaged, 0, sizeof L->dos_damaged);
     if (r->ti_slots) memcpy(r->ti_pal[li], palette, sizeof r->ti_pal[li]);
 
@@ -1072,7 +1074,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
     /* (the DOS Gouraud fill also reads its polygon from vbo: the program's storage buffer) */
     rb_buf_data(L->vbo, buf, n * FLOATS_PER_VERTEX * sizeof *buf);
     rb_buf_data(L->sph_vbo, sph, n * 4 * sizeof *sph);
-    rb_buf_data(L->tic_vbo, tic, n * 4 * sizeof *tic);
+    if (tic) rb_buf_data(L->tic_vbo, tic, n * 4 * sizeof *tic);
     free(L->dos_damage);
     L->dos_damage = dos_damage;
     free(L->tic); free(L->tipn); free(L->tistat); free(L->tip); free(L->fp);
