@@ -128,6 +128,12 @@ jobs:
           mkdir -p dist/MW2-Port
           sh scripts/check_release_binary.sh mw2.exe mapview.exe
           cp mw2.exe mapview.exe $SDL/bin/SDL3.dll dist/MW2-Port/
+          x86_64-w64-mingw32-strip --strip-all dist/MW2-Port/SDL3.dll
+          x86_64-w64-mingw32-objdump -h dist/MW2-Port/*.exe dist/MW2-Port/SDL3.dll > windows-sections.txt
+          if grep -E '[[:space:]]\.(debug|zdebug)' windows-sections.txt; then
+            echo "Windows release contains debug sections" >&2
+            exit 1
+          fi
           cp -r assets dist/MW2-Port/
           cp README.md CHANGELOG.md FOLDER_SETUP.md THIRD_PARTY.md LICENSE dist/MW2-Port/
           cd dist && zip -r MW2-Port-${{ github.ref_name }}-windows-x64.zip MW2-Port

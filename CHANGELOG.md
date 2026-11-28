@@ -1,11 +1,16 @@
 # Changelog
 
-## v2.8 (2026-11-28)
+## v2.9 (2026-11-28)
 
+- **Windows release.** Strip debug sections and symbols from the bundled SDL3 DLL and check the packaged binaries for debug sections.
 - **Golden Spade.** Draw the flat-shaded Force Shield over the terrain and sky before drawing structures and mechs.
 - **Jade Falcon Ready Room.** Play the original chair and glass animations between the Clan Hall and Ready Room in both directions.
 - **Command Computer.** Return to the base Command Computer menu after giving orders or changing formation through the B menu.
 - **Mirror Cage.** Center the Wolf dropship's hull and hitboxes among the three repair vehicles.
+
+## v2.8 (2026-11-28)
+
+- The publication run was canceled so the Windows build could ship with a stripped SDL3 DLL in v2.9.
 
 ## v2.7 (2026-11-27)
 
