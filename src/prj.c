@@ -21,6 +21,7 @@ typedef struct {
     prj_slot   *slots;
     int         slot_count;
     prj_symbol *symbols;
+    const prj_symbol **by_name;
     int         symbol_count;
 } prj_type;
 
@@ -80,6 +81,15 @@ static int load_block(prj_archive *a, uint32_t off, uint32_t size, const char *m
     return PRJ_OK;
 }
 
+static int compare_symbol_names(const void *a, const void *b)
+{
+    const prj_symbol *left = *(const prj_symbol *const *)a;
+    const prj_symbol *right = *(const prj_symbol *const *)b;
+    int order = strcasecmp(left->name, right->name);
+    /* Duplicate names resolve to the first symbol in the original directory. */
+    return order ? order : (left > right) - (left < right);
+}
+
 static int load_type(prj_archive *a, prj_type *t, const uint8_t *ent)
 {
     uint32_t indx_off = rd32(ent + 4), indx_size = rd32(ent + 8);
@@ -117,6 +127,13 @@ static int load_type(prj_archive *a, prj_type *t, const uint8_t *ent)
             t->symbols[i].id = rd16(e + 16);
         }
         t->symbol_count = count;
+        if (count > 32) {
+            t->by_name = malloc((size_t)count * sizeof *t->by_name);
+            if (t->by_name) {
+                for (i = 0; i < count; i++) t->by_name[i] = &t->symbols[i];
+                qsort(t->by_name, count, sizeof *t->by_name, compare_symbol_names);
+            }
+        }
     }
     free(blk);
     return PRJ_OK;
@@ -176,6 +193,7 @@ void prj_close(prj_archive *a)
     if (a->types) {
         for (i = 0; i < a->type_count; i++) {
             free(a->types[i].slots);
+            free(a->types[i].by_name);
             free(a->types[i].symbols);
         }
         free(a->types);
@@ -220,10 +238,21 @@ int prj_symbol_id(const prj_archive *a, int type, int index)
 
 int prj_find_id(const prj_archive *a, int type, const char *name)
 {
-    int i;
     if (type < 0 || type >= a->type_count) return -1;
-    for (i = 0; i < a->types[type].symbol_count; i++)
-        if (strcasecmp(a->types[type].symbols[i].name, name) == 0) return a->types[type].symbols[i].id;
+    const prj_type *t = &a->types[type];
+    if (t->by_name) {
+        int lo = 0, hi = t->symbol_count;
+        while (lo < hi) {
+            int mid = lo + (hi - lo) / 2;
+            if (strcasecmp(t->by_name[mid]->name, name) < 0) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo < t->symbol_count && strcasecmp(t->by_name[lo]->name, name) == 0)
+            return t->by_name[lo]->id;
+        return -1;
+    }
+    for (int i = 0; i < t->symbol_count; i++)
+        if (strcasecmp(t->symbols[i].name, name) == 0) return t->symbols[i].id;
     return -1;
 }
 

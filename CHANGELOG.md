@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.10 (2026-11-28)
+
+- **Windows release.** Strip debug sections and symbols from the bundled legacy SDL2 runtime and check the legacy executable and DLL before packaging.
+- **Direct3D 12.** Fix DOS Gouraud shader pipeline creation under Wine and Proton.
+- **Legacy OpenGL.** Speed up DOS rendering by reusing each polygon's fog depth and skipping offscreen Gouraud spans and triangles.
+- **Mission simulation.** Index moving objects and collision spheres for ground, movement, and ray queries.
+- **World rendering.** Reuse a shared zero buffer for unused Titanium color attributes in other editions.
+- **Asset loading.** Index resource names in large PRJ tables while preserving archive listing order.
+- **Cinematics.** Reuse repeated rows and avoid per-pixel division when scaling the original movie look.
+
 ## v2.9 (2026-11-28)
 
 - **Windows release.** Strip debug sections and symbols from the bundled SDL3 DLL and check the packaged binaries for debug sections.

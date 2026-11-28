@@ -121,9 +121,15 @@ vec3 dos_gouraud(float lev) {
       if ((da >= 0.0) != (db >= 0.0)) { float t = da / (da - db); V[m] = dos_gvtx(mix(a, b, t)); CF[m] = int(floor(mix(C[i], C[(i + 1) % n], t) * 65536.0 + 0.5)); m++; }
     }
     if (m >= 3) {
-      int top = 0, ybot = V[0].y;
-      for (int i = 0; i < m; i++) { if (V[i].y <= V[top].y) top = i; ybot = max(ybot, V[i].y); }   // 0x59f58: the last of the least y
-      int y0 = int(u_vp.y) - 1 - (int(py) - int(u_vpo.y)), y = clamp(y0, V[top].y, ybot);   // the DOS row (y down)
+      int top = 0, ytop = V[0].y, ybot = ytop;
+      // Track the row as a scalar so DXC emits no loop-carried pointer for the top vertex.
+      for (int i = 1; i < m; i++) {
+        int row = V[i].y;
+        if (row <= ytop) top = i;   // 0x59f58: the last of the least y
+        ytop = min(ytop, row);
+        ybot = max(ybot, row);
+      }
+      int y0 = int(u_vp.y) - 1 - (int(py) - int(u_vpo.y)), y = clamp(y0, ytop, ybot);   // the DOS row (y down)
       if (!nclip && y0 != y) discard;   // not near-clipped: the DOS span's rows only (see the vertex shader)
       ivec2 e1 = dos_gchain(V, CF, m, top, -1, y, ybot), e2 = dos_gchain(V, CF, m, top, 1, y, ybot);
       if (e2.x <= e1.x) { ivec2 t2 = e1; e1 = e2; e2 = t2; }   // 0x5a1d5
