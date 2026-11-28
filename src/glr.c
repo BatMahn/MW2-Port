@@ -13,7 +13,7 @@
 
 #define FLOATS_PER_VERTEX 13 /* pos3 normal3 uv2 color3 texsel1 edge1 */
 
-#define GLR_LAYERS 2
+enum { GLR_WORLD, GLR_ACTORS, GLR_TERRAIN, GLR_LAYERS };
 /* batches: 0..255 the surface slots, +0 untextured, +1 shadows, +2 unlit plain colours, then GLR_B0 + n the bank-0
  * bitmaps (colour type 3 billboards); textures: tex[0..255] surfaces, tex[256 + n] bank 0 */
 #define GLR_B0      (GLR_SLOTS + 3)
@@ -73,6 +73,8 @@ struct glr {
     rb_tex tex[GLR_SLOTS * 4];
     texture *const *bank0;                  /* glr_set_bank0 (the caller's array) */
     glr_layer layer[GLR_LAYERS];
+    int separate_terrain;
+    float terrain_min[3], terrain_max[3];
     rb_tex env_tex[2];                     /* 0 ground, 1 sky */
     rb_tex ground_flat;                    /* 1x1: the ground texture's average colour (terrain textures off) */
     rb_tex sky_flat;                       /* 1x1: the sky texture's average colour (Textured Sky off) */
@@ -94,7 +96,7 @@ struct glr {
     int    ti_camo[8];
     texture *const *ti_bank0;               /* glr_set_titanium_extra: the Titanium bank-0 bitmaps (billboards) */
     glr_ti_shade ti_shade;                  /* glr_set_titanium_extra: the palette shade of its colour type 1 polygons */
-    uint8_t ti_pal[2][256][3];              /* per layer: the palette its colour kinds 1 / 2 shade in (set_layer) */
+    uint8_t ti_pal[GLR_LAYERS][256][3];              /* per layer: the palette its colour kinds 1 / 2 shade in (set_layer) */
 
     float  center[3], radius;
     /* the DOS edition */
@@ -139,8 +141,8 @@ struct glr {
     /* Colour kind 2 (0x2xxx) outlines in the 3D editions: sensor domes, lattices and rotor blades.
      * The engine's face colour hook returns ((w & 0xff0) >> 4) | 0x2000 (0x1002a4b0).
      * Per layer: the edges (game coordinates) and their colour. */
-    float *kl[2];
-    int    kl_n[2], kl_cap[2];
+    float *kl[GLR_LAYERS];
+    int    kl_n[GLR_LAYERS], kl_cap[GLR_LAYERS];
 };
 
 #define KL_F 13   /* an outline edge: two ends, the colour, the part's sphere */
@@ -275,6 +277,7 @@ void glr_destroy(glr *r)
         rb_buf_delete(r->layer[k].vbo);
         rb_buf_delete(r->layer[k].sph_vbo);
         rb_buf_delete(r->layer[k].tic_vbo);
+        free(r->kl[k]);
         free(r->layer[k].dos_damage);
         free(r->layer[k].tic); free(r->layer[k].tipn); free(r->layer[k].tistat); free(r->layer[k].tip); free(r->layer[k].fp);
     }
@@ -465,6 +468,12 @@ static void dos_normal_corners(const wtb_object *o, const wtb_poly *q, int *a, i
     }
 }
 
+static int terrain_part(const mech3d_part *part)
+{
+    /* Terrain tiles, ground collision surfaces, and paved surfaces. */
+    return (part->objtype & 0x800) || part->coll == 5 || (part->objtype & 0xf0) == 0x90;
+}
+
 static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256][3],
                      texture *const slots[GLR_SLOTS], int camo, int clan, int bounds)
 {
@@ -484,13 +493,14 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
 
     memset(acount, 0, sizeof acount);
     memset(apos, 0, sizeof apos);
-    if (li < 2) r->kl_n[li] = 0;
+    r->kl_n[li] = 0;
     for (pi = 0; pi < m->part_count; pi++) {
         const mech3d_part *part = &m->parts[pi];
         const wtb_model *pm = r->ti_slots && part->ti_model ? part->ti_model : &part->model;
         const wtb_object *o;
+        if (li != GLR_ACTORS && r->separate_terrain && (li == GLR_TERRAIN) != terrain_part(part)) continue;
         if (pm->object_count <= 0) continue;   /* (a Titanium object with no model) */
-        o = &pm->objects[r->dos && li == 0 && pm == &part->model ? part->dos_draw_object : 0];
+        o = &pm->objects[r->dos && li != GLR_ACTORS && pm == &part->model ? part->dos_draw_object : 0];
         for (k = 0; k < o->poly_count; k++)
             if (o->polys[k].n >= 3) cap += (size_t)(o->polys[k].n - 2) * 3 + (((o->polys[k].color >> 12) & 7) == 3 ? 6 : 0);
     }
@@ -516,7 +526,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
             /* TEXTURES TITANIUM: a world object's Titanium model in place of its own; a Titanium mech's parts (ti) */
             const wtb_model *model = r->ti_slots && part->ti_model ? part->ti_model : &part->model;
             const int ti = r->ti_slots && (part->ti || part->ti_model);
-            const int draw_object = r->dos && li == 0 && model == &part->model ? part->dos_draw_object : 0;
+            const int draw_object = r->dos && li != GLR_ACTORS && model == &part->model ? part->dos_draw_object : 0;
             const wtb_object *o = model->object_count > 0 ? &model->objects[draw_object] : NULL;
             /* image enhancement, mode 0 (engine 0x1002a4b0, enhancement branch): by the object's type word (OBJ +44 ->
              * object +2) - 0x200 colour 7 (blue), 0x400 0xb (red), 0x100 by its class nibble (0 blue, 1-11 3 yellow, 12+
@@ -528,6 +538,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
             else if (part->objtype & 0x100) { int cn = (part->objtype & 0xf0) >> 4; wire_code = cn < 1 ? 1 : cn < 12 ? 3 : 2; }
             else if (part->wire_hi) wire_code = 1;
             const int shield = mech3d_is_force_shield(part);
+            if (li != GLR_ACTORS && r->separate_terrain && (li == GLR_TERRAIN) != terrain_part(part)) continue;
             if (part->hidden || part->moving || part->facing || !o) continue;   /* moving: a path-carried world part, facing: a fire /
                                                                                  * smoke card - both drawn on the actor layer */
             const int damage = part->dmg_nib > 0 && part->dmg_nib < 16 ? part->dmg_nib : 0;
@@ -538,7 +549,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
              * bit 0x800) -> class 2; other objects (type 0 rocks, buildings) keep their textures */
             int notex_cls = (li == 1 && part->objtype == 0) || (part->objtype & 0x300) || (part->objtype & 0xf0) == 0x50 ? 1
                           : (part->objtype & 0x800) ? 2 : 0;
-            if (pass == 1) { part_sphere(part, psph); if (li == 0 && sky_tree(m, pi)) psph[3] = 0; if (mw2_development_env("MW2_DEBUG_SPH")) fprintf(stderr, "sph li%d %s %x %d %.0f %.0f %.0f %.0f\n", li, part->model_name, part->objtype, part->parent_obj, (double)psph[0], (double)psph[1], (double)psph[2], (double)psph[3]); }   /* tests */
+            if (pass == 1) { part_sphere(part, psph); if (li != GLR_ACTORS && sky_tree(m, pi)) psph[3] = 0; if (mw2_development_env("MW2_DEBUG_SPH")) fprintf(stderr, "sph li%d %s %x %d %.0f %.0f %.0f %.0f\n", li, part->model_name, part->objtype, part->parent_obj, (double)psph[0], (double)psph[1], (double)psph[2], (double)psph[3]); }   /* tests */
             for (k = 0; k < o->poly_count; k++) {
                 const wtb_poly *q = &o->polys[k];
                 float face[3], e1[3], e2[3], poly_col[3], ti_vmin;
@@ -555,7 +566,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                  * with low nibble 0 or 3 (0x1004eef0) */
                 tk2 = ti && ((q->color >> 12) & 7) == 2;
                 if (ti && ((q->color >> 12) & 7) == 3 && (q->color & 0xf) != 0 && (q->color & 0xf) != 3) continue;
-                if (!shield && !ti && (r->dos || model->extended) && ((q->color >> 12) & 15) == 2 && li < 2) {   /* an outline (r->kl) */
+                if (!shield && !ti && (r->dos || model->extended) && ((q->color >> 12) & 15) == 2) {   /* an outline (r->kl) */
                     if (pass == 1) {
                         /* the colour bits 4-11 in both kinds of model: Sable Flame's dome 0x2c50 is index 0xc5, grey (SABL_NI
                          * 10,10,10) - the DOS models had taken bits 8-15, 0x2c (15,0,0): a red mesh (user report, 1.1.37) */
@@ -1042,7 +1053,16 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
         L->batch_first[b] = (int)(pos[b] + (b < GLR_SLOTS ? acount[b] : 0) - count[b]);
         if (b < GLR_SLOTS) L->batch_acount[b] = (int)acount[b];
     }
-    if (bounds && n > 0) {
+    if (li == GLR_TERRAIN) {
+        memcpy(r->terrain_min, mn, sizeof mn);
+        memcpy(r->terrain_max, mx, sizeof mx);
+    }
+    if (bounds && (n > 0 || r->layer[GLR_TERRAIN].vertex_count > 0)) {
+        if (r->layer[GLR_TERRAIN].vertex_count > 0)
+            for (a = 0; a < 3; a++) {
+                mn[a] = fminf(mn[a], r->terrain_min[a]);
+                mx[a] = fmaxf(mx[a], r->terrain_max[a]);
+            }
         for (a = 0; a < 3; a++) r->center[a] = (mn[a] + mx[a]) / 2;
         r->radius = 0.5f * sqrtf((mx[0] - mn[0]) * (mx[0] - mn[0]) + (mx[1] - mn[1]) * (mx[1] - mn[1]) +
                                  (mx[2] - mn[2]) * (mx[2] - mn[2]));
@@ -1251,7 +1271,18 @@ static void ti_colours(glr *r, int li, const glr_view *v, const float view[16], 
 int glr_set_mech(glr *r, const mech3d *m, const uint8_t palette[256][3],
                  texture *const slots[GLR_SLOTS], int camo, int clan)
 {
-    return set_layer(r, 0, m, palette, slots, camo, clan, 1);
+    const int had_terrain = r->separate_terrain;
+    r->separate_terrain = 0;
+    for (int i = 0; i < m->part_count; i++) {
+        if (!mech3d_is_force_shield(&m->parts[i])) continue;
+        r->separate_terrain = 1;
+        break;
+    }
+    if (r->separate_terrain || had_terrain) {
+        const mech3d empty = {0};
+        if (set_layer(r, GLR_TERRAIN, r->separate_terrain ? m : &empty, palette, slots, camo, clan, 0) != 0) return -1;
+    }
+    return set_layer(r, GLR_WORLD, m, palette, slots, camo, clan, 1);
 }
 
 int glr_set_actors(glr *r, const mech3d *m, const uint8_t palette[256][3],
@@ -1847,7 +1878,7 @@ static void tex_cache_decide(glr *r, const glr_view *v, const float view[16], co
     if (!any) return;
     for (int li = 0; li < GLR_LAYERS; li++) {
         const glr_layer *L = &r->layer[li];
-        if (v->solo && li == 0) continue;
+        if (v->solo && li != GLR_ACTORS) continue;
         for (int i = 0; i < L->fp_n; i++) {
             const glr_fpoly *g = &L->fp[i];
             if (g->slot < 0 || (g->cls & notex)) continue;
@@ -1870,7 +1901,7 @@ static void tex_cache_decide(glr *r, const glr_view *v, const float view[16], co
             int *key = queue + total, *candidate = key + total;
             for (int li = 0; li < GLR_LAYERS; li++) {
                 const glr_layer *L = &r->layer[li];
-                if (v->solo && li == 0) continue;
+                if (v->solo && li != GLR_ACTORS) continue;
                 for (int i = 0; i < L->fp_n; i++) {
                     const glr_fpoly *g = &L->fp[i];
                     float z = cache_depth(g, v, view, mvp, eye);
@@ -1953,7 +1984,7 @@ static void alpha_pass(glr *r, const glr_view *v, const float view[16], const fl
     int n = 0, li, i, k, cur_li = -1, cur_s = -1;
     for (li = 0; li < GLR_LAYERS; li++) {
         const glr_layer *L = &r->layer[li];
-        if (!defer[li] || (v->solo && li == 0)) continue;
+        if (!defer[li] || (v->solo && li != GLR_ACTORS)) continue;
         for (i = 0; i < L->fp_n; i++) {
             const glr_fpoly *g = &L->fp[i];
             float d = -1e30f;
@@ -2362,25 +2393,36 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
     if (v->tex_cache && !r->dos && !r->ti_slots && v->ortho_w <= 0) tex_cache_decide(r, v, view, mvp, eye);
     int ablend = v->alpha_blend && !r->dos && !r->ti_slots && !v->wire, adefer[GLR_LAYERS];
     for (int li = 0; li < GLR_LAYERS; li++) adefer[li] = ablend && alpha_deferred(&r->layer[li]);
-    for (int li = 0; li < GLR_LAYERS; li++) {
+
+    static const int layer_order[] = {GLR_TERRAIN, GLR_WORLD, GLR_ACTORS};
+    for (int layer_index = 0; layer_index < GLR_LAYERS; layer_index++) {
+    const int li = layer_order[layer_index];
     const glr_layer *L = &r->layer[li];
+    if (v->solo && li != GLR_ACTORS) continue;
+    /* The shield may be in the actor layer for its colour animation.
+     * Composite it against terrain depth before drawing structures and actors. */
+    if (li == GLR_WORLD && !v->wire) {
+        for (int shield_li = GLR_WORLD; shield_li <= GLR_ACTORS; shield_li++) {
+            const glr_layer *layer = &r->layer[shield_li];
+            if (!layer->batch_count[GLR_SHIELD]) continue;
+            glr_bind_layer(r, shield_li);
+            r->D.u_textured = 0;
+            r->D.u_unlit = 1;
+            rb_depth_write(0);
+            glr_draw_arrays(r, layer->batch_first[GLR_SHIELD], layer->batch_count[GLR_SHIELD]);
+            rb_depth_write(1);
+            r->D.u_unlit = 0;
+        }
+    }
+
+    if (L->vertex_count == 0) continue;
     if (r->ti_slots && !r->dos) ti_colours(r, li, v, view, eye);   /* the Titanium per-vertex colours */
-    if (v->solo && li == 0) continue;
     {   static const float off0[4] = {0, 0, 0, 0}; UV(r->D.u_mono, li == 1 ? v->mono : off0, 4); }
     {   /* image enhancement: lines, world red, actors (mechs, cockpit) blue (DOS w) */
         static const float wr[4] = {60.0f / 255.0f, 0, 0, 1}, wb[4] = {0, 48.0f / 255.0f, 215.0f / 255.0f, 1}, off[4] = {0, 0, 0, 0};   /* DOS capture: world (60,0,0), mechs and cockpit (0,48,215) */
-        UV(r->D.u_wire, v->wire ? (li == 0 ? wr : wb) : off, 4);   /* (the wireframe's edges come from the fragment shader) */
+        UV(r->D.u_wire, v->wire ? (li == GLR_ACTORS ? wb : wr) : off, 4);   /* (the wireframe's edges come from the fragment shader) */
     }
     glr_bind_layer(r, li);
-    if (!v->wire && L->batch_count[GLR_SHIELD] > 0) {
-        /* The dome covers the sky and ground fill. The scene objects are drawn over it. */
-        r->D.u_textured = 0;
-        r->D.u_unlit = 1;
-        rb_depth_write(0);
-        glr_draw_arrays(r, L->batch_first[GLR_SHIELD], L->batch_count[GLR_SHIELD]);
-        rb_depth_write(1);
-        r->D.u_unlit = 0;
-    }
     for (s = 0; s <= GLR_SLOTS; s++) {
         if (L->batch_count[s] <= 0) continue;
         if (s < GLR_SLOTS) {
@@ -2462,7 +2504,7 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
         if (L->batch_count[GLR_TB + s] <= 0) continue;
         glr_bind(r->tex[3 * GLR_SLOTS + s], minf, magf);
         U2(r->D.u_texsize, (float)r->tex_w[3 * GLR_SLOTS + s], (float)r->tex_h[3 * GLR_SLOTS + s]);
-        r->D.u_textured = !(li == 0 ? v->notex_world : v->notex_actors);
+        r->D.u_textured = !(li == GLR_ACTORS ? v->notex_actors : v->notex_world);
         U3(r->D.u_tint, 200.0f / 255.0f, 200.0f / 255.0f, 200.0f / 255.0f);
         if (blend) { rb_blend(RB_BLEND_ALPHA); rb_depth_write(0); r->D.u_blend = 1; }
         glr_draw_arrays(r, L->batch_first[GLR_TB + s], L->batch_count[GLR_TB + s]);
@@ -2557,18 +2599,19 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
             r->F.u_far = v->ortho_w > 0 ? 0.0f : v->far_cull;
         }
     }
-    if ((r->kl_n[0] > 0 || r->kl_n[1] > 0) && !v->solo && !v->wire) {
+    const int outline_count = r->kl_n[GLR_WORLD] + r->kl_n[GLR_ACTORS] + r->kl_n[GLR_TERRAIN];
+    if (outline_count > 0 && !v->solo && !v->wire) {
         /* the colour kind 2 outlines (r->kl): each edge a ribbon facing the camera, about 1 px wide at its depth, unlit
          * in its palette colour, depth-tested with the scene */
         static float *lb;
         static size_t lcap;
         const float th2 = 2.0f * tanf(v->vfov * 0.5f * 3.14159265f / 180.0f) / (float)(h > 0 ? h : 1);
-        size_t need = (size_t)(r->kl_n[0] + r->kl_n[1]) * 6 * FLOATS_PER_VERTEX, nv = 0;
+        size_t need = (size_t)outline_count * 6 * FLOATS_PER_VERTEX, nv = 0;
         int li2, e;
         if (need > lcap) { float *g = realloc(lb, need * sizeof *g); if (g) { lb = g; lcap = need; } }
         if (lb && need <= lcap) {
             float *f = lb;
-            for (li2 = 0; li2 < 2; li2++)
+            for (li2 = 0; li2 < GLR_LAYERS; li2++)
                 for (e = 0; e < r->kl_n[li2]; e++) {
                     const float *d = r->kl[li2] + (size_t)e * KL_F;
                     float A[3] = {d[0], d[1], -d[2]}, B[3] = {d[3], d[4], -d[5]}, dir[3], c[3], sd[3], sl, ha, hb, da, db;

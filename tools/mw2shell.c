@@ -6050,6 +6050,34 @@ static const rr_hs RR_HS[2][4] = {
 static const char *RR_CODENAME[2][16] = {
     {"YELLOW", "ORANGE", "TEAL", "TAUPE", "JENNY", "SABLE", "GREY", "BROWN", "AMY", "SILVER", "AQUA", "KIM", "CYAN", "MAROON", "GOLD", "IRENE"},
     {"PINK", "GREEN", "RED", "FUCHSIA", "CINDY", "RUST", "UMBER", "TAN", "HEIDI", "PLUM", "WHITE", "JILL", "PUCE", "BLONDE", "BRONZE", "MARY"}};
+
+/* The Falcon Ready Room plays these clips at (1, 108) over its background. */
+static int falcon_ready_door(SDL_Renderer *rd, SDL_Texture *tx, const char *name)
+{
+    smk *door = open_smk(name);
+    int result = 0;
+    if (!door) return result;
+    clip_sound(door, 0);
+    const Uint64 start = SDL_GetTicks();
+    for (int frame = 0; frame < smk_frames(door) && smk_next(door) >= 0; frame++) {
+        draw_bg();
+        blit_smk(door, 1, 108);
+        SDL_UpdateTexture(tx, NULL, g_fb, W * 3);
+        SDL_RenderClear(rd); SDL_RenderTexture(rd, tx, NULL, NULL); text_layer_draw(rd); SDL_RenderPresent(rd);
+        const Uint64 end = start + (Uint64)ceil((frame + 1) * smk_frame_ms(door));
+        while (SDL_GetTicks() < end) {
+            SDL_Event e;
+            while (shell_poll(&e)) if (e.type == SDL_EVENT_QUIT) { result = -3; break; }
+            if (result < 0) break;
+            SDL_Delay(5);
+        }
+        if (result < 0) break;
+    }
+    clip_sound_stop();
+    smk_close(door);
+    return result;
+}
+
 static int run_ready_room(SDL_Renderer *rd, SDL_Texture *tx, int headless, int frames, int clan, int *mx, int *my)
 {
     int next = -1, f = 0, i, reg, cheat;
@@ -6065,6 +6093,7 @@ static int run_ready_room(SDL_Renderer *rd, SDL_Texture *tx, int headless, int f
     if (reg < 0) return 12;
     cheat = strncmp(g_reg[reg].name, MISSION_SELECT_PILOT, sizeof g_reg[reg].name) == 0;
     load_bg(clan == 1 ? 20 : 13);
+    if (!headless && clan == 1 && g_from_screen == 1 && falcon_ready_door(rd, tx, "AJFV8TRD") < 0) return -3;
     grid = open_smk(clan == 1 ? "AJFGRID1" : "AWOGRID1");
     while (next == -1) {
         SDL_Event e;
@@ -6079,7 +6108,7 @@ static int run_ready_room(SDL_Renderer *rd, SDL_Texture *tx, int headless, int f
                     for (i = 0; i < 4; i++) {
                         const rr_hs *h = &RR_HS[clan][i];
                         if (x < h->x0 || x > h->x1 || y < h->y0 || y > h->y1) continue;
-                        if (i == 0) next = 1;
+                        if (i == 0) { next = 1; break; }
                         else if (i == 1) { if (trial) shell_message(rd, tx, headless, "Trial Protocol: X0769-Q|Keshik to determine appropriate|'Mech for trial.#Ok"); else if (!tbl) {
                             /* FUN_00037a50 case 1: the holotable clip "awo<pic>tbl" / "ajf<pic>tbl" for the star's 'Mech
                              * (0x3aad0; none: 7) at (305, 185) / (276, 164), flags 6, with the whoosh (DATABASE 0x64,
@@ -6170,6 +6199,7 @@ static int run_ready_room(SDL_Renderer *rd, SDL_Texture *tx, int headless, int f
     if (brief) smk_close(brief);
     clip_sound_stop();
     shell_sound_stop(0x64);
+    if (!headless && clan == 1 && next == 1 && falcon_ready_door(rd, tx, "AJFV8TRU") < 0) return -3;
     return next;
 }
 

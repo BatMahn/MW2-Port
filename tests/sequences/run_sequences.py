@@ -3285,24 +3285,51 @@ def golden_spade_satellite_shield_stays_blue(c):
 @sequence
 def golden_spade_shield_fills_background(c):
     """The filled dome replaces the background, leaving the scene geometry visible."""
-    from PIL import Image
-    import numpy as np
-
-    def capture(tag, env):
-        return c.run(tag, secs=1.2, mission='GOLDSCN1', dos_look=True, nostart=True, size='640x480',
+    def capture(tag, env, dos=True):
+        return c.run(tag, secs=1.2, mission='GOLDSCN1', dos_look=dos, nostart=True, size='640x480',
                      throttle=0, twist=0, shots=[(0.5, 'dome')], env=env)
+
+    def crop(shot, x0, y0, x1, y1):
+        width, _, data = ppm(shot.shots['dome'])
+        for y in range(y0, y1):
+            for x in range(x0, x1):
+                start = 3 * (width * y + x)
+                yield data[start:start + 3]
+
+    def blue(pixel):
+        r, g, b = pixel
+        return r < 20 and g < 20 and b > 80
+
     camera = {'MW2_START': '0,-28200,200', 'MW2_START_HEADING': 0}
     live = capture('_live', camera)
     off = capture('_off', {**camera, 'MW2_TEST_BLD_KILL': '0.2:69'})
-    # Several guards near the bottom of the dome appear over its otherwise solid blue interior.
-    a, b = [np.array(Image.open(r.shots['dome']))[120:250, 215:485, :3] for r in (live, off)]
-    blue = (a[:, :, 0] < 20) & (a[:, :, 1] < 20) & (a[:, :, 2] > 80)
-    unchanged = (a == b).all(2)
-    covered = blue & ~unchanged
-    c(covered[:100].sum() > 15000, 'the shield covers the sky')
-    c(covered[120:].sum() > 1500, 'the shield covers the ground behind it')
-    guards = ~blue[100:120, 180:240] & unchanged[100:120, 180:240]
-    c(guards.sum() >= 6, 'objects behind the near side of the dome still draw over it', str(guards.sum()))
+    def pixels(a, b, box, predicate):
+        return sum(predicate(p, q) for p, q in zip(crop(a, *box), crop(b, *box)))
+
+    covered = lambda a, b: blue(a) and a != b
+    visible = lambda a, b: not blue(a) and a == b
+    c(pixels(live, off, (215, 120, 485, 220), covered) > 15000, 'the shield covers the sky')
+    c(pixels(live, off, (215, 255, 485, 265), covered) > 500, 'the shield covers the ground behind it')
+    c(pixels(live, off, (215, 270, 485, 280), visible) > 2000, 'the ground in front of the shield stays visible')
+    c(pixels(live, off, (395, 220, 455, 240), visible) >= 6, 'guards still draw over the dome')
+
+    camera['MW2_START'] = '0,-25000,1200'
+    for dos in (True, False):
+        live = capture('_palace_%d' % dos, camera, dos)
+        off = capture('_palace_off_%d' % dos, {**camera, 'MW2_TEST_BLD_KILL': '0.2:69'}, dos)
+        walls = pixels(live, off, (280, 215, 350, 255), visible)
+        c(walls > 2000, 'palace and wall surfaces are visible with the shield active (DOS=%s)' % dos, str(walls))
+
+
+@sequence
+def mirror_cage_dropship_in_repair_group(c):
+    for dos in (True, False):
+        r = c.run('_%d' % dos, secs=0.5, mission='RED_SCN1', dos_look=dos, nostart=True,
+                  throttle=0, env={'MW2_START': '-48707,44000,300', 'MW2_START_HEADING': 0, 'MW2_DEBUG_SPH': 1})
+        # The central engine is near RED_STD1, inside the triangle formed by the repair vehicles.
+        engine = re.search(r'^sph li1 TE1ENGNI \S+ \S+ (-?\d+) \S+ (-?\d+)', r.out, re.M)
+        c(engine is not None and math.hypot(int(engine[1]) + 48707, -int(engine[2]) - 51812) < 100,
+          'dropship hull stays at RED_STD1 (DOS=%s)' % dos, engine.group(0) if engine else 'no hull')
 
 
 @sequence
@@ -3810,10 +3837,11 @@ def starmate_attacks_structure(c):
             mate = star.index(b'GPS\0', star.index(b'GPS\0') + 4)
             struct.pack_into('<H', star, mate + 10, 29)  # MADDOG in the DOS archive
         r = c.run('_dos' if dos else '_enhanced', secs=15, mission='GOLDSCN1', dos_look=dos, nostart=True,
-                  throttle=0, twist=0, files={'USERSTAR.BWD': star}, keys=[(9.5, 'ctrl+f2'), (10, '1')],
+                  throttle=0, twist=0, files={'USERSTAR.BWD': star}, keys=[(9.25, 'b'), (9.5, '2'), (10, '1')],
                   env={'MW2_START': '585,-59500,200', 'MW2_START_HEADING': 0, 'MW2_TEST_THING': '9:107',
                        'MW2_TEST_BLD_KILL': '14.5:107', 'MW2_DAMAGE_LOG': 1, 'MW2_DEBUG_INVULN': 1})
         c(r.msg_time('Point 2 attacking your target') is not None, 'Point 2 acknowledges the structure order')
+        c(r.at(10.25).get('cc') == 0, 'issuing the order returns to the Command Computer root')
         c('damage structure Blocking-Spike by USERSTAR' in r.out, 'Point 2 lands a shot on the roadblock')
         c(r.msg_time('Point 2 reports target destroyed') is not None, 'Point 2 recognizes that its structure target is gone')
 
@@ -8744,6 +8772,24 @@ def dos_shell_audio(c):
     door_and_training = [s for s in samples if s in (13296, 50880)]
     c(door_and_training == [13296, 13296, 50880],
       'opening and closing each play once, then Cadet Training ambience starts', str(samples))
+
+    registry = bytearray(1200)
+    struct.pack_into('<5i', registry, 600, 1, 1, 1, 0, 0)
+    registry[640:645] = b'Test\0'
+    with open(os.path.join(game, 'MW2REG.CFG'), 'wb') as f:
+        f.write(registry)
+    env.pop('MW2_SHELL_FROM')
+    env['MW2_SHELL_PUSH'] = '350:560,200;2500:50,220'
+    with subprocess.Popen([shell, game], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+        try:
+            output, _ = proc.communicate(timeout=4 * TSCALE)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            output, _ = proc.communicate(timeout=5 * TSCALE)
+    samples = [int(s) for s in re.findall(rb'SFXLOG -1.000 pcm (\d+) vol', output)]
+    transitions = [s for s in samples if s in (13296, 17728)]
+    c(transitions == [13296, 17728, 17728, 13296],
+      'Ready Room entry and exit each play between the hall door clips', str(samples))
 
 
 @sequence
