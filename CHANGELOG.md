@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **DOS renderer.** Use interpolated Gouraud shading in native mode for better frame rates and smoother moving outlines. Keep exact scanlines in the original render sizes and Native Exact mode, and reduce the cost of those scanlines on the GPU.
+
 ## v2.10 (2026-11-28)
 
 - **Windows release.** Strip debug sections and symbols from the bundled legacy SDL2 runtime and check the legacy executable and DLL before packaging.

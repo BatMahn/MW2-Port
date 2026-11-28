@@ -6761,8 +6761,7 @@ int main(int argc, char **argv)
         }
         if (!aa) msaa = 0;
         g_aa = aa;
-        dos_native_interpolation = !g_render_w && !pc.render_full_native &&
-            (rb_backend() == RB_GPU_METAL || mw2_development_env("MW2_TEST_DOS_NATIVE_INTERPOLATION"));
+        dos_native_interpolation = !g_render_w && !pc.render_full_native;
         g_syskeys_allow = pc.system_shortcuts;
         g_hud_wide = !pc.hud_original;
         if (mw2_development_env("MW2_HUD_LAYOUT")) g_hud_wide = strcmp(mw2_development_env("MW2_HUD_LAYOUT"), "original") != 0;   /* tests */

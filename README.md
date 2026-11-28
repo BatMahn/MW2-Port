@@ -435,10 +435,10 @@ remembers the folder in the per-user settings file:
     # optional overrides: install= cd= music= ultrasnd= mt32= sc55= models= textures= skygnd= skygnd_fog=
     #                     textures_kind=ati|3dfx  titanium= (the Titanium files' folder)
 
-With the DOS renderer on Metal, `render=native` draws at the display's backing resolution and uses
-GPU interpolation for Gouraud shading. It keeps the DOS palette and dithering, with small differences
-along polygon edges and in the dither pattern. Set `render=full-native` to reproduce the exact DOS
-spans at full resolution, or choose a fixed DOS resolution to get exact spans at 4:3.
+With the DOS renderer, `render=native` draws at the display's backing resolution and uses interpolated
+Gouraud shading. The DOS palette and dithering remain, and on Direct3D 12, Vulkan and Metal, multisampling
+can smooth the interpolated polygons' outlines. Set `render=full-native` to reproduce the exact DOS spans
+at full resolution, or choose a fixed DOS resolution to get exact spans at 4:3.
 
 Resolution (with anti-aliasing), the display mode and the look are also in the game: the global menu (Esc / right
 button) -> COMBAT VARIABLES (RESOLUTION, DISPLAY, RENDERER, TEXTURES - RENDERER and TEXTURES head the DETAIL group). Controls follow your install's GAMEKEY.MAP / INPUT.MAP; set them up in the

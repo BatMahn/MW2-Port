@@ -6879,8 +6879,13 @@ def dos_fog_polygon_key(c):
     from PIL import Image
     import numpy as np
     ref = np.array(Image.open(os.path.join(REPO, 'docs', 'reference', 'prov_start_dosbox.png')).convert('RGB')).astype(np.int32)
+    config = os.path.join(OUT, c.name, 'exact.cfg')
+    os.makedirs(os.path.dirname(config), exist_ok=True)
+    with open(config, 'w') as f:
+        f.write('render=full-native\n')
     r = c.run('', secs=1.0, throttle=0, mission='PROVSCN1', nostart=True, mech='maddog/mdg00std', size='1024x768', dos_look=True,
-              shots=[(0.6, 'p')], files={name: None for name in no_star_files() if name != 'USERSTAR.BWD'})
+              shots=[(0.6, 'p')], files={name: None for name in no_star_files() if name != 'USERSTAR.BWD'},
+              env={'MW2_CONFIG': config})
     path = r.shots.get('p')
     c(path and os.path.exists(path), 'picture')
     if not path or not os.path.exists(path):
@@ -8206,7 +8211,7 @@ def ai_out_of_weapons_replaces_forced(c):
 
 @sequence
 def dos_native_gouraud(c):
-    """The Metal policy draws DOS at full resolution and preserves exact fixed modes and other renderers."""
+    """Native DOS shading interpolates at full resolution and preserves exact fixed modes and other renderers."""
     import numpy as np
 
     def picture(label, dos=True, **overrides):
@@ -8234,18 +8239,33 @@ def dos_native_gouraud(c):
     os.makedirs(os.path.dirname(config), exist_ok=True)
     with open(config, 'w') as f:
         f.write('render=full-native\nhud_layout=original\n')
-    policy = {'MW2_TEST_DOS_NATIVE_INTERPOLATION': '1'}
-    fast = picture('native', **policy)
-    exact = picture('exact', MW2_CONFIG=config, **policy)
-    reference = picture('reference')
-    compare_frames(fast, exact, 'GPU interpolation preserves the scene with different pixel shading', different=True)
-    compare_frames(exact, reference, 'full-native retains the exact DOS shading')
+    fast = picture('native')
+    exact = picture('exact', MW2_CONFIG=config)
+    compare_frames(fast, exact, 'Interpolation preserves the scene with different pixel shading', different=True)
 
     fixed = {'MW2_RENDER': '640x480'}
-    compare_frames(picture('fixed', **policy, **fixed), picture('fixed_reference', **fixed),
+    compare_frames(picture('fixed', **fixed), picture('fixed_reference', MW2_CONFIG=config, **fixed),
                    'the fixed DOS mode keeps its exact letterboxed frame')
-    compare_frames(picture('enhanced', dos=False, **policy), picture('enhanced_reference', dos=False),
-                   'enhanced rendering is identical with the DOS policy enabled')
+    compare_frames(picture('enhanced', dos=False), picture('enhanced_reference', dos=False, MW2_CONFIG=config),
+                   'enhanced rendering is identical in both native modes')
+
+
+@sequence
+def dos_native_chase_clipping(c):
+    """Native DOS shading keeps nearby terrain visible while the chase camera turns."""
+    import numpy as np
+    os.makedirs(os.path.join(OUT, c.name), exist_ok=True)
+    final = os.path.join(OUT, c.name, 'final.ppm')
+    shots = [(3 + i / 30, f'turn{i}') for i in range(5)]
+    r = c.run(secs=3.3, size='1280x720', dos_look=True, nostart=True, shots=shots,
+              hold=[(2, 3.3, 'right')], env={'MW2_AUTOPILOT': f'3.3,60,-999,0,{final},0,0'})
+    for _, name in shots:
+        path = r.shots[name]
+        c(os.path.isfile(path), f'{name} frame captured')
+        if os.path.isfile(path):
+            w, h, pixels = ppm(path)
+            black = np.count_nonzero(~np.frombuffer(pixels, dtype=np.uint8).reshape(h, w, 3).any(axis=2))
+            c(black < 2_000, f'{name} has no black terrain triangles', f'{black} black pixels')
 
 
 @sequence

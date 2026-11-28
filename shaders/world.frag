@@ -88,12 +88,17 @@ vec4 dos_gclip(int i) { return u_mvp * vec4(dos_vpos(i), 1.0); }
 float dos_gshade(int i, float g) { return dos_vf(i, 7) + dos_vf(i, 6) * g; }
 int dos_q(float p) { return (int(trunc(p * 4.0)) + 2) >> 2; }   // 0x3dfb7: quarter pixels, + 2 >> 2
 ivec2 dos_gvtx(vec4 q) { vec2 p = q.xy / q.w * 0.5 * u_vp; ivec2 c = ivec2(u_vp) / 2; return ivec2(c.x + dos_q(p.x), c.y - dos_q(p.y)); }
+// Walk the closed vertex list without dividing by the vertex count.
+int dos_gnext(int vertex, int count, int dir) {
+  int next = vertex + dir;
+  return next < 0 ? count - 1 : next == count ? 0 : next;
+}
 // one chain (dir -1: backward, the first, 0x5a5eb; + 1 forward, 0x5a689) at DOS row y: (x, c) in 16.16
 ivec2 dos_gchain(ivec2 V[20], int C[20], int m, int top, int dir, int y, int ybot) {
-  int a = top, b = (a + dir + m) % m, r0 = V[top].y;
-  for (int g = 0; g < 20 && V[b].y == V[a].y && b != top; g++) { a = b; b = (a + dir + m) % m; }
+  int a = top, b = dos_gnext(a, m, dir), r0 = V[top].y;
+  for (int g = 0; g < 20 && V[b].y == V[a].y && b != top; g++) { a = b; b = dos_gnext(a, m, dir); }
   int cnt = V[b].y - V[a].y, yq = y == ybot && y > r0 ? y - 1 : y;
-  for (int g = 0; g < 20 && yq >= r0 + cnt && b != top; g++) { r0 += cnt; a = b; b = (a + dir + m) % m; cnt = V[b].y - V[a].y; if (cnt == 0) cnt = 1; }
+  for (int g = 0; g < 20 && yq >= r0 + cnt && b != top; g++) { r0 += cnt; a = b; b = dos_gnext(a, m, dir); cnt = V[b].y - V[a].y; if (cnt == 0) cnt = 1; }
   if (cnt == 0) cnt = 1;
   uint t = uint(y - r0);
   return ivec2(int(uint(V[a].x * 65536 + 0x8000) + t * uint(dos_idiv((V[b].x - V[a].x) * 65536, cnt))),
@@ -114,11 +119,12 @@ vec3 dos_gouraud(float lev) {
     }
     cmin = 1e9; cmax = -1e9; bool nclip = false;
     for (int i = 0; i < n; i++) {   // the near plane (z + w >= 0), the shade carried
-      vec4 a = P[i], b = P[(i + 1) % n]; float da = a.z + a.w, db = b.z + b.w;
+      int next = i + 1 < n ? i + 1 : 0;
+      vec4 a = P[i], b = P[next]; float da = a.z + a.w, db = b.z + b.w;
       cmin = min(cmin, C[i]); cmax = max(cmax, C[i]);
       if (da < 0.0) nclip = true;   // (a clipped quad can keep its corner count: m == n is no test)
       if (da >= 0.0) { V[m] = dos_scr(dos_vpos(I[i])); CF[m] = int(floor(C[i] * 65536.0 + 0.5)); m++; }
-      if ((da >= 0.0) != (db >= 0.0)) { float t = da / (da - db); V[m] = dos_gvtx(mix(a, b, t)); CF[m] = int(floor(mix(C[i], C[(i + 1) % n], t) * 65536.0 + 0.5)); m++; }
+      if ((da >= 0.0) != (db >= 0.0)) { float t = da / (da - db); V[m] = dos_gvtx(mix(a, b, t)); CF[m] = int(floor(mix(C[i], C[next], t) * 65536.0 + 0.5)); m++; }
     }
     if (m >= 3) {
       int top = 0, ytop = V[0].y, ybot = ytop;

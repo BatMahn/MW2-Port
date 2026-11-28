@@ -528,6 +528,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
             /* TEXTURES TITANIUM: a world object's Titanium model in place of its own; a Titanium mech's parts (ti) */
             const wtb_model *model = r->ti_slots && part->ti_model ? part->ti_model : &part->model;
             const int ti = r->ti_slots && (part->ti || part->ti_model);
+            const int interpolate_dos = r->dos_interpolated_gouraud && !part->dos_pit;
             const int draw_object = r->dos && li != GLR_ACTORS && model == &part->model ? part->dos_draw_object : 0;
             const wtb_object *o = model->object_count > 0 ? &model->objects[draw_object] : NULL;
             /* image enhancement, mode 0 (engine 0x1002a4b0, enhancement branch): by the object's type word (OBJ +44 ->
@@ -975,10 +976,10 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                          * textured one: minus its texture switch class (notex_class) */
                         f[11] = batch >= GLR_SLOTS && !part->tint && !(r->dos && !model->extended) ? (float)((ti_flat && tk4 ? v->a & 0xff : pidx) + 1) : batch < GLR_SLOTS ? (float)-notex_cls : 0.0f;
                         if (tk2) f[11] = (float)-k2cls;   /* (v_ticm 3: drawn only with its class's textures off) */
-                        /* A zero fan selector uses the GPU's screen-linear vertex shades and the DOS palette dither.
-                         * The exact mode reconstructs the fan's integer spans and dither phase in the fragment shader. */
-                        if (r->dos && !r->dos_interpolated_gouraud && !model->extended && tk4 && batch == GLR_SLOTS)
-                            f[11] = (float)(pfirst + 1);
+                        /* Positive selectors use exact DOS spans. A negative selector uses native interpolation
+                         * and gives the GPU the same fan for triangles that cross clip planes. */
+                        if (r->dos && !model->extended && tk4 && batch == GLR_SLOTS)
+                            f[11] = (float)(pfirst + 1) * (interpolate_dos ? -1.0f : 1.0f);
                         if (tik == 1 && batch >= GLR_TI && batch < GLR_TB) f[11] = (float)-k2cls;   /* (textured kinds 5-7: their switch class) */
                         if (batch < GLR_SLOTS && model->extended && !ti) {
                             /* the ATi Rage edition's path per colour type (ATi MW2.DLL dispatcher 0x100281f0 -> 0x1002dcb0, as

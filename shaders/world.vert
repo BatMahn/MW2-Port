@@ -117,7 +117,7 @@ void main() {
   // starts it (edge bit 4) and on to the one that closes it (bit 2); -1 (the pixel depth) for a vertex not found there
   v_dkey = -1.0;
 #if DOS_LOOK
-  if (u_dos != 0) {
+  if (u_dos != 0 && u_dos_fogdist > 0.0) {
     int vid = vertex_id, t = vid / 3, k, c;
     if (abs(dos_vf(vid, 0) - a_pos.x) + abs(dos_vf(vid, 2) - a_pos.z) < 0.01) {
       for (k = 0; k < 16 && t > 0; k++) { if (((int(dos_vf(3 * t, 12) + 0.5) % 32 / 3) & 4) != 0) break; t--; }
@@ -136,6 +136,20 @@ void main() {
   // vertex's fog byte, 0x100056d8, and the Verite iterates it across the polygon, screen-linear INFERRED)
   { float vz = max(-v_viewpos.z, 1.0); v_tivf = 1.0 - (u_tifog.y > 0.0 ? 1.0 - min(1.0, vz / u_tifog.y) : 1.0) * u_tifog.w; }
   v_normal = nrm; v_uv = a_uv; v_color = a_color; v_texsel = int(floor(a_texsel + 0.5)); v_sph = a_sphere;
+#if DOS_LOOK
+  if (u_dos != 0 && int(a_color.r + 0.5) == 3 && v_texsel < 0) {
+    // Clipping can extrapolate screen-linear shades outside the palette.
+    // Use the exact shader's clipped fan for all fragments of such a triangle.
+    int start = vertex_id - vertex_id % 3;
+    for (int i = 0; i < 3; i++) {
+      vec4 clip = u_mvp * vec4(dos_vpos(start + i), 1.0);
+      if (clip.w <= 0.0 || any(greaterThan(abs(clip.xyz), vec3(clip.w)))) {
+        v_texsel = -v_texsel;
+        break;
+      }
+    }
+  }
+#endif
   v_tic = a_tic.rgb; v_ticm = int(a_tic.a + 0.5); v_gs = a_uv; v_uvl = a_uv;
   int hi = e / 32; e -= hi * 32; int corner = e - 3 * (e / 3);
   v_bary = vec3(corner == 0 ? 1.0 : 0.0, corner == 1 ? 1.0 : 0.0, corner == 2 ? 1.0 : 0.0); v_emask = (e / 3) | (hi << 3);

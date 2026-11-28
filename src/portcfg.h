@@ -25,7 +25,7 @@
  *   resolution=desktop | window | <w>x<h>     (desktop: native fullscreen, the default)
  *   aa=0 | 2 | 4 | 8
  *   render=native | full-native | 320x200 | 640x480 | 1024x768   (both native modes use the whole drawable.
- *                          full-native uses exact DOS Gouraud spans on Metal. Fixed sizes present at 4:3)
+ *                          full-native uses exact DOS Gouraud spans. Fixed sizes present at 4:3)
  *   hud_layout=wide | original   (wide, the default: on a window wider than 4:3 the HUD's left-hand instruments - radar,
  *                          altitude tape, target display - sit at the window's left edge and the right-hand ones - weapon
  *                          list, damage display / viewport, throttle bar, speed - at its right edge, each as far from
