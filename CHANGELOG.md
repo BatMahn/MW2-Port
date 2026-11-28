@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2.11 (2026-11-28)
 
 - **DOS renderer.** Use interpolated Gouraud shading in native mode for better frame rates and smoother moving outlines. Keep exact scanlines in the original render sizes and Native Exact mode, and reduce the cost of those scanlines on the GPU.
 
