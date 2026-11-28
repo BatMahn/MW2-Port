@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.8 (2026-11-28)
+
+- **Golden Spade.** Draw the flat-shaded Force Shield over the terrain and sky before drawing structures and mechs.
+- **Jade Falcon Ready Room.** Play the original chair and glass animations between the Clan Hall and Ready Room in both directions.
+- **Command Computer.** Return to the base Command Computer menu after giving orders or changing formation through the B menu.
+- **Mirror Cage.** Center the Wolf dropship's hull and hitboxes among the three repair vehicles.
+
 ## v2.7 (2026-11-27)
 
 - **Release builds.** Compile out scripted menu traces, combat damage logs, a Titanium lighting test switch, and MIDI emulator diagnostics. Packaging checks for these diagnostics before publishing.

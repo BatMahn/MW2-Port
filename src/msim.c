@@ -4138,9 +4138,8 @@ static void shot_units(msim *s, int owner, const float o[3], const float dv[3], 
         if (u < 0) u = 0;
         if (u > 1) u = 1;
         px = o[0] + ex * u - cx; pz = o[2] + ez * u - cz;
-        {   /* the port's coarse cull (the engine tests the whole collision list): 20 m, or as far as the unit's pieces reach
-             * - RED_SCN1's dropship (TURRETE) hangs its hull 93 m off the unit's origin (its OBJ 1: -8382, 1805, 4020),
-             * which a fixed 20 m left unhittable (GitHub report: the lasers passed through it) */
+        {   /* the port's coarse cull (the engine tests the whole collision list):
+             * 20 m, or as far as the unit's pieces reach */
             float reach = 2000.0f;
             int q;
             for (q = 0; q < m->part_count; q++) {

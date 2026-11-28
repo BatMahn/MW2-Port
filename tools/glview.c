@@ -7102,12 +7102,12 @@ int main(int argc, char **argv)
                             hud_message_ex(combat_auto_eject() ? "Automatic ejection ON" : "Automatic ejection OFF", 0x16a, 0x32);
                         }
                     }
-                    else if (act < 0 && g_cc_page == 1) { if (msim_set_formation(&g_sim, -act - 1) == 0) g_cc_page = -1; }
+                    else if (act < 0 && g_cc_page == 1) { if (msim_set_formation(&g_sim, -act - 1) == 0) g_cc_page = 0; }
                     else if (act < 0) {
                         const int order = CC_ORDER[-act - 1];
                         const int target = order == MSIM_CMD_ATTACK && g_tgt_thing >= 0 ? MSIM_TGT_THING(g_tgt_thing) : g_tgt_sel;
                         msim_command(&g_sim, g_cc_page - 2, order, target);
-                        g_cc_page = -1;
+                        g_cc_page = g_cc_from_root ? 0 : -1;
                     }
                     continue;
                 }

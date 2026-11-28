@@ -118,6 +118,13 @@ static int mech3d_load_repr(prj_archive *a, const char *record, int repr, mech3d
             dst[o.index].present = 1;
             dst[o.index].parent = o.parent;
             memcpy(dst[o.index].offset, o.offset, sizeof o.offset);
+            /* Mirror Cage places the Wolf dropship at RED_STD1. TURRETE's
+             * dummy hull pivot offsets every visible and collidable piece
+             * 93 m from that point, outside the repair vehicles. */
+            if (o.index == 1 && strcasecmp(record, "TURRETE") == 0) {
+                dst[o.index].offset[0] = 0;
+                dst[o.index].offset[2] = 0;
+            }
             dst[o.index].model = o.model;
         }
     }
