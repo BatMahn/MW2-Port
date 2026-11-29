@@ -657,9 +657,21 @@ static SDL_GPUBuffer *buffer_new(uint32_t size)
     return b;
 }
 
-static void upload_buffer(SDL_GPUBuffer *dst, int inplace, const void *data, uint32_t size)
+static void upload_buffer(SDL_GPUBuffer *dst, int inplace, int repeat, const void *data, uint32_t size)
 {
     rcmd *c;
+    if (repeat && !inplace) {
+        /* A rebuilt world can replace its mesh before the first draw.
+         * Queue one cycled upload per buffer in the initial copy pass. */
+        for (int i = g_npre - 1; i >= 0; i--) {
+            c = &g_pre[i];
+            if (c->type != C_UPBUF || c->ub != dst) continue;
+            if (size <= c->asize && data) memcpy(g_up + c->aoff, data, size);
+            else c->aoff = (uint32_t)arena_put(&g_up, &g_upn, &g_upcap, data, size, 16);
+            c->asize = size;
+            return;
+        }
+    }
     if (inplace) c = cmd_new(C_UPBUF);
     else {
         g_pre = grow(g_pre, &g_cappre, g_npre + 1, sizeof *g_pre);
@@ -675,7 +687,7 @@ void rb_buf_data(rb_buf h, const void *data, size_t bytes)
 {
     rbuf *b = B(h);
     uint32_t size = (uint32_t)((bytes + 3) & ~(size_t)3);
-    int inplace;
+    int inplace, repeat = 0;
     if (!b || size == 0) return;
     if (!b->b || size > b->cap) {
         uint32_t cap = b->cap ? b->cap : 4096;
@@ -684,15 +696,18 @@ void rb_buf_data(rb_buf h, const void *data, size_t bytes)
         b->b = buffer_new(cap);
         b->cap = cap;
         inplace = 0;
-    } else inplace = b->used == g_serial;
+    } else {
+        inplace = b->used == g_serial;
+        repeat = b->ref == g_serial;
+    }
     b->ref = g_serial;
     if (bytes < size) {   /* (a length not a multiple of 4) */
         uint8_t *tmp = calloc(1, size);
         if (!tmp) return;
         memcpy(tmp, data, bytes);
-        upload_buffer(b->b, inplace, tmp, size);
+        upload_buffer(b->b, inplace, repeat, tmp, size);
         free(tmp);
-    } else upload_buffer(b->b, inplace, data, size);
+    } else upload_buffer(b->b, inplace, repeat, data, size);
 }
 
 /* the zero buffer, at least `bytes` long */
@@ -704,7 +719,7 @@ static SDL_GPUBuffer *zero_buffer(uint32_t bytes)
         release_later(1, g_zero);   /* (a recorded draw may have it) */
         g_zero = buffer_new(cap);
         g_zero_cap = cap;
-        upload_buffer(g_zero, 0, NULL, cap);
+        upload_buffer(g_zero, 0, 0, NULL, cap);
     }
     return g_zero;
 }

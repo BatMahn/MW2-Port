@@ -2156,8 +2156,11 @@ static int run_roster(SDL_Renderer *rd, SDL_Texture *tx, int headless, int frame
                     draw_text(&g_flabel, 468 - text_width(&g_flabel, LBL[k2]) / 2, LY[k2], LBL[k2], pal, -1);
                     if (k2 == 0) snprintf(v, sizeof v, "%s", RANK_TITLE[ri]);
                     else if (k2 == 1) snprintf(v, sizeof v, "%d", r->honor);
-                    else snprintf(v, sizeof v, "%s", r->rank >= 0 && r->rank < 16 && clan >= 0 && clan < 2 ? roster_title(clan, r->rank) : "-");
+                    else if (r->rank >= 16) snprintf(v, sizeof v, "RETIRED");
+                    else snprintf(v, sizeof v, "%s", r->rank >= 0 && clan >= 0 && clan < 2 ? roster_title(clan, r->rank) : "-");
                     for (q = 0; v[q]; q++) if (v[q] >= 'a' && v[q] <= 'z') v[q] = (char)(v[q] - 32);
+                    if (headless && k2 == 2 && f >= frames - 1 && mw2_development_env("MW2_SHELL_ROSTER_TRACE"))
+                        printf("register mission %s\n", v);
                     draw_text(&g_fbig, 468 - text_width(&g_fbig, v) / 2, LY[k2] + 19, v, pal, -1);
                 }
         }
@@ -6052,9 +6055,8 @@ static const char *RR_CODENAME[2][16] = {
     {"PINK", "GREEN", "RED", "FUCHSIA", "CINDY", "RUST", "UMBER", "TAN", "HEIDI", "PLUM", "WHITE", "JILL", "PUCE", "BLONDE", "BRONZE", "MARY"}};
 
 /* The Falcon Ready Room plays these clips at (1, 108) over its background. */
-static int falcon_ready_door(SDL_Renderer *rd, SDL_Texture *tx, const char *name)
+static int falcon_ready_door(SDL_Renderer *rd, SDL_Texture *tx, smk *door)
 {
-    smk *door = open_smk(name);
     int result = 0;
     if (!door) return result;
     clip_sound(door, 0);
@@ -6074,14 +6076,13 @@ static int falcon_ready_door(SDL_Renderer *rd, SDL_Texture *tx, const char *name
         if (result < 0) break;
     }
     clip_sound_stop();
-    smk_close(door);
     return result;
 }
 
 static int run_ready_room(SDL_Renderer *rd, SDL_Texture *tx, int headless, int frames, int clan, int *mx, int *my)
 {
     int next = -1, f = 0, i, reg, cheat;
-    smk *grid, *tbl = NULL;   /* MECH LAB: the holotable clip, then the lab */
+    smk *grid, *tbl = NULL, *door = NULL;   /* MECH LAB: the holotable clip, then the lab */
     smk *brief = NULL;        /* MISSION BRIEFING: the briefing-room clip in place, then the briefing */
     Uint64 blast = 0;
     int bdone = 0;
@@ -6093,7 +6094,13 @@ static int run_ready_room(SDL_Renderer *rd, SDL_Texture *tx, int headless, int f
     if (reg < 0) return 12;
     cheat = strncmp(g_reg[reg].name, MISSION_SELECT_PILOT, sizeof g_reg[reg].name) == 0;
     load_bg(clan == 1 ? 20 : 13);
-    if (!headless && clan == 1 && g_from_screen == 1 && falcon_ready_door(rd, tx, "AJFV8TRD") < 0) return -3;
+    if (clan == 1) {
+        if (headless || g_from_screen != 1) door = open_smk_held("AJFV8TRD");
+        else {
+            door = open_smk("AJFV8TRD");
+            if (falcon_ready_door(rd, tx, door) < 0) { smk_close(door); return -3; }
+        }
+    }
     grid = open_smk(clan == 1 ? "AJFGRID1" : "AWOGRID1");
     while (next == -1) {
         SDL_Event e;
@@ -6147,6 +6154,7 @@ static int run_ready_room(SDL_Renderer *rd, SDL_Texture *tx, int headless, int f
             }
         }
         draw_bg();
+        if (door) blit_smk(door, 1, 108);
         if (grid) {
             Uint64 now = SDL_GetTicks();
             if (headless || now - last >= (Uint64)smk_frame_ms(grid) || f == 0) {
@@ -6194,12 +6202,18 @@ static int run_ready_room(SDL_Renderer *rd, SDL_Texture *tx, int headless, int f
             SDL_Delay(10);
         }
     }
+    smk_close(door);
     smk_close(grid);
     if (tbl) smk_close(tbl);
     if (brief) smk_close(brief);
     clip_sound_stop();
     shell_sound_stop(0x64);
-    if (!headless && clan == 1 && next == 1 && falcon_ready_door(rd, tx, "AJFV8TRU") < 0) return -3;
+    if (!headless && clan == 1 && next == 1) {
+        door = open_smk("AJFV8TRU");
+        int result = falcon_ready_door(rd, tx, door);
+        smk_close(door);
+        if (result < 0) return result;
+    }
     return next;
 }
 

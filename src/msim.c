@@ -298,15 +298,20 @@ static unsigned class_widen(unsigned c) { if (c & 0x730) c |= 0x730; if (c & 3) 
 static int tgt_within(msim *s, int table, int type, int idx)
 {
     float ux, uy, uz, tx, ty, tz, r = 20000.0f;
+    int sliding_door = 0;
     if (table == 0) { ux = s->player[0]; uy = s->player_unit.y; uz = s->player[2]; }
     else {
         world_actor *l = group_leader(s, table);
         if (!l) return 0;
+        sliding_door = l->unit_class == 7;
         ux = (float)l->mech.origin[0]; uy = s->units[l - s->actors].y; uz = (float)l->mech.origin[2];
     }
     if (type == 1) {
         msim_nav *n = &s->navs[idx];
         tx = n->x; ty = n->y; tz = n->z; r = n->radius >= 1.0f ? n->radius : 20000.0f;
+        /* A sliding door's waypoint is a mechanical end stop. The nav
+         * tolerance would stop these 20 m slides while still 10 m short. */
+        if (sliding_door) r = 1.0f;
     } else if (type == 2) {
         if (idx < 0) { tx = s->player[0]; ty = s->player_unit.y; tz = s->player[2]; }
         else { tx = (float)s->actors[idx].mech.origin[0]; ty = actor_aim_base(s, idx); tz = (float)s->actors[idx].mech.origin[2]; }
@@ -358,12 +363,24 @@ static int cb_targets(void *u, int table, int node, uint32_t kind, const char *t
  * mission starts, a training step's instruction (trn1_02S) once the previous step completes, a LEAVE warning
  * (genetr2S) when the player strays, and an objective's report when it is actually achieved */
 static void cb_started(void *u, int t, int i) { (void)u; (void)t; (void)i; }
+static void start_nuke(msim *s, const float pos[3]);
 static void cb_finished(void *u, int t, int i, int ok)
 {
     msim *s = u;
     char line[160];
     const mtbl_node *n = &s->logic.tables[t].nodes[i];
     const char *say = ok ? n->sound_start : n->sound_finish;
+    /* The nuke order is resolved immediately by the table interpreter, so it
+     * never becomes an AI controller order. Apply its effect on completion. */
+    if (ok && n->kind == MTBL_K_INSTANT && n->target[0]) {
+        for (int actor = 0; actor < s->actor_count; actor++) {
+            const world_actor *ac = &s->actors[actor];
+            if (ac->table != t || strcasecmp(ac->group, n->target) != 0) continue;
+            const float pos[3] = {(float)ac->mech.origin[0], s->units[actor].y, (float)ac->mech.origin[2]};
+            start_nuke(s, pos);
+            break;
+        }
+    }
     /* engine 0x10009d60: only the player's star (table 0), once per node index (announce flags 0x10208040). (Its
      * "%s successful" / "%s failed" text goes to 0x100086d0, which appends it to a log file - not the screen.)
      * Nothing is queued once the end sequence has flushed the radio (0x10031640 sets DAT_1024f6c4) */
@@ -1102,6 +1119,21 @@ void msim_test_power(msim *s, int i, int up)
     if (up) ai_wake(s, i); else ai_power_down(s, i);
 }
 static int task_pos(const msim *s, int code, float p[3], float *range);
+static uint32_t scenario_order(const msim *s, int table)
+{
+    const int node = table >= 0 && table < s->logic.table_count ? s->logic.current[table] : -1;
+    return node >= 0 ? s->logic.tables[table].nodes[node].kind : 0;
+}
+
+static int scenario_allows_sighting(const msim *s, int table)
+{
+    const uint32_t order = scenario_order(s, table);
+    if (order == MTBL_K_PROTECT) return 0;
+    /* Bone Machine's reserve stars wait for the authored release conditions.
+     * Ordinary HOLD orders elsewhere can still wake on their alert range. */
+    return order != MTBL_K_HOLD || strcasecmp(s->scene, "FUCHSCN1") != 0;
+}
+
 static int pick_enemy(const msim *s, int i, float *ex, float *ez, float *ey, float *eface, float *eh, int *who)
 {
     const world_actor *ac = &s->actors[i];
@@ -1154,6 +1186,7 @@ static int pick_enemy(const msim *s, int i, float *ex, float *ez, float *ey, flo
         *who = (target >> 16) == 4 ? MSIM_TGT_THING(target & 0xffff) : -3;
         return 1;
     }
+    if (!scenario_allows_sighting(s, ac->table) && !(ac->friendly && ac->table == 0)) return 0;
     if (self_al != 0 && !s->player_unit.destroyed && (msim_dos_int || self_al != 2 || s->player_victim == i || (s->provoked && s->provoked[i] > 0))) {
         float dx = s->player[0] - x0, dz = s->player[2] - z0;
         best = dx * dx + dz * dz;
@@ -1184,9 +1217,8 @@ static int c7_pick(const msim *s, int i, float *nearest)
     const world_actor *ac = &s->actors[i];
     float best = 1e30f, x0 = (float)ac->mech.origin[0], z0 = (float)ac->mech.origin[2];
     int self_al = ac->friendly ? 0 : ac->alliance, pick = -2, k, q;
-    int cur = ac->table < s->logic.table_count ? s->logic.current[ac->table] : -1;
-    int kind4 = cur >= 0 && s->logic.tables[ac->table].nodes[cur].kind == 4;
     *nearest = 1e30f;
+    if (!(ac->friendly && ac->table == 0) && !scenario_allows_sighting(s, ac->table)) return -2;
     for (k = -1; k < s->actor_count; k++) {
         float dx, dz, d;
         int claimed = 0;
@@ -1201,7 +1233,7 @@ static int c7_pick(const msim *s, int i, float *nearest)
         d = sqrtf(dx * dx + dz * dz);
         if (d >= best) continue;
         best = d;
-        for (q = 0; q < s->actor_count && !kind4 && s->minds; q++) {
+        for (q = 0; q < s->actor_count && s->minds; q++) {
             const ai_mind *mq = &s->minds[q];
             float a1, a2, a3, a4, a5;
             int wq = -2;
@@ -1240,6 +1272,7 @@ static void target_fire_delay(msim *s, ai_mind *m)
 }
 static void group_assign(msim *s, int table, int leader, int who)
 {
+    if (leader >= 0 && !scenario_allows_sighting(s, table)) return;
     if (mw2_development_env("MW2_POST_TRACE")) fprintf(stderr, "group_assign %.2f table %d leader %d who %d ok %d\n", s->now / 1000.0, table, leader, who, leader >= 0 ? assign_ok(s, leader) : -1);   /* TEST ONLY */
     int q, pick = -1, best = 0x7fff;
     int want = who == -1 ? s->player_unit.rating : who >= 0 && who < s->actor_count ? s->units[who].rating : 0;
@@ -1271,9 +1304,9 @@ static void group_assign(msim *s, int table, int leader, int who)
  * it idles with weapons; it enters the kind's state on the target (0x10013d40 -> 0x10013e00; while it has a state pushed
  * (+0x140), that pushed state is replaced instead) and takes the node's lock bits (0x100146e0) | 0x40 in +0x152.
  * The state by kind (0x10014e63..0x10014f30): 1 / 2 / 8 -> 2 (target), 4 -> 7 (patrol round it, 0x10013f00), 0x20 / 0x100 ->
- * 8 (go to it), 0x2000 -> 4 (flee it), 0x1000 -> 0 after the nuke at the member (0x10047020) - never reached: a 0x1000
- * node succeeds the moment it is ready (0x1000a1d0 LAB_1000a621 with its test flag still true) before 0x1000a9b0 picks
- * the current node, and kinds 0x20 / 0x2000 test an uninitialised flag in 0x10013c40 (taken as done, below). The target
+ * 8 (go to it), 0x2000 -> 4 (flee it). A 0x1000 node succeeds immediately before 0x1000a9b0 picks the
+ * current node, so cb_finished starts its nuke. Kinds 0x20 / 0x2000 test an uninitialised flag in 0x10013c40
+ * (taken as done, below). The target
  * code goes to +0x14c and +0x14e alike (0x10013e00 -> 0x10012a00): the movement (0x100130f0) heads for it, the aim
  * (0x100231a0) and the weapons' window (0x100232b0) take it - a nav point or a thing as much as a unit (pick_enemy). */
 /* a task target (the node's code: 0x20000 | unit + 1 (0 the player), 0x10000 | nav point, 0x40000 | thing): where it is
@@ -1734,6 +1767,22 @@ static void effect(msim *s, int type, const float p[3], int chunks)
         /* At 0x5137e DOS adds the creating frame's ticks to the lifetime. */
         if (msim_dos_int) a->dos_ticks_left += s->dos_frame_ticks;
     }
+}
+
+static void start_nuke(msim *s, const float pos[3])
+{
+    /* StartNuke (3Dfx 0x10047020) starts a blast in addition to the visual
+     * effect. UpdateNuke expands its damage radius for twice the effect life. */
+    s->nuke_max = 400000.0f;
+    for (int k = 0; k < s->area_count; k++) {
+        if (s->area[k].type != 0x16) continue;
+        s->nuke_max = s->fx_radius[0x16] * 100.0f;
+        break;
+    }
+    memcpy(s->nuke_pos, pos, sizeof s->nuke_pos);
+    s->nuke_left = 2.0f * (float)fx_duration(0x16, msim_dos_int);
+    s->nuke_r = 0.0f;
+    effect(s, 0x16, pos, 0);
 }
 /* 0x10046490, every frame: each live effect of a damaging type, with SPLASH DAMAGE on (DAT_1024ac6c + 2), calls
  * 0x10046700(pos, radius, 1/256): every unit whose position (object +0x50..+0x58: its centre, the feet + the MGEO centre
@@ -2234,9 +2283,38 @@ static void actor_wreck_move(msim *s, int i, float dt, int dos_ticks)
     }
 }
 
+static void door_move(msim *s, int i, float dt)
+{
+    world_actor *ac = &s->actors[i];
+    if (scenario_order(s, ac->table) != MTBL_K_REACH) return;
+    const mtbl_node *order = &s->logic.tables[ac->table].nodes[s->logic.current[ac->table]];
+    const msim_nav *goal = find_nav(s, order->target);
+    if (!goal) return;
+    /* The class-7 controller slides on its placement axes. The scene's
+     * REACH orders provide both endpoints, including the door's return. */
+    const int axes[2] = {0, 2};
+    const float target[2] = {goal->x, goal->z};
+    float offset[2];
+    for (int k = 0; k < 2; k++)
+        offset[k] = target[k] - (float)ac->mech.origin[axes[k]] - (s->contact_frac ? s->contact_frac[i][k] : 0.0f);
+    const float dy = goal->y - s->units[i].y;
+    const float distance = sqrtf(offset[0] * offset[0] + offset[1] * offset[1] + dy * dy);
+    if (distance == 0.0f) return;
+    const float step = fminf(1.0f, ac->speed * dt / distance);
+    for (int k = 0; k < 2; k++) {
+        const float move = offset[k] * step + (s->contact_frac ? s->contact_frac[i][k] : 0.0f);
+        const int32_t whole = (int32_t)lrintf(move);
+        ac->mech.origin[axes[k]] += whole;
+        if (s->contact_frac) s->contact_frac[i][k] = move - (float)whole;
+    }
+    s->units[i].y += dy * step;
+    ac->mech.origin[1] = (int32_t)lrintf(s->units[i].y);
+}
+
 static void actor_move(msim *s, int i, float dt, int dos_ticks, int starting, int jets_installed)
 {
     world_actor *ac = &s->actors[i];
+    if (ac->unit_class == 7) { door_move(s, i, dt); return; }
     ai_mind *m = &s->minds[i];
     {
         float lim = s->twist_limit ? s->twist_limit[i] : 90.0f, tw = m->twist_demand;
@@ -4624,19 +4702,8 @@ static void combat_step(msim *s, int32_t dt_ms, int dos_ticks)
         int u = s->cheat_kill - 1;
         combat_unit *cu = &s->units[u];
         if (s->cheat_nuke) {
-            /* StartNuke (Win95 0x1006c4e2, 3Dfx 0x10047020): the effect 0x16 (NUKE) at the target's position and a blast
-             * that grows 200 cm a tick to 4 km - or 100 x the shape radius of a 0x16 effect already burning - for twice the
-             * effect's life, every unit inside taking ticks / 16 a location (UpdateNuke 0x10047130 -> 0x10046700). Its
-             * structures and debris passes (rate 0x1000 x ticks, truncated to whole points) take nothing at a frame's
-             * ticks; its palette flash (slot 0x12) changes no colour in the 3D editions (0x1002ad50's fog colour only
-             * for slots 0xc / 0x10 / 0x11) - neither is drawn */
-            int k;
-            s->nuke_max = 400000.0f;
-            for (k = 0; k < s->area_count; k++) if (s->area[k].type == 0x16) { s->nuke_max = s->fx_radius[0x16] * 100.0f; break; }
-            s->nuke_pos[0] = (float)s->actors[u].mech.origin[0]; s->nuke_pos[1] = cu->y; s->nuke_pos[2] = (float)s->actors[u].mech.origin[2];
-            s->nuke_left = (float)fx_duration(0x16, msim_dos_int) * 2.0f;
-            s->nuke_r = 0;
-            effect(s, 0x16, s->nuke_pos, 0);
+            const float pos[3] = {(float)s->actors[u].mech.origin[0], cu->y, (float)s->actors[u].mech.origin[2]};
+            start_nuke(s, pos);
         } else if (!cu->destroyed && s->armed[u]) {
             /* KillMech(player, its mech) (0x10016280): destroyed, the kill counted for the player */
             int side = s->actors[u].friendly ? 2 : s->actors[u].alliance == 2 ? 1 : 0;

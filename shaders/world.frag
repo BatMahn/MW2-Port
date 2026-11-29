@@ -106,7 +106,10 @@ ivec2 dos_gchain(ivec2 V[20], int C[20], int m, int top, int dir, int y, int ybo
 }
 vec3 dos_gouraud(float lev) {
   float g = (lev + 1.0) / 16.0, px = floor(glFragCoord.x), py = floor(glFragCoord.y);
-  float cc = v_gs.y + v_gs.x * g + 0.5, cmin = -1e9, cmax = 1e9;   // (no polygon: interpolated, screen parity)
+  // Long scenery faces use clipped hardware coverage. Perspective-correct
+  // shade interpolation stays in range even when a vertex is behind the eye.
+  vec2 shade = v_texsel == 0 ? v_uv : v_gs;
+  float cc = shade.y + shade.x * g + 0.5, cmin = -1e9, cmax = 1e9;
   int k = int(px), r = int(py);
   uint val = 0u; bool exact = false;
   if (v_texsel > 0) {

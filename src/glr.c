@@ -531,6 +531,11 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
             const int interpolate_dos = r->dos_interpolated_gouraud && !part->dos_pit;
             const int draw_object = r->dos && li != GLR_ACTORS && model == &part->model ? part->dos_draw_object : 0;
             const wtb_object *o = model->object_count > 0 ? &model->objects[draw_object] : NULL;
+            const int trial_wall = r->dos && !model->extended && li != GLR_ACTORS &&
+                                   strcmp(part->model_name, "S_1WALLA") == 0;
+            const int monorail = r->dos && !model->extended && li != GLR_ACTORS &&
+                                 strncmp(part->model_name, "S_BMNRL", 7) == 0 &&
+                                 part->model_name[7] >= 'B' && part->model_name[7] <= 'G';
             /* image enhancement, mode 0 (engine 0x1002a4b0, enhancement branch): by the object's type word (OBJ +44 ->
              * object +2) - 0x200 colour 7 (blue), 0x400 0xb (red), 0x100 by its class nibble (0 blue, 1-11 3 yellow, 12+
              * red), others the layer's (world 8, dark red); an active building blue (DOS capture) */
@@ -555,6 +560,18 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
             if (pass == 1) { part_sphere(part, psph); if (li != GLR_ACTORS && sky_tree(m, pi)) psph[3] = 0; if (mw2_development_env("MW2_DEBUG_SPH")) fprintf(stderr, "sph li%d %s %x %d %.0f %.0f %.0f %.0f\n", li, part->model_name, part->objtype, part->parent_obj, (double)psph[0], (double)psph[1], (double)psph[2], (double)psph[3]); }   /* tests */
             for (k = 0; k < o->poly_count; k++) {
                 const wtb_poly *q = &o->polys[k];
+                wtb_poly wall_corner;
+                if (trial_wall && k == 3 && o->poly_count == 6 && q->n == 3 &&
+                    o->polys[5].n == 4 && q->idx[0] == o->polys[5].idx[2] &&
+                    o->verts[q->idx[1]].y < o->verts[o->polys[5].idx[1]].y &&
+                    o->verts[q->idx[2]].y > o->verts[o->polys[5].idx[1]].y) {
+                    /* The wall's upper triangle was cut to the bottom of
+                     * the wall. End it at the lower quad's shared corner
+                     * so its shade cannot compete for depth across the quad. */
+                    wall_corner = *q;
+                    wall_corner.idx[1] = o->polys[5].idx[1];
+                    q = &wall_corner;
+                }
                 float face[3], e1[3], e2[3], poly_col[3], ti_vmin;
                 size_t pfirst;
                 int c0, pidx, ti_flat, tk4, tk2, tik = 0, k2c = 0, k2cls = 0, ti_fx;
@@ -978,8 +995,14 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                         if (tk2) f[11] = (float)-k2cls;   /* (v_ticm 3: drawn only with its class's textures off) */
                         /* Positive selectors use exact DOS spans. A negative selector uses native interpolation
                          * and gives the GPU the same fan for triangles that cross clip planes. */
-                        if (r->dos && !model->extended && tk4 && batch == GLR_SLOTS)
-                            f[11] = (float)(pfirst + 1) * (interpolate_dos ? -1.0f : 1.0f);
+                        if (r->dos && !model->extended && tk4 && batch == GLR_SLOTS) {
+                            /* Long grazing faces can project beyond the
+                             * exact rasterizer's signed 16.16 span range.
+                             * Keep their original palette and light, with
+                             * clipped polygon coverage on both backends. */
+                            f[11] = trial_wall || monorail ? 0.0f :
+                                    (float)(pfirst + 1) * (interpolate_dos ? -1.0f : 1.0f);
+                        }
                         if (tik == 1 && batch >= GLR_TI && batch < GLR_TB) f[11] = (float)-k2cls;   /* (textured kinds 5-7: their switch class) */
                         if (batch < GLR_SLOTS && model->extended && !ti) {
                             /* the ATi Rage edition's path per colour type (ATi MW2.DLL dispatcher 0x100281f0 -> 0x1002dcb0, as

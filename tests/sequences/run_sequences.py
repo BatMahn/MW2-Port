@@ -8778,7 +8778,12 @@ def dos_shell_audio(c):
 
     smk = os.path.join(game, 'SMK')
     if not os.path.exists(smk):
-        os.symlink(os.path.join(disc, 'SMK'), smk)
+        if os.path.islink(smk):
+            os.unlink(smk)
+        source = os.path.join(disc, 'SMK')
+        if not os.path.isdir(source):
+            source = os.path.join(GAME, 'cd', 'SMK')
+        os.symlink(source, smk)
     env = _shell_env(work, MW2_NO_INTRO=1, MW2_SFX_LOG=1, MW2_SHELL_NOREG=1, MW2_SHELL_SCREEN=1,
                      MW2_SHELL_CLAN=1, MW2_SHELL_FROM=12, MW2_SHELL_PUSH='900:110,220')
     env.pop('MW2_SHELL_SHOT', None)
@@ -8810,6 +8815,179 @@ def dos_shell_audio(c):
     transitions = [s for s in samples if s in (13296, 17728)]
     c(transitions == [13296, 17728, 17728, 13296],
       'Ready Room entry and exit each play between the hall door clips', str(samples))
+
+
+@sequence
+def falcon_ready_room_open_frame(c):
+    """The Ready Room retains the original chair-down, glass-open pixels."""
+    d = os.path.join(OUT, c.name)
+    game = os.path.join(d, 'game')
+    os.makedirs(game, exist_ok=True)
+    disc = os.path.join(os.path.dirname(GAME.rstrip('/')), 'MECH2')
+    for name, source in (('DATABASE.MW2', disc), ('MW2.PRJ', disc),
+                         ('SMK', os.path.join(GAME, 'cd'))):
+        target = os.path.join(game, name)
+        if not os.path.lexists(target):
+            os.symlink(os.path.join(source, name), target)
+    registry = bytearray(1200)
+    struct.pack_into('<5i', registry, 600, 1, 1, 1, 0, 0)
+    registry[640:645] = b'Test\0'
+    with open(os.path.join(game, 'MW2REG.CFG'), 'wb') as f:
+        f.write(registry)
+    shell = os.path.join(os.path.dirname(GLVIEW), 'mw2shell')
+    for origin in (1, 13):
+        shot = os.path.join(d, 'ready-%d.ppm' % origin)
+        env = _shell_env(d, MW2_SHELL_CLAN=1, MW2_SHELL_SCREEN=11, MW2_SHELL_FROM=origin,
+                         MW2_SHELL_FRAMES=5, MW2_SHELL_SHOT=shot)
+        subprocess.run([shell, game], env=env, check=True, capture_output=True, timeout=20 * TSCALE)
+        width, _, pixels = ppm(shot)
+        # Samples from the last frame of the retail AJFV8TRD animation.
+        expected = {(41, 188): (65, 65, 69), (41, 218): (40, 40, 48), (36, 318): (52, 81, 65)}
+        actual = {p: tuple(pixels[(p[1] * width + p[0]) * 3:][:3]) for p in expected}
+        c(actual == expected, 'the glass stays open on room entry and after Star Config', str(actual))
+
+
+@sequence
+def register_shows_retired_pilot(c):
+    """Winning the final trial changes the Register's mission label to RETIRED."""
+    d = os.path.join(OUT, c.name)
+    disc = os.path.join(os.path.dirname(GAME.rstrip('/')), 'MECH2')
+    shell = os.path.join(os.path.dirname(GLVIEW), 'mw2shell')
+    for clan in (0, 1):
+        game = os.path.join(d, 'clan-%d' % clan)
+        os.makedirs(game, exist_ok=True)
+        for name in ('DATABASE.MW2', 'MW2.PRJ'):
+            target = os.path.join(game, name)
+            if not os.path.lexists(target):
+                os.symlink(os.path.join(disc, name), target)
+        registry = bytearray(1200)
+        pilot = 600 * clan
+        struct.pack_into('<6i', registry, pilot, 1, 1, clan, 15, 3, 1500)
+        registry[pilot + 40:pilot + 45] = b'Test\0'
+        result = bytearray(0x9d4)
+        struct.pack_into('<10I', result, 0, 0x4d32574d, 1, 0, 18, 2, 1, 1, 0, 8, 1)
+        for name, data in (('MW2REG.CFG', registry), ('MW2MSN.CFG', result),
+                           ('MW2CAR.CFG', bytes(80)), ('MW2DIF.CFG', bytes((0, 0, 1, 1, 1, 1, 0, 0)))):
+            with open(os.path.join(game, name), 'wb') as f:
+                f.write(data)
+
+        def screen(number, **extra):
+            env = _shell_env(game, MW2_SHELL_CLAN=clan, MW2_SHELL_SCREEN=number,
+                             MW2_SHELL_FRAMES=2, MW2_SHELL_SHOT=os.path.join(d, 'register.ppm'), **extra)
+            return subprocess.run([shell, game], env=env, check=True, capture_output=True, text=True,
+                                  timeout=20 * TSCALE).stdout
+
+        c('register mission TRIAL 4' in screen(12, MW2_SHELL_ROSTER_TRACE=1),
+          'the active pilot lists the final trial before winning it')
+        screen(3, MW2_SHELL_AFTERMATH=1)
+        with open(os.path.join(game, 'MW2REG.CFG'), 'rb') as f:
+            saved_rank, = struct.unpack_from('<i', f.read(), pilot + 12)
+        c(saved_rank == 16, 'winning the final trial is saved', str(saved_rank))
+        c('register mission RETIRED' in screen(12, MW2_SHELL_ROSTER_TRACE=1),
+          'the Register displays RETIRED after the final win')
+
+
+@sequence
+def external_orbit_tracks_the_rendered_gait(c):
+    """The camera bobs with a running mech and stays anchored to its current pose."""
+    run = c.run(secs=16, throttle=1, twist=0, mission='CYANSCN1', dos_look=True,
+                keys=[(1, 'c')], dump='/0.04', nostart=True,
+                env={'MW2_TEST_FPS': '24', 'MW2_TEST_PASSIVE': '1', 'MW2_TEST_ORBIT_POSE': '1'})
+    running = [s for s in run.span(7, 16) if s['camode'] == 1 and s['kmh'] > 45 and 'orbit_eye_y' in s]
+    if not c(len(running) > 100, 'capture the mech running in the external camera', str(len(running))):
+        return
+    eyes = [s['orbit_eye_y'] for s in running]
+    c(max(eyes) - min(eyes) > 80, 'the running gait still bobs', str((min(eyes), max(eyes))))
+    offset = max(abs(s['cam_y'] - s['orbit_eye_y'] - float(s['orb'].split(',')[1])) for s in running)
+    c(offset <= 3, 'the camera follows the rendered gait with a steady relative height', str(offset))
+
+
+@sequence
+def bone_machine_holds_reserve_and_defending_turrets(c):
+    """Each reserve waits for its script, and DEFEND does not acquire a target."""
+    run = c.run(secs=108, throttle=0, mission='FUCHSCN1', dos_look=True, dump='/1',
+                env={'MW2_TEST_FPS': '8', 'MW2_TEST_PASSIVE': '1', 'MW2_TEST_MISSION_STATE': '1',
+                     'MW2_AI_AIM_TRACE': '1', 'MW2_POST_TRACE': '1',
+                     'MW2_TEST_NODE_OK': '100:5,104:3'})
+    def power_at(time):
+        return run.at(time)['powers'].split(';')
+    early = power_at(10)
+    late = power_at(94)
+    c(early[0] == '0' and all(early[i] == '1' for i in (1, 2, 3, 4, 9, 10)),
+      'only the first Hellbringer powers up among the enemy mechs', str(early))
+    c(all(late[i] == '0' for i in (1, 2)) and all(late[i] == '1' for i in (3, 4, 9, 10)),
+      'the second star wakes after its timer while the other reserves wait', str(late))
+    advance = power_at(102)
+    c(all(advance[i] == '0' for i in (3, 4)) and all(advance[i] == '1' for i in (9, 10)),
+      'the third star wakes when the player reaches its trigger nav', str(advance))
+    last = power_at(107)
+    c(all(last[i] == '0' for i in (9, 10)),
+      'the final reserve wakes after the second star is defeated', str(last))
+    c(not re.search(r'group_assign .* table 4 |^aiaim .* actor [5-8] ', run.out, re.M),
+      'the defending turret star starts no attacks')
+
+
+@sequence
+def cold_crescent_gate_cycle(c):
+    """The two doors slide fully open on approach, shut on departure, and open on return."""
+    for actor, ends in ((11, (154150, 156150)), (12, (149000, 147000))):
+        run = c.run('_%d' % actor, secs=32, throttle=0, mission='CYANSCN1', dos_look=True,
+                    env={'MW2_TEST_FPS': '12', 'MW2_TEST_PASSIVE': '1', 'MW2_WATCH_ACTOR': str(actor),
+                         'MW2_TEST_PLACE_PLAYER': '5:-231600:151600,13:-190000:151600,23:-231600:151600'})
+        got = [run.at(t)['w_z'] for t in (3, 11, 21, 30)]
+        c(all(abs(a - b) <= 1 for a, b in zip(got, ends * 2)),
+          'door %d reaches both of its authored end stops' % actor, str(got))
+
+
+@sequence
+def cold_crescent_terraformer_blast(c):
+    """Core destruction starts both scripted delays, then the blast flashes and damages nearby units."""
+    run = c.run(secs=209, throttle=0, mission='CYANSCN1', dos_look=True, size='320x200', dump='/1',
+                shots=[(189, 'before'), (190.0, 'flash'), (192, 'after')],
+                env={'MW2_TEST_FPS': '8', 'MW2_TEST_PASSIVE': '1', 'MW2_TEST_MISSION_STATE': '1',
+                     'MW2_TEST_BLD_KILL': '3:16', 'MW2_TEST_PLACE_PLAYER': '187:-320000:132000',
+                     'MW2_FX_TRACE': '1'})
+    c(run.at(189)['nuke_left'] == 0 and run.at(191)['nuke_left'] > 0,
+      'the blast waits for the two script timers after the core is destroyed')
+    c(len(re.findall(r'^fx .* type 16 at -310000,0,96400$', run.out, re.M)) == 1,
+      'the scripted nuke effect starts once at the Teraformer marker')
+    c(run.at(207)['enemies_dead'] > run.at(189)['enemies_dead'] + 1,
+      'the expanding blast kills nearby defenders')
+    white = [count_px(run.shots[when], lambda r, g, b: (r >= 175) & (g >= 175) & (b >= 175))
+             for when in ('before', 'flash', 'after')]
+    c(white[1] > white[0] + 20000 and white[1] > white[2] + 20000,
+      'the front end shows a brief white flash', str(white))
+
+
+@sequence
+def wolf_trial_wall_shading(c):
+    """The Wolf trial wall keeps its lighter head-on shade and darkens at a grazing angle."""
+    shades = []
+    for name, camera in (('face', '0,4100,-78000,180,0'), ('grazing', '-30000,4100,-80000,100,0')):
+        final = os.path.join(OUT, c.name + '_' + name, 'final.ppm')
+        run = c.run('_' + name, secs=0.5, size='1280x720', dos_look=True, mission='JENNSCN1', nostart=True,
+                    env={'MW2_TEST_SCENE_CAMERA': camera, 'MW2_AUTOPILOT': f'0.5,0,0,0,{final},0,0'})
+        width, height, data = ppm(run.shots['final'])
+        offset = (height // 4 * width + int(width * 0.85)) * 3
+        shades.append(sum(data[offset:offset + 3]))
+        box = (0.8, 0.2, 0.95, 0.75)
+        off_palette = count_px(run.shots['final'], lambda r, g, b: (r > g) | (g > b), box)
+        c(0 <= off_palette < 100, 'the wall keeps its DOS palette across the visible face', str(off_palette))
+    c(shades[0] > shades[1] + 20, 'the wall is lighter head-on than at a grazing angle', str(shades))
+
+
+@sequence
+def cold_crescent_monorail_stays_visible(c):
+    """The track remains visible when the nearby scrub grid is repositioned."""
+    for name, x in (('west', -139000), ('east', -137000)):
+        final = os.path.join(OUT, c.name + '_' + name, 'final.ppm')
+        run = c.run('_' + name, secs=0.6, size='1280x720', dos_look=True, mission='CYANSCN1', nostart=True,
+                    shots=[(0.3, 'track')], env={'MW2_TEST_SCENE_CAMERA': f'{x},5000,181000,0,-22',
+                                               'MW2_AUTOPILOT': f'0.6,0,0,0,{final},0,0'})
+        for frame in ('track', 'final'):
+            box = (0.1, 0.69, 0.9, 0.71)
+            track = count_px(run.shots[frame], lambda r, g, b: (r < 52) & (g < 48) & (b < 24), box)
+            c(track > 12000, 'the %s track spans the view in the %s frame' % (name, frame), str(track))
 
 
 @sequence

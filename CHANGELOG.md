@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.13 (2026-11-29)
+
+- **Jade Falcon Ready Room.** Keep the chair down and the glass open after the entry animation, including when returning from another screen.
+- **Register.** Show `RETIRED` for pilots who win the final trial.
+- **Bone Machine.** Keep the reserve stars powered down until their scripted orders release them. Scenario DEFEND orders no longer initiate combat. Units can still respond to incoming fire.
+- **External camera.** Follow the same posed mech that the renderer draws, preserving the running gait's bounce.
+- **DOS rendering.** Stabilize grazing views of Wolf trial arena walls and the Cold Crescent monorail while preserving the original palette. Keep scenery visible on the GPU when the scrub grid recenters.
+- **Cold Crescent.** Slide the IFF gates to their authored open and closed positions. Destroying the Teraformer core now starts the delayed blast, which flashes the screen and damages nearby units.
+
 ## v2.12 (2026-11-28)
 
 - **DOS simulation.** Run obstacle probes before navigation writes new steering and throttle. Keep those inputs between probes while an obstacle is cached. Golden Spade’s second attacker now reaches the original firing position and heading.
