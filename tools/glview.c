@@ -1739,6 +1739,7 @@ static int      g_reset_tilt_eye;                   /* RESET_INPUTS this frame (
 static float    g_cam_zoom = 1.0f;                  /* DAT_1024e65c: the external modes' zoom (1.0 at start, 2.0 from mode 3 on) */
 static unsigned g_follow;                           /* DAT_1025a6a0: the projectile the weapon view / ordnance camera follow (shot id) */
 static float    g_cam_eye[3], g_cam_yaw, g_cam_pitch;   /* last frame's camera (the ejection / death cameras start from it) */
+static int player_render_eye(float eye[3]);
 static float    g_ej_vy;                            /* the ejection camera: climb speed (cm per tick, DAT_1024e694) */
 static int32_t  g_ej_t0, g_cam_now;                 /* its start (sim ms, DAT_1024e69c); the sim time last seen */
 static int      g_ej_ending;
@@ -2620,8 +2621,9 @@ static void camera_modes(glr_view *v)
          * cockpit, turning to face the mech. The height is kept 5 m over the terrain (2 m where it is at or below 0,
          * 0x1002ded0) */
         float tgt[3], d, h, a, want_yaw, want_pitch, dx, dy, dz, gy, d0;
-        if (g_sim.player_eye_ok) memcpy(tgt, g_sim.player_eye, sizeof tgt);
-        else { tgt[0] = (float)g_pl.origin[0]; tgt[1] = g_sim.player_unit.y + 950.0f; tgt[2] = (float)g_pl.origin[2]; }
+        if (!player_render_eye(tgt)) {
+            tgt[0] = (float)g_pl.origin[0]; tgt[1] = g_sim.player_unit.y + 950.0f; tgt[2] = (float)g_pl.origin[2];
+        }
         d0 = 3.0f * (g_sim.player_radius > 0 ? g_sim.player_radius : 545.0f);
         if (g_cam_last != 1 && !g_sim.player_unit.destroyed) hud_message_v("External camera engaged.", 66);   /* 0x1002e2c7: entering, no end flag */
         if (g_orb_d == 0) { g_orb_d = d0; g_orb_h = 0.25f * d0; }   /* the first entry (|DAT_1024e644| == 0): 3 x, 0.25 x the radius */
@@ -2914,6 +2916,11 @@ static hud_sprite g_hs_navmk, g_hs_edge[4];   /* TGTNP6 ("NAV" marker); CRTLFT6 
  * inside (Marauder: 38 strut polygons, its geodesic canopy). Built once per mech. */
 static mech3d      g_plpit;     /* the player's cockpit representation (repr 4) */
 static int         g_plpit_ok;
+static int player_render_eye(float eye[3])
+{
+    return (g_plpit_ok && !mw2_development_env("MW2_EYE_FULL") && mech3d_head_point(&g_plpit, eye) == 0) ||
+           mech3d_head_point(&g_pl, eye) == 0;
+}
 static mech3d_part g_pit[4];
 static int         g_pit_n, g_pit_for = -1;
 static void build_pit(void)
@@ -6140,6 +6147,15 @@ static void test_node_ok(const char *r)
     g_sim.logic.state[0][n] = MTBL_OK;
     g_sim.logic.ended[0][n] = g_sim.now;
 }
+static void test_place_player(const char *r)
+{
+    int x, z;
+    if (sscanf(r, "%d:%d", &x, &z) != 2) return;
+    g_sim.player[0] = (float)(g_pl.origin[0] = x);
+    g_sim.player[2] = (float)(g_pl.origin[2] = z);
+    g_sim.player_unit.y = g_sim.player_unit.ground = msim_ground(&g_sim, (float)x, (float)z, 1.0e7f);
+    g_pl.origin[1] = (int32_t)g_sim.player_unit.y;
+}
 static int test_fired;   /* volleys the player has fired (a weapon leaving READY for FIRING / REPEAT / RECYCLE) */
 static void test_dump(const char *tag)
 {
@@ -6216,6 +6232,14 @@ static void test_dump(const char *tag)
             printf(" w_key=%.3f w_seq=%d w_on=%d w_thr=%.3f w_x=%d w_z=%d w_hd=%.1f w_st=%d", (double)g_actors[wa].t, g_sim.anim_pl[wa].cur, g_sim.anim_pl[wa].on,
                    (double)(g_sim.minds ? g_sim.minds[wa].thr_servo : 0.0f), g_actors[wa].mech.origin[0], g_actors[wa].mech.origin[2],
                    (double)g_actors[wa].mech.heading, g_sim.minds ? g_sim.minds[wa].state : -1);
+    }
+    if (mw2_development_env("MW2_TEST_MISSION_STATE")) {
+        printf(" nuke_left=%.0f nuke_r=%.0f powers=", g_sim.nuke_left, g_sim.nuke_r);
+        for (i = 0; i < g_actor_count; i++) printf("%s%d", i ? ";" : "", g_sim.powered_down ? g_sim.powered_down[i] : 0);
+    }
+    if (mw2_development_env("MW2_TEST_ORBIT_POSE") && g_camode == 1) {
+        float eye[3];
+        if (player_render_eye(eye)) printf(" orbit_eye_y=%.2f", (double)eye[1]);
     }
     if (mw2_development_env("MW2_KILL_ACTOR")) {
         int ka = atoi(mw2_development_env("MW2_KILL_ACTOR"));
@@ -6296,6 +6320,7 @@ static void test_frame(int w, int h)
     test_timed("MW2_TEST_THING", &d_thing, test_thing);
     test_timed("MW2_TEST_BLD_KILL", &d_bld, test_bld_kill);
     { static int d_drop; test_timed("MW2_TEST_DROP", &d_drop, test_drop); }
+    { static int d_place; test_timed("MW2_TEST_PLACE_PLAYER", &d_place, test_place_player); }
     { static int d_probe; test_timed("MW2_TEST_PROBE", &d_probe, test_probe); }
     if (sd && sd[0] == '/') {
         float every = (float)atof(sd + 1);
@@ -8353,7 +8378,7 @@ int main(int argc, char **argv)
                     g_sim.player_cockpit = g_camode == 0 && !mw2_development_env("MW2_HULL_FULL");
                 {   /* the aim ray's origin: the eye the cockpit camera rides (repr 4's EYEO, else the full model's) */
                     float ep[3];
-                    g_sim.player_eye_ok = (g_plpit_ok && !mw2_development_env("MW2_EYE_FULL") && mech3d_head_point(&g_plpit, ep) == 0) || mech3d_head_point(&g_pl, ep) == 0;
+                    g_sim.player_eye_ok = player_render_eye(ep);
                     if (g_sim.player_eye_ok) memcpy(g_sim.player_eye, ep, sizeof ep);
                 }
                 /* the lock works on the selected target (T / E / Q): a unit, or a thing (kind 0x400, 0x10044560) */
@@ -8365,14 +8390,23 @@ int main(int argc, char **argv)
                     g_sim.dos_player_anim_set = &g_pl_anim;
                 }
                 if (!g_mm_depth && !g_paused) msim_step(&g_sim, frame_ms);
-                if (g_sim.dos_player_anim && !g_mm_depth && !g_paused && frame_ms > 0) {
+                const int dos_pose_updated = g_sim.dos_player_anim && !g_mm_depth && !g_paused && frame_ms > 0;
+                if (dos_pose_updated) {
                     g_pl_t = g_pl_ap.t;
                     player_anim_trace();
                     if (g_sim.dos_player_anim_event & ANIM_EV_SLOW) g_drive_slow = 1;
                     g_masc_key = g_pl_ap.key >= 0 && g_pl_ap.key < g_pl_anim.key_count &&
                                  (g_pl_anim.key_flags[g_pl_ap.key] & 0x10);
+                }
+                if (dos_pose_updated || g_camode == 1) {
+                    /* Render the mech and its orbit anchor from the same
+                     * post-move pose. The simulation keeps its aim sample. */
                     mech3d_pose(&g_pl, &g_pl_anim, g_pl_t);
-                    if (g_plpit_ok) mech3d_pose(&g_plpit, mw2_development_env("MW2_PIT_NOANIM") ? NULL : &g_pl_anim, g_pl_t);
+                    if (g_plpit_ok) {
+                        memcpy(g_plpit.origin, g_pl.origin, sizeof g_pl.origin);
+                        g_plpit.heading = g_pl.heading;
+                        mech3d_pose(&g_plpit, mw2_development_env("MW2_PIT_NOANIM") ? NULL : &g_pl_anim, g_pl_t);
+                    }
                 }
                 g_sim.dos_player_anim = NULL;
                 if (!g_mm_depth && !g_paused) start_up_sounds();   /* the first frame's unit updates (0x1001ab71) */
@@ -8406,7 +8440,7 @@ int main(int argc, char **argv)
                     /* the eye: in the cockpit the player's object is at level of detail 4, so the camera rides that
                      * representation's EYEO node (engine 0x100267d0 + the camera's attached object, 0x395d0 in DOS) - for
                      * some mechs well above the full model's (Timber Wolf +1.7 m, Mad Dog +1.5 m) */
-                    if ((g_plpit_ok && !mw2_development_env("MW2_EYE_FULL") && mech3d_head_point(&g_plpit, hp) == 0) || mech3d_head_point(&g_pl, hp) == 0) {
+                    if (player_render_eye(hp)) {
                         if (mw2_development_env("MW2_EYE_DY")) hp[1] += (float)atof(mw2_development_env("MW2_EYE_DY"));   /* tests */
                         if (mw2_development_env("MW2_EYE_DF")) { float df = (float)atof(mw2_development_env("MW2_EYE_DF")), hh2 = g_pl.heading * 3.14159265f / 180.0f; hp[0] += sinf(hh2) * df; hp[2] += cosf(hh2) * df; }
                         v.eye[0] = hp[0]; v.eye[1] = hp[1]; v.eye[2] = hp[2];
@@ -8462,11 +8496,13 @@ int main(int argc, char **argv)
             if (g_sim_ok) {   /* leave destroyed pieces out; add the player's mech (not in the cockpit) */
                 int k, total = 0, show_pl = g_pl_ok && g_pilot && !VIEW_IN_COCKPIT && (!g_sim.player_unit.destroyed || g_sim.player_unit.intact_out || g_camode == 1);   /* state 5: it stands; state 4 seen from the orbit: standing too (DOSBox) */
                 static wtb_model ti_debris_models[MSIM_MAX_DEBRIS];   /* also read by the inset's re-upload of g_frame_layer */
-                if (show_pl && g_camode == 1 && g_sim.player_eye_ok) {
+                float player_eye[3];
+                if (show_pl && g_camode == 1 && player_render_eye(player_eye)) {
                     /* the death camera gliding out of the cockpit: inside the mech, the engines draw only front faces (the
                      * DOSBox frames show the open view); the data's winding is not consistent enough to cull, so the mech
                      * is left out until the camera is a radius away from the eye */
-                    float ex = g_cam_eye[0] - g_sim.player_eye[0], ey = g_cam_eye[1] - g_sim.player_eye[1], ez = g_cam_eye[2] - g_sim.player_eye[2];
+                    const float *eye = msim_dos_int ? v.eye : g_cam_eye;
+                    float ex = eye[0] - player_eye[0], ey = eye[1] - player_eye[1], ez = eye[2] - player_eye[2];
                     if (ex * ex + ey * ey + ez * ez < g_sim.player_radius * g_sim.player_radius) show_pl = 0;
                 }
                 /* DOS 0x35870 updates collision LODs from the camera used to draw this frame. */
@@ -9277,6 +9313,9 @@ int main(int argc, char **argv)
         if (g_world && !(msim_dos_int && g_sim_ok && g_pl_ok && g_pilot))
             v.vfov = g_cockpit ? 2.0f * atanf(tanf(73.74f * 3.14159265f / 360.0f) / g_zoom) * 180.0f / 3.14159265f : 40.0f;
         if (!msim_dos_int && g_world && g_sim_ok && g_pl_ok && g_pilot) camera_modes(&v);
+        const char *test_camera = mw2_development_env("MW2_TEST_SCENE_CAMERA");
+        if (test_camera && sscanf(test_camera, "%f,%f,%f,%f,%f", &v.eye[0], &v.eye[1], &v.eye[2],
+                                  &v.look_yaw, &v.look_pitch) == 5) v.free_cam = 1;
         {   /* 0x1002df60 (each frame from 0x1002dc90, and on entering a camera mode): the camera's zoom (+0x18) changed -
              * VIEWZOOM 0x147 (0x10032b60 edx 0x64, pan 0x40, priority 0x50). The zoom is DAT_1024e658 (the cockpit zoom
              * factor) in mode 0 (the cockpit) and DAT_1024e65c in the others: mode 1 (external / death orbit, 0x1002e280)
@@ -10768,6 +10807,17 @@ int main(int argc, char **argv)
                 rb_viewport(0, 0, w, h);
                 hud_begin(g_hud, w, h);
                 hud_rect(g_hud, hud_left_x(g_hud) - 10.0f, -10.0f, 660.0f - 2.0f * hud_left_x(g_hud), 500.0f, blk);
+                hud_end(g_hud);
+            }
+        }
+        const float nuke_age = 2.0f * (float)fx_duration(0x16, msim_dos_int) - g_sim.nuke_left;
+        if (g_hud && g_sim.nuke_left > 0.0f && nuke_age < 182.0f) {
+            const float dx = v.eye[0] - g_sim.nuke_pos[0], dz = v.eye[2] - g_sim.nuke_pos[2];
+            if (hypotf(dx, dz) < g_sim.nuke_max) {
+                const float flash[4] = {1.0f, 1.0f, 1.0f, 1.0f - nuke_age / 182.0f};
+                rb_viewport(0, 0, w, h);
+                hud_begin(g_hud, w, h);
+                hud_rect(g_hud, hud_left_x(g_hud) - 10.0f, -10.0f, 660.0f - 2.0f * hud_left_x(g_hud), 500.0f, flash);
                 hud_end(g_hud);
             }
         }
