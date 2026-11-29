@@ -228,12 +228,14 @@ static void own_goal(ai_mind *m, int i)
     m->goal_pt = (i + 1) % m->guard_n;
     if (m->goal_pt < 0) m->goal_pt = 0;
     m->flank_x = m->guard[m->goal_pt][0];
-    m->flank_z = m->guard[m->goal_pt][1];
+    m->flank_z = m->guard[m->goal_pt][2];
 }
-static void own_add(ai_mind *m, float x, float z)   /* DOS 0x29d40-class nav add (refused past the table's room) */
+static void own_add(ai_mind *m, float x, float y, float z)   /* DOS 0x29d40-class nav add (refused past the table's room) */
 {
     if (m->guard_n >= 16) return;
-    m->guard[m->guard_n][0] = x; m->guard[m->guard_n][1] = z;
+    m->guard[m->guard_n][0] = x;
+    m->guard[m->guard_n][1] = y;
+    m->guard[m->guard_n][2] = z;
     m->guard_n++;
 }
 /* DOS MW2.EXE 0x2d070 (from 0x2d010): the point d cm out in slot k (16-way) of a unit: (d / 0x96374[k], d / 0x96378[k])
@@ -289,12 +291,12 @@ static void patrol_sweep_dos(ai_mind *m, float thr, float ticks)
         m->sweep_ticks = iv;
     }
 }
-static void own_square(ai_mind *m, float x, float z, float radius)   /* DOS 0x23420 */
+static void own_square(ai_mind *m, float x, float y, float z, float radius)   /* DOS 0x23420 */
 {
-    own_add(m, x - radius, z);
-    own_add(m, x, z - radius);
-    own_add(m, x + radius, z);
-    own_add(m, x, z + radius);
+    own_add(m, x - radius, y, z);
+    own_add(m, x, y, z - radius);
+    own_add(m, x + radius, y, z);
+    own_add(m, x, y, z + radius);
     own_goal(m, -1);
 }
 
@@ -441,14 +443,15 @@ static void start_manoeuvre(ai_mind *m, const ai_view *v, int man)
             int slot = v->enemy_dist >= 4000.0f ? (ai_rand(m, 2) == 0 ? 15 : 3) : (ai_rand(m, 2) == 0 ? 12 : 4);
             float px, pz;
             slot_point(v->self_x, v->self_z, v->heading, slot, 10000.0f, &px, &pz);
-            own_add(m, px, pz);
+            own_add(m, px, v->world_height, pz);
             own_goal(m, -1);
             return;
         }
         case 12:
             m->man_limit = 18200.0f;
             m->flank_retarget = 0;
-            own_square(m, v->enemy_x, v->enemy_z, v->target_not_unit ? 25000.0f : 10000.0f);
+            own_square(m, v->enemy_x, v->target_world_height, v->enemy_z,
+                       v->target_not_unit ? 25000.0f : 10000.0f);
             return;
         default: break;   /* 3, 5, 7, 9 as below */
         }
@@ -548,7 +551,7 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R,
                 if (v->flank_slots) v->flank_slots[m->flank_slot]++;
                 m->flank_retarget = 546.0f;
                 slot_point(v->enemy_x, v->enemy_z, v->enemy_heading, m->flank_slot * 2, 15000.0f, &m->flank_x, &m->flank_z);
-                own_add(m, m->flank_x, m->flank_z);
+                own_add(m, m->flank_x, v->target_world_height, m->flank_z);
                 own_goal(m, -1);
             } else if (m->flank_slot < 0) {
                 float rel = wrap180(atan2f(v->self_x - v->enemy_x, v->self_z - v->enemy_z) * 180.0f / 3.14159265f - v->enemy_heading);
@@ -723,7 +726,12 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R,
             if (m->flank_retarget < 0) {
                 if (d > 15000.0f && m->guard_n > 0) {
                     own_drop(m);
-                    own_square(m, m->guard[m->goal_pt][0], m->guard[m->goal_pt][1], 3000.0f);
+                    const float *point = m->guard[m->goal_pt];
+                    own_square(m, point[0], point[1], point[2], 3000.0f);
+                    /* 0x23420 loads the first waypoint into the aim fields.
+                     * 0x2d9e9 then checks fire before 0x2d9f7 loads the steering reference. */
+                    m->dos_fire_at_waypoint = 1;
+                    memcpy(m->dos_fire_point, m->guard[m->goal_pt], sizeof m->dos_fire_point);
                 }
                 m->flank_retarget = 1456.0f;
             }
@@ -868,6 +876,7 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
     }
     if (m->state != AI_ATTACK) m->jet = 0;
     m->wants_fire = 0;
+    m->dos_fire_at_waypoint = 0;
     if (!ai_dos_int) m->next_fire -= ticks;
     if (fired) return;   /* inputs hold (0x10011c50: the state's movement runs only when no rule fired) */
 
@@ -957,9 +966,18 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
         }
         if (engaged) {
             float aim = wrap180(v->enemy_bearing - v->heading);
+            float elevation = v->enemy_elev;
+            if (m->dos_fire_at_waypoint) {
+                const float *point = m->dos_fire_point;
+                int32_t x = (int32_t)lroundf(point[0]) - (int32_t)v->self_x;
+                int32_t y = (int32_t)lroundf(point[1]) - (int32_t)v->world_height;
+                int32_t z = (int32_t)lroundf(point[2]) - (int32_t)v->self_z;
+                aim = wrap180((float)dos_atan2(x, z) / 65536.0f - v->heading);
+                elevation = (float)dos_atan2(y, dos_level_distance(x, z)) / 65536.0f;
+            }
             m->twist_demand = aim;
-            m->pitch_demand = v->enemy_elev > 60.0f ? 60.0f : v->enemy_elev < -60.0f ? -60.0f : v->enemy_elev;
-            if (ai_dos_int) { m->twist_demand = dos_twist_q(aim); m->pitch_demand = dos_pitch_q(v->enemy_elev); }
+            m->pitch_demand = elevation > 60.0f ? 60.0f : elevation < -60.0f ? -60.0f : elevation;
+            if (ai_dos_int) { m->twist_demand = dos_twist_q(aim); m->pitch_demand = dos_pitch_q(elevation); }
             /* fire decision (0x100231a0): when +0x15a is due, r = rand(+0x158) sets the next decision r x 22 ticks on;
              * fires only with the LAGGED twist within 10 deg of the bearing, r == 0, a target other than the player
              * passing rand(3) == 0 too. (+0x158 = max(GPS skill, 1) + 1, 0x10012000.) No range test here: 0x100232b0
@@ -975,6 +993,10 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
             m->pitch_demand = 0;
         }
         if (!moving) { m->throttle = 0; m->turn = 0; m->reverse = 0; return; }
+        /* DOS navigation probes with the previous inputs before writing new
+         * steering or throttle (0x22560, 0x225c5, 0x225fb and 0x2264d). */
+        if (ai_dos_int && m->state != AI_ATTACK && v->dos_avoid &&
+            v->dos_avoid(v->avoid_context, want)) return;
         /* steering 0x10013600 */
         turn0 = m->turn;   /* as the manoeuvre left it (a start may have zeroed it) */
         err = wrap180(want - v->heading);

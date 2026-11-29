@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.12 (2026-11-28)
+
+- **DOS simulation.** Run obstacle probes before navigation writes new steering and throttle. Keep those inputs between probes while an obstacle is cached. Golden Spade’s second attacker now reaches the original firing position and heading.
+- **Bronze Anvil.** Skip player collisions during DOS startup. The passing helicopter leaves the player at the original drop site and the opening tank firing check matches DOS.
+- **DOS steering.** Step scenery paths on whole DOS ticks and use the original fixed-point calculation for leg turns. Bronze Anvil's Jenner follows the recorded approach to the helicopter.
+- **DOS aircraft.** Use the new waypoint for the firing check on the frame that rebuilds a circling route. This restores the original gunship firing decision in Bronze Anvil.
+- **DOS combat.** Aim tanks from object centres and restore debris bursts when Gauss rounds and autocannon shells hit units.
+- **DOS projectiles.** Use each projectile model's diameter for its launch offset. Place gunship models and collision hulls at their flight altitude, fixing the false friendly hit in Bronze Anvil.
+
 ## v2.11 (2026-11-28)
 
 - **DOS renderer.** Use interpolated Gouraud shading in native mode for better frame rates and smoother moving outlines. Keep exact scanlines in the original render sizes and Native Exact mode, and reduce the cost of those scanlines on the GPU.

@@ -8842,7 +8842,7 @@ def bronze_anvil_aircraft_tracks_convoy(c):
       'the gunship plays CHPRANIM, whose keys set the DOS drive servo rate')
 
 
-def check_dos_aircraft_replay(c, capture_name, mission, aircraft, audio_driver=None):
+def check_dos_aircraft_replay(c, capture_name, mission, aircraft, audio_driver=None, player_spawn=None):
     with open(os.path.join(HERE, capture_name)) as capture:
         rows = [line.split() for line in capture if not line.startswith('#')]
     ticks = [int(row[0]) for row in rows]
@@ -8853,6 +8853,10 @@ def check_dos_aircraft_replay(c, capture_name, mission, aircraft, audio_driver=N
             env['SDL_AUDIODRIVER'] = audio_driver
         run = c.run('_%d' % actor, secs=ticks[-1]/182 + 0.01, throttle=0, twist=0, mission=mission,
                     dos_look=True, mech='maddog/mdg00std', dump='/0.001', env=env)
+        if player_spawn is not None and actor == aircraft[0][0]:
+            startup = {(state['x'], state['z']) for state in run.states if state.get('pow') == 1}
+            c(startup == {player_spawn}, 'the passing helicopter leaves the player at the DOS spawn during startup',
+              str(sorted(startup)))
         seen = {state['now']*182//1000: (state['w_x'], state['w_z'])
                 for state in run.states if 'w_x' in state}
         missing = expected.keys() - seen.keys()
@@ -8865,8 +8869,56 @@ def check_dos_aircraft_replay(c, capture_name, mission, aircraft, audio_driver=N
 
 @sequence
 def bronze_anvil_native_flight(c):
-    """Both gunships follow the original DOS opening route on the recorded frame schedule."""
-    check_dos_aircraft_replay(c, 'bron_dos_flight.txt', 'BRONSCN1', ((4, 1, 2), (5, 3, 6)))
+    """The player stays at spawn and both gunships follow the recorded DOS opening route."""
+    check_dos_aircraft_replay(c, 'bron_dos_flight.txt', 'BRONSCN1', ((4, 1, 2), (5, 3, 6)),
+                              player_spawn=(-104410, -23300))
+
+
+@sequence
+def bronze_anvil_native_jenner_steering(c):
+    """The Jenner steers toward the moving helicopter on the recorded DOS frame schedule."""
+    with open(os.path.join(HERE, 'bron_dos_combat_ticks.txt')) as capture:
+        ticks = capture.read()
+    run = c.run(secs=2315 / 182 + 0.01, throttle=0, twist=0, mission='BRONSCN1', dos_look=True,
+                mech='maddog/mdg00std', dump='/0.001',
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'none', 'MW2_WATCH_ACTOR': '9'})
+    samples = {state['now'] * 182 // 1000: state for state in run.states}
+    heading = samples.get(2049, {}).get('w_hd', math.inf)
+    c(abs(heading + 50.1477) <= 0.06, 'the Jenner matches the DOS heading at the firing check', str(heading))
+    pos = samples.get(2315, {})
+    x, z = (pos.get(key, math.inf) for key in ('w_x', 'w_z'))
+    c(math.hypot(x + 1082, z + 65510) <= 1, 'the Jenner reaches the recorded position at tick 2315', str((x, z)))
+
+
+@sequence
+def bronze_anvil_native_gauss_debris(c):
+    """The opening tank hit launches the original DOS Gauss debris burst."""
+    with open(os.path.join(HERE, 'bron_dos_combat_ticks.txt')) as capture:
+        ticks = capture.read()
+    run = c.run(secs=2888 / 182 + 0.01, throttle=0, twist=0, mission='BRONSCN1', dos_look=True,
+                mech='maddog/mdg00std',
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'none', 'MW2_DEBRIS_TRACE': '2',
+                     'MW2_AI_AIM_TRACE': '1'})
+    impact = re.search(r'^plhit .*?from 1 w 11 group 3 .*? up (-?\d+) ', run.out, re.M)
+    c(impact is not None and abs(int(impact[1]) - 640) <= 5,
+      'the tank hits the player at the recorded height', impact[1] if impact else None)
+    spawned = [(int(tick), int(body)) for tick, body in re.findall(r'^chunk (\d+) body (\d+)$', run.out, re.M)]
+    c(spawned == [(2765, body) for body in range(16)],
+      'the first Gauss hit launches all sixteen chunks in the recorded slots', str(spawned))
+
+
+@sequence
+def bronze_anvil_native_gunship_laser(c):
+    """The trailing gunship fires its lasers past the lead aircraft as in DOS."""
+    with open(os.path.join(HERE, 'bron_dos_combat_ticks.txt')) as capture:
+        ticks = capture.read()
+    run = c.run(secs=3082 / 182 + 0.01, throttle=0, twist=0, mission='BRONSCN1', dos_look=True,
+                mech='maddog/mdg00std',
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'none', 'MW2_AI_AIM_TRACE': '1'})
+    lasers = re.findall(r'^aiaim (\d+\.\d+) actor 5 w 23 ', run.out, re.M)
+    c('15.87' in lasers and '16.40' in lasers, 'the trailing gunship fires at the recorded times', str(lasers))
+    hits = re.findall(r'^.*Wolf-Gunship hits Wolf-Gunship.*$', run.out, re.M)
+    c(not hits, 'its laser volley clears the lead aircraft', str(hits))
 
 
 @sequence
@@ -8883,16 +8935,21 @@ def umber_wall_native_attack_route(c):
 
 @sequence
 def golden_spade_native_chunk_spawns(c):
-    """The opening combat spawns the same debris groups on the original frame schedule."""
+    """The opening debris and the second attacker's firing approach match the DOS capture."""
     with open(os.path.join(HERE, 'gold_dos_chunk_ticks.txt')) as capture:
         ticks = capture.read()
-    run = c.run(secs=3422 / 182 + 0.01, throttle=0, twist=0, mission='GOLDSCN1', dos_look=True,
-                mech='maddog/mdg00std', env={'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'none',
-                                           'MW2_DEBRIS_TRACE': '2'})
+    run = c.run(secs=3572 / 182 + 0.01, throttle=0, twist=0, mission='GOLDSCN1', dos_look=True,
+                mech='maddog/mdg00std', dump='/0.001',
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'none',
+                     'MW2_DEBRIS_TRACE': '2', 'MW2_WATCH_ACTOR': '1'})
     spawned = [(int(tick), int(body)) for tick, body in re.findall(r'^chunk (\d+) body (\d+)$', run.out, re.M)]
     expected = [(tick, body) for tick, bodies in ((2847, range(4)), (2919, range(4, 8)), (3119, range(8, 12)),
                 (3184, range(12, 16)), (3422, (1, 2, 16, 17, 18, 19, 20, 21))) for body in bodies]
     c(spawned == expected, 'opening debris uses the recorded spawn ticks and physics slots', str(spawned))
+    sample = next((state for state in run.states if state['now'] * 182 // 1000 == 3572), {})
+    x, z, heading = (sample.get(key, math.inf) for key in ('w_x', 'w_z', 'w_hd'))
+    c(math.hypot(x - 13016, z + 26468) <= 2 and abs(heading - 165.5554) <= 0.1,
+      'the second attacker is in the original firing position at tick 3572', str((x, z, heading)))
 
 
 def main():

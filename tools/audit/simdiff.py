@@ -940,32 +940,29 @@ def dos_mixed_contact(rep, rnd, n):
 
 @test
 def projectile_launch(rep, rnd, n):
-    """DOS 0x527dc launch direction, 0x52806 gravity and 0x53410 missile muzzle offset, including random calls."""
+    """DOS launch direction, gravity, missile spread and the model-diameter launch offset."""
     e = emu()
     L = lib('msim')
     vec = ctypes.c_int32 * 3
     out = (ctypes.c_int32 * 7)()
-    L.shim_dos_projectile_launch.argtypes = [ctypes.c_int, ctypes.c_uint, ctypes.c_int32, vec, vec, type(out)]
+    L.shim_dos_projectile_launch.argtypes = [ctypes.c_int, ctypes.c_uint, ctypes.c_int32, ctypes.c_int32, vec, vec, type(out)]
     L.shim_dos_projectile_launch.restype = ctypes.c_uint
     work = e.alloc(12)
     controller = e.alloc(0x100)
     model = e.alloc(0x80)
     planet, shot = e.alloc(32), e.alloc(0x50)
-    e.w32(model + 0x6c, e.alloc(0x80))
-    calls, muzzle = [], []
+    geometry = e.alloc(0x80)
+    e.w32(model + 0x6c, geometry)
+    calls = []
     def mount_position(em):
         for reg, value in zip(('edx', 'ebx', 'ecx'), start):
             em.w32(em.reg(reg), value)
-    def move_model(em):
-        muzzle[:] = [s32(em.reg(r)) for r in ('edx', 'ebx', 'ecx')]
     def roll(em):
         calls.append(em.reg('eax'))
         return sample % 200
     e.stub(RAND, roll)
     e.stub(0x1e100, pops=4)
     e.stub(0x1df60, mount_position)
-    e.stub(0x1dfa0, move_model)
-    e.stub(0x1dfc0)
     for _ in range(n * 10):
         weapon, speed, missile = rnd.choice([(0, 100, 1), (7, 70, 1), (22, 280, 0), (29, 600, 0)])
         start = [rnd.randint(-100000, 100000) for _ in range(3)]
@@ -973,17 +970,20 @@ def projectile_launch(rep, rnd, n):
         if aim == start:
             aim[2] += 1
         sample = rnd.randrange(32768)
+        radius = rnd.choice([0, 100, 650, rnd.randint(1, 1200)])
+        e.w32(geometry + 0x40, radius)
         for i in range(3):
             e.w32(work + 4 * i, aim[i] - start[i])
         e.call(0x3fa50, eax=work, edx=work + 4, ebx=work + 8)
         d = [e.rs32(work + 4 * i) for i in range(3)]
         calls.clear()
         e.call(0x53410, eax=controller, edx=model, ebx=d[0], ecx=d[1], stack=(d[2], missile))
+        muzzle = [e.rs32(model + i) for i in (48, 52, 56)]
         gravity = rnd.randint(20000, 200000)
         e.w32(planet + 8, gravity)
         e.run(0x4e62e, 0x4e644, ecx=planet)
         e.run(0x52806, 0x5282c, ebx=0x9ee58 + weapon * 0x58, esi=shot)
-        port_draws = L.shim_dos_projectile_launch(weapon, sample, gravity, vec(*start), vec(*aim), out)
+        port_draws = L.shim_dos_projectile_launch(weapon, sample, gravity, radius, vec(*start), vec(*aim), out)
         rep.check(list(out[:3]) == muzzle and list(out[3:6]) == [v * speed for v in d] and
                   out[6] == e.rs32(shot + 0x18) and
                   calls == ([200] if missile else []) and port_draws == missile,
@@ -2303,7 +2303,7 @@ def manoeuvre_circle(rep, rnd, n):
 
 @test
 def manoeuvre_circle_replay(rep, rnd, n):
-    """Use the original nav add, remove, and selection routines as the aircraft's target moves."""
+    """Compare the route and the aim used for the firing check as the aircraft's target moves."""
     e = emu()
     L = lib('ai')
     ptr = ctypes.POINTER(ctypes.c_int32)
@@ -2318,17 +2318,25 @@ def manoeuvre_circle_replay(rep, rnd, n):
     e.w32(unit + 0x20, control)
     e.w32(unit + 0x4c, inputs)
     e.stub(0x2db80)
-    e.stub(0x2e860)
     e.stub(0x2e300)
 
     def set_range(em):
         ref = em.reg('edx') & 0xffff
+        em.w32(unit + 220, ref)
         xz = target + 80 if ref == 0x202 else nav + 84*(ref & 255) + 24
         dx, dz = sorted((abs(em.rs32(xz) - x), abs(em.rs32(xz + 8) - z)), reverse=True)
         em.w32(unit + 0xc0, dx + dz // 4)
         return 1
 
     e.stub(0x22850, set_range)
+
+    def fire_ref(em):
+        ref = em.r32(unit + 220)
+        if ref & 0xf00 == 0x100:
+            point = nav + 84*(ref & 255) + 24
+            fire[:] = [1, *(em.rs32(point + axis) for axis in (0, 4, 8))]
+
+    e.stub(0x2e860, fire_ref)
     for _ in range(n):
         offset = 10000
         now = offset
@@ -2337,6 +2345,7 @@ def manoeuvre_circle_replay(rep, rnd, n):
         e.w16(unit + 330, 0x202)
         e.w32(unit + 374, offset)
         e.w32(target + 80, 50000)
+        e.w32(target + 84, 6200)
         e.w32(target + 88, 60000)
         e.call(0x23420, eax=unit)
         frames, expected = [], []
@@ -2354,14 +2363,15 @@ def manoeuvre_circle_replay(rep, rnd, n):
             e.w32(target + 88, tz)
             now += ticks
             e.w32(NOW, now)
+            fire = [0, 0, 0, 0]
             e.call(0x2d990, eax=unit)
             points = [e.rs32(nav + 84*j + axis) for j in range(1, e.r32(nav_count)) for axis in (24, 32)]
             expected.append([(e.r16(unit + 328) & 255) - 1, e.r32(nav_count) - 1,
-                             e.rs32(unit + 374) - now, *points])
-        out = (ctypes.c_int32 * (35 * len(expected)))()
+                             e.rs32(unit + 374) - now, *fire, *points])
+        out = (ctypes.c_int32 * (39 * len(expected)))()
         L.shim_dos_circle_replay((ctypes.c_int32 * len(frames))(*frames), len(expected), out)
         for i, row in enumerate(expected):
-            got = list(out[35*i:35*i+len(row)])
+            got = list(out[39*i:39*i+len(row)])
             rep.check(row == got, 'step %d frame %s: DOS %s port %s' % (i, frames[5*i:5*i+5], row, got))
 
 

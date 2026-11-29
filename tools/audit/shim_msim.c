@@ -588,12 +588,15 @@ int shim_dos_projectile_terrain(int barrier)
     return alive;
 }
 
-unsigned shim_dos_projectile_launch(int weapon, unsigned roll, int32_t gravity, const int32_t from[3],
+unsigned shim_dos_projectile_launch(int weapon, unsigned roll, int32_t gravity, int32_t radius, const int32_t from[3],
                                     const int32_t to[3], int32_t out[7])
 {
     msim *s = calloc(1, sizeof *s);
     if (!s) return 0;
     s->dos_random[0] = (uint16_t)roll;
+    s->dos_shot_slots = 1;
+    s->dos_shot_kinds[0] = (uint8_t)combat_weapon_kind(weapon);
+    s->dos_shot_radius[0] = radius;
     s->planet.gravity_g = (float)gravity / 65536.0f;
     const float muzzle[3] = {(float)from[0], (float)from[1], (float)from[2]};
     const float aim[3] = {(float)to[0], (float)to[1], (float)to[2]};

@@ -135,6 +135,8 @@ typedef struct {
     int   post_cond;         /* set by action 4: event for the group leader (msim delivers it) */
     float next_fire;         /* ticks until the next fire decision in the 3D looks */
     int   dos_next_fire;     /* absolute deadline at object +0x156 (DOS 0x2e860) */
+    int   dos_fire_at_waypoint; /* the circling route was rebuilt this update */
+    float dos_fire_point[3];    /* snapshot before steering can advance the route */
     float weave, weave_ticks;/* attack manoeuvre 3 */
     int   man, prev_man, forced_man;   /* attack manoeuvre (engine +0x170 / +0x172 / +0x174), -1 none */
     int   dos_avoid_unit;    /* first blocking unit, -1 player, -2 scenery or none */
@@ -198,7 +200,7 @@ typedef struct {
     int   entered_from;      /* the state it left */
     /* the unit's own temporary nav points (0x1001cab0: flag 1, owner = the unit, 30 m radius) as patrol (state 7)
      * makes them (0x10013f00), in table order; the patrol's goal +0x14c is the first (0x10014050(0x100)) */
-    float guard[16][2];
+    float guard[16][3];
     int   guard_n;
     unsigned rng;
     unsigned (*random_roll)(void *context, unsigned limit);
