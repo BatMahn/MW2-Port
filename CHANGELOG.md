@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.14 (2026-11-29)
+
+- **GPU errors.** Report failed frame submissions and swapchain acquisition with the graphics backend, device, and SDL error in release builds.
+
 ## v2.13 (2026-11-29)
 
 - **Jade Falcon Ready Room.** Keep the chair down and the glass open after the entry animation, including when returning from another screen.

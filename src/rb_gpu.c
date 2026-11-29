@@ -84,6 +84,7 @@ typedef struct { int min, mag, ws, wt; SDL_GPUSampler *s; } rsamp;
 
 static SDL_GPUDevice *g_dev;
 static SDL_Window *g_win;
+static bool g_swapchain_failed, g_submit_failed;
 static int g_backend;
 static SDL_GPUShaderFormat g_fmt;
 static char g_devname[256];
@@ -314,6 +315,7 @@ retry:
     }
     if (!g_dev) return -1;
     g_win = win;
+    g_swapchain_failed = g_submit_failed = false;
     g_fmt = g_backend == RB_GPU_D3D12 ? SDL_GPU_SHADERFORMAT_DXIL : g_backend == RB_GPU_VULKAN ? SDL_GPU_SHADERFORMAT_SPIRV : SDL_GPU_SHADERFORMAT_MSL;
 #if SDL_VERSION_ATLEAST(3, 4, 0)
     {   /* the GPU and its driver (SDL 3.4) */
@@ -1146,10 +1148,19 @@ static void list_reset(void)
     g_serial++;
 }
 
+static void report_gpu_error(const char *operation)
+{
+    fprintf(stderr, "rb: %s (%s): %s: %s\n", rb_backend_name(), rb_device_name(), operation, SDL_GetError());
+    fflush(stderr);
+}
+
 static SDL_GPUCommandBuffer *acquire(void)
 {
     SDL_GPUCommandBuffer *cb = SDL_AcquireGPUCommandBuffer(g_dev);
-    if (!cb) { fprintf(stderr, "rb: command buffer: %s\n", SDL_GetError()); exit(1); }
+    if (!cb) {
+        report_gpu_error("acquire command buffer");
+        exit(1);
+    }
     return cb;
 }
 
@@ -1170,6 +1181,7 @@ void rb_present(void)
     SDL_GPUCommandBuffer *cb;
     SDL_GPUTexture *sc = NULL;
     Uint32 sw = 0, sh = 0;
+    bool submitted;
     static int stats = -1;
     Uint64 t0 = 0, t1 = 0, t2 = 0;
     int ndraw = 0, npass = 0, i;
@@ -1182,7 +1194,15 @@ void rb_present(void)
     cb = acquire();
     exec_list(cb);
     if (MW2_DEVELOPMENT_LOGS && stats) t1 = SDL_GetPerformanceCounter();
-    if (g_win && g_win_tex && SDL_WaitAndAcquireGPUSwapchainTexture(cb, g_win, &sc, &sw, &sh) && sc) {
+    if (g_win && g_win_tex) {
+        bool acquired = SDL_WaitAndAcquireGPUSwapchainTexture(cb, g_win, &sc, &sw, &sh);
+        if (!acquired) {
+            if (!g_swapchain_failed) report_gpu_error("acquire swapchain texture");
+            sc = NULL;
+        }
+        g_swapchain_failed = !acquired;
+    }
+    if (sc) {
         const rtex *t = &g_tex[g_win_tex];
         if (g_backend == RB_GPU_VULKAN && t->fmt == SDL_GetGPUSwapchainTextureFormat(g_dev, g_win) && (Uint32)t->w == sw && (Uint32)t->h == sh) {
             {   /* the swapchain's format and size: a copy */
@@ -1211,6 +1231,7 @@ void rb_present(void)
         SDL_GPUFence *f;
         t2 = SDL_GetPerformanceCounter();
         f = SDL_SubmitGPUCommandBufferAndAcquireFence(cb);
+        submitted = f != NULL;
         if (f) { SDL_WaitForGPUFences(g_dev, true, &f, 1); SDL_ReleaseGPUFence(g_dev, f); }
         {
             const double fr = (double)SDL_GetPerformanceFrequency();
@@ -1218,7 +1239,9 @@ void rb_present(void)
                    g_ncmd, ndraw, npass, g_npipes, (unsigned long)g_upn, (unsigned long)g_stn, 1000.0 * (double)(t1 - t0) / fr,
                    1000.0 * (double)(t2 - t1) / fr, 1000.0 * (double)(SDL_GetPerformanceCounter() - t2) / fr);
         }
-    } else SDL_SubmitGPUCommandBuffer(cb);
+    } else submitted = SDL_SubmitGPUCommandBuffer(cb);
+    if (!submitted && !g_submit_failed) report_gpu_error("submit frame");
+    g_submit_failed = !submitted;
     list_reset();
 }
 
