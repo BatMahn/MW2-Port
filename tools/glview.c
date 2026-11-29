@@ -5607,6 +5607,8 @@ static int pl_move(float dt, float top)
 {
     float speed0 = g_pl_speed, h = g_pl.heading * 3.14159265f / 180.0f;
     int touched = 0;
+    /* DOS 0x1fd15 accepts the startup move before testing collisions. */
+    const int collide = !msim_dos_int || !g_sim.player_unit.offline;
     /* the throttle servo c[0x13] follows the unsigned setting (input +8 is 0..1024; 0x1001a180 target 1/64 + input x
      * c[0x2c]); REVERSE_DIRECTION only asks the gait code for the reverse sequence (input +0x2f -> +0x88 = 2,
      * 0x1000b3a0), and the drive turns x -0.5 once that sequence PLAYS (+0x84 == 2, 0x1001a90a):
@@ -5663,11 +5665,11 @@ static int pl_move(float dt, float top)
                 memcpy(g_sim.player_unit.dos_attempted, sv, sizeof sv);
                 g_sim.player_unit.dos_contact_unit = 0;
             }
-            int hit = g_sim_ok ? msim_unit_contact(&g_sim, -1, p0, p1, n, c, &rr, ov) : -2, pushout = 0;
+            int hit = g_sim_ok && collide ? msim_unit_contact(&g_sim, -1, p0, p1, n, c, &rr, ov) : -2, pushout = 0;
             g_sim.player_vel[0] = sv[0]; g_sim.player_vel[1] = sv[1]; g_sim.player_vel[2] = sv[2];
             /* set down inside the sphere of the mech it landed on (contact < -2): the move ends inside it, whatever
              * its direction - the engine's push-out (0x1000ba20) */
-            if (hit == -2 && g_sim_ok && g_pl_contact < -2 && msim_unit_inside(&g_sim, -1, -g_pl_contact - 3, p1, n, c, &rr, ov)) { hit = -g_pl_contact - 3; pushout = 1; }
+            if (hit == -2 && g_sim_ok && collide && g_pl_contact < -2 && msim_unit_inside(&g_sim, -1, -g_pl_contact - 3, p1, n, c, &rr, ov)) { hit = -g_pl_contact - 3; pushout = 1; }
             if (hit >= 0) {
                 /* the second try (0x10019a61): refused by rounding, the velocity doubled (msim_contact_retest) */
                 const float vx2 = !msim_dos_int && msim_contact_retest(p0, p1, c, rr) ? 2.0f : 1.0f;
@@ -5754,7 +5756,7 @@ static int pl_move(float dt, float top)
         }
         /* tested airborne too, in 3D (0x10019310 runs 0x1000b5e0 on every move with the frame's vertical part) */
         float dy_sub = g_pl_imp3 ? g_pl_vy3 * dt * 182.0f : g_pl_dt > 0.0f ? g_pl_dy_frame * dt / g_pl_dt : 0.0f;   /* this move's share */
-        if (msim_can_move(&g_sim, (float)g_pl.origin[0], (float)g_pl.origin[2], nx, nz, g_sim.player_unit.y + g_pl_dy_done, dy_sub, g_sim.player_centre_h, g_sim.player_radius)) {
+        if (!collide || msim_can_move(&g_sim, (float)g_pl.origin[0], (float)g_pl.origin[2], nx, nz, g_sim.player_unit.y + g_pl_dy_done, dy_sub, g_sim.player_centre_h, g_sim.player_radius)) {
             g_pl_dy_done += dy_sub;
             g_pl.origin[0] = (int32_t)lrintf(nx);
             g_pl.origin[2] = (int32_t)lrintf(nz);

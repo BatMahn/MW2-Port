@@ -5,10 +5,11 @@ Open issues in the port. Technical details and evidence are in [ASSUMPTIONS.md](
 
 ## Open
 - **DOS mission parity**. The Umber Wall comparison now follows the aircraft into the hangar
-  attack. Golden Spade matches its first 589 random draws and 24 debris spawns using the original
+  attack. Golden Spade matches its first 594 random draws and 24 debris spawns using the original
   frame schedule with audio mixing disabled. The DOS dispatcher comparison verifies overlapping
-  LRM volleys through an AI target switch. Later Bronze Anvil routes and Golden Spade debris
-  bursts still diverge. Natural warning handoffs in stock missions still need a paired capture.
+  LRM volleys through an AI target switch. Bronze Anvil matches the first 1,288 random draws.
+  The next mismatch is a target assignment at tick 4852. Later Golden Spade debris bursts also diverge.
+  Natural warning handoffs in stock missions still need a paired capture.
   [DOS parity audit](docs/AUDIT_DOS.md)
 - **Titanium simulation**. The 8-bit and 16-bit editions use their original combat tables. All 54
   single-player scenes pass the objective sweep with each disc archive. Isolated firing routines

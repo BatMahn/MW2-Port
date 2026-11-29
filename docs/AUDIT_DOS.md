@@ -307,6 +307,9 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   missile steering and proximity (0x50d50) have differential coverage. Launch offsets consume one
   random roll for missiles. Other projectiles consume none in this routine. In the DOS TNJ6 sequence,
   all ten locked LRMs hit the stationary instructor at about 5.4 m above its feet.
+- DOS 0x53558 advances a projectile by twice its scaled model radius along its launch direction.
+  The port reads each BTHG slot's model and scale from MW2_SHT1 and applies this offset after
+  missile spread. The launch comparison includes zero and nonzero model radii.
 - DOS reserves projectile slots in BTHG record order (0x4f326). The retail MW2_SHT1 record contains 159
   slots, with a limit of 175 in the loader. The allocator scans for the first free slot of the weapon's
   projectile type (0x52710). The active list is also processed in slot order, including after a slot is
@@ -679,7 +682,22 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   hangar at tick 9310. The port had cleared the first order during the wingman's own update, then
   issued both orders again a frame late. The leader now synchronizes the whole star's node
   before assigning targets. Through tick 10983, maximum horizontal differences are 7 cm and
-  1.65 m. Later Bronze Anvil route comparisons still diverge after combat starts.
+  1.65 m. In Bronze Anvil, a passing helicopter pushed the player 2.8 m from the drop site
+  during startup. DOS skips unit and scenery collision tests during startup (0x1fd15).
+  With the player still at the drop site, both versions pass the tank's 10° firing check
+  on tick 1937. Scenery path tasks now use whole DOS ticks and the leg controller uses the
+  original fixed-point turn calculation (0x27d16–0x27d55). This keeps the Jenner on the
+  recorded heading at the tick 2049 firing check and on the recorded horizontal route
+  through tick 2315. On the circling update that rebuilds the route, DOS checks aim and weapon
+  range using the new waypoint (0x23420 and 0x2d9e9). The port now does the same and resumes
+  aiming at the helicopter on the following update. The first Gauss hit launches 16 fragments
+  at tick 2765 (0x509d0, 0x512b3 and 0x51c50). Tanks now aim vertically from object centres
+  and the first fragment bounces on tick 2839 in both versions. DOS class-5 aircraft already
+  position their skeletons at flight altitude. At tick 2961, the original lead gunship's
+  tail sphere centre was at Y=3293 cm. The port added another 3000 cm of MGEO height and
+  put the hull in the trailing gunship's laser path. With aircraft height and projectile
+  launch offsets corrected, the first 1,288 random draws agree. The next mismatch is a
+  target assignment timer draw at tick 4852 (0x22c60).
 - **Remaining pose comparisons.** The captured task order and pooled rotations are covered above.
   The stationary Golden Spade replay matches the first 24 pooled fragments through tick 3422,
   including two reused body slots. Later bursts diverge. Native timing for detached limbs and
@@ -692,9 +710,10 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   use the DOS table. The original sets an absolute firing deadline when it assigns a target
   (`0x22c56`) and compares it with the current tick in `0x2e860`. The port used to shorten
   the delay by the assigning frame's tick count. With the same disabled mixer and frame schedule,
-  Golden Spade now agrees on the first 589 draws through the opening of tick 3572. The next
-  native draw selects a weapon for the second attacker. The port's attacker is facing 127.9°
-  at that point, against 165.6° in the capture, and fails the firing angle check.
+  Golden Spade agrees on all 594 recorded draws through tick 3572. DOS navigation calls the
+  obstacle probe before writing new inputs (0x22560, 0x225c5, 0x225fb, 0x2264d), and a cached hit
+  skips both writes. The second attacker now faces the captured 165.6° on tick 3572 and is
+  within 1 cm of the recorded horizontal position. Later debris spawns still diverge.
 - **Live AI warning timing.** The full DOS weapon dispatch loop at `0x52080` matches the port
   when an AI changes targets and starts a second LRM volley while its first is still active.
   Each release retains its slot's original homing reference, and the second warning uses the

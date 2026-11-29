@@ -124,6 +124,7 @@ typedef struct {
     void       (*on_dos_world_sound)(void);  /* scenery sound tasks before pooled debris */
     unsigned     dos_player_anim_phase;   /* phase at the player skeleton allocation */
     uint8_t      dos_shot_kinds[MSIM_DOS_MAX_SHOTS];
+    int32_t      dos_shot_radius[MSIM_DOS_MAX_SHOTS];
     int          dos_shot_slots;
     mech3d       pl_mech;        /* the player's collision model (Timber Wolf) */
     int          pl_mech_ok;

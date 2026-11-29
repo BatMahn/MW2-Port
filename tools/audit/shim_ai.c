@@ -209,7 +209,7 @@ void shim_dos_circle(int x, int z, int until_retarget, int ticks, int blocked, i
     m.flank_retarget = (float)until_retarget;
     m.guard_n = 2;
     m.guard[0][0] = (float)x;
-    m.guard[0][1] = (float)z;
+    m.guard[0][2] = (float)z;
     m.guard[1][0] = -9000;
     own_goal(&m, -1);
     const ai_view v = {.has_enemy = 1, .enemy_dist = 12000, .pilot_level = 4,
@@ -229,7 +229,8 @@ void shim_dos_circle_replay(const int32_t *frames, int count, int32_t *out)
     m.progs[0] = -1;
     m.state = AI_ATTACK;
     m.dos_next_fire = 30000;
-    ai_view v = {.has_enemy = 1, .pilot_level = 4, .enemy_x = 50000, .enemy_z = 60000};
+    ai_view v = {.has_enemy = 1, .pilot_level = 4, .enemy_x = 50000, .enemy_z = 60000,
+                 .target_world_height = 6200};
     start_manoeuvre(&m, &v, 12);
     for (int i = 0; i < count; i++) {
         const int32_t *frame = frames + 5 * i;
@@ -239,13 +240,16 @@ void shim_dos_circle_replay(const int32_t *frames, int count, int32_t *out)
         v.enemy_z = (float)frame[3];
         v.enemy_dist = (float)dos_level_distance(frame[2] - frame[0], frame[3] - frame[1]);
         ai_step(NULL, &m, &v, frame[4] / 182.0f, frame[4]);
-        int32_t *row = out + 35 * i;
+        int32_t *row = out + 39 * i;
         row[0] = m.goal_pt;
         row[1] = m.guard_n;
         row[2] = (int32_t)m.flank_retarget;
+        row[3] = m.dos_fire_at_waypoint;
+        for (int axis = 0; axis < 3; axis++)
+            row[4 + axis] = m.dos_fire_at_waypoint ? (int32_t)m.dos_fire_point[axis] : 0;
         for (int j = 0; j < m.guard_n; j++) {
-            row[3 + 2*j] = (int32_t)m.guard[j][0];
-            row[4 + 2*j] = (int32_t)m.guard[j][1];
+            row[7 + 2*j] = (int32_t)m.guard[j][0];
+            row[8 + 2*j] = (int32_t)m.guard[j][2];
         }
     }
 }
