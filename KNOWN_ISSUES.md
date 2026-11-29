@@ -4,6 +4,10 @@ Open issues in the port. Technical details and evidence are in [ASSUMPTIONS.md](
 [the DOS parity audit](docs/AUDIT_DOS.md).
 
 ## Open
+- **Direct3D 12 on Radeon 9060**. A Windows player reported a driver reset about a second
+  after loading a mission with the DOS look. Vulkan worked on the same system.
+  Select Vulkan in Combat Variables to keep playing. The mission and Radeon driver version
+  are still unknown.
 - **DOS mission parity**. The Umber Wall comparison now follows the aircraft into the hangar
   attack. Golden Spade matches its first 594 random draws and 24 debris spawns using the original
   frame schedule with audio mixing disabled. The DOS dispatcher comparison verifies overlapping
@@ -26,8 +30,8 @@ Open issues in the port. Technical details and evidence are in [ASSUMPTIONS.md](
 
 ## Other
 - **Graphics interfaces** - the game draws through SDL3's GPU API (Direct3D 12 / Vulkan on Windows, Vulkan on Linux,
-  Metal on macOS). Vulkan is tested (Mesa's software driver, the test suite's pictures) and Metal runs on Apple Silicon; Direct3D 12 is
-  built but not yet run on real hardware - report anything that looks different from Vulkan. Cards without Direct3D 12 or
+  Metal on macOS). Vulkan is tested with Mesa's software driver, and Metal runs on Apple Silicon. Direct3D 12
+  builds in CI and still needs controlled testing on Windows hardware. Cards without Direct3D 12 or
   Vulkan (older than the GeForce GTX 600 / Radeon HD 7700 / Intel Haswell) can't run the normal builds: they need the
   legacy build.
 - **Legacy build (Windows XP, OpenGL 1.2)** - not yet tested on real Windows XP hardware or a real OpenGL 1.x driver: it is
