@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.15 (2026-11-30)
+
+- **Cockpit controls.** Keypad 7 and 9 sweep quickly to the side and back to center on release.
+- **Wolf trials.** Show the arena boundary walls in Satellite View on all four maps.
+- **Cold Crescent.** Restore the Teraformer blast's white fade and cap the damage radius at the effect model's range.
+- **Bone Machine.** Keep the Falcon turrets from firing under their scripted DEFEND order, including when enemy AI targets them.
+
 ## v2.14 (2026-11-29)
 
 - **GPU errors.** Report failed frame submissions and swapchain acquisition with the graphics backend, device, and SDL error in release builds.

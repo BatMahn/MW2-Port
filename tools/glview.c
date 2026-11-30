@@ -2425,8 +2425,9 @@ static void sat_draw(int w, int h)
              * Everything else in the record is the generator, its converters or their wreckage. */
             if (src == -2 && generator && !shield && pp->obj_index != 0 &&
                 strcmp(pp->rec, m->parts[generator->intact].rec) == 0) continue;
-            /* (a quick reject on the part's origin: the world's parts are small next to the view) */
-            if (fabsf((float)pp->pos[0] - ex) > hx + 20000.0f || fabsf((float)pp->pos[2] - ez) > hz + 20000.0f) continue;
+            /* The Wolf arena walls are 1.6 km long, well outside the usual margin around an object's origin. */
+            if (strcmp(pp->model_name, "S_1WALLA") != 0 &&
+                (fabsf((float)pp->pos[0] - ex) > hx + 20000.0f || fabsf((float)pp->pos[2] - ez) > hz + 20000.0f)) continue;
             for (v = 0; v < o->vert_count; v++) { float q[3]; sat_vertex(pp, &o->verts[v], q); c[0] += q[0]; c[2] += q[2]; if (q[1] > top) top = q[1]; }
             if (src != -2) col = SAT_COL[sd];   /* a unit: its side */
             else {
@@ -7463,6 +7464,7 @@ int main(int argc, char **argv)
              * and the fade forward. Port choice: the original's first frames ran on its own clock */
             if (!g_auto_on && g_sim_ok && g_sim.now < 4000 && dt > 0.05f) dt = 0.05f;
             if (g_mm_depth || g_paused) dt = 0;   /* the MAIN MENU (and PAUSE_GAME) pauses the game (WinMain 0x10009770: "pause timer TRUE") */
+            const float view_dt = dt;
             if (!msim_dos_int || !g_sim_ok || reload) dos_pending = 0.0f;
             if (msim_dos_int && g_sim_ok && dt > 0.0f) {
                 /* DOS rounds movement to centimetres on each game update. At high display refresh rates,
@@ -8450,13 +8452,10 @@ int main(int argc, char **argv)
                         v.eye[1] = 1050.0f + g_sim.player_unit.y;
                         v.eye[2] = (float)g_pl.origin[2] + cosf(aim) * 250.0f;
                     }
-                    {   /* glance_left / right / up / down held (angles from the engine, below) */
+                    {   /* Glance endpoints match the engine. Slew horizontal glances at render cadence. */
                         const bool *ks = test_ks();   /* TEST hook: + MW2_HOLD */
-                        /* about 67 degrees: DOS capture - the targeted enemy at radar bearing 52.6 deg shows 15 deg left of
-                         * centre while glancing right (90 deg view); +-5 deg (which blip, the view angle) */
-                        /* the engine (0x1002e640) sets pilot pan -70 / +70 for glance left / right and pilot tilt 50 up / 40
-                         * down for glance up / down while held; the first frame without a glance recentres the view */
                         static int glanced;
+                        static float glance_yaw;
                         int gl = H("glance_left") || H("glance_right") || H("glance_up") || H("glance_down");
                         float gp = H("glance_left") ? -70.0f : H("glance_right") ? 70.0f : 0;
                         float gt = H("glance_up") ? 50.0f : H("glance_down") ? -40.0f : 0;
@@ -8467,9 +8466,12 @@ int main(int argc, char **argv)
                          * the aim ray (0x100449d0) pitches by the whole value - so the reticle, the aim ray's end
                          * projected (0x10022c40), leaves the centre as the torso tilts and drifts after the keys with
                          * the servo: DOSBox YELLSCN1, Up held - the horizon rises and the reticle drops) */
+                        if (reload) { glanced = 0; glance_yaw = 0; }
                         if (gl) { glanced = 1; if (gp != 0) g_eye_pan = 0; if (gt != 0) g_eye_tilt = 0; }
                         else if (glanced) { glanced = 0; g_eye_pan = g_eye_tilt = 0; }
-                        v.look_yaw += g_eye_pan + gp;
+                        const float max_step = 500.0f * view_dt;
+                        glance_yaw += fminf(max_step, fmaxf(-max_step, gp - glance_yaw));
+                        v.look_yaw += g_eye_pan + glance_yaw;
                         v.look_pitch = 0.5f * g_pitch - g_eye_tilt + gt + (mw2_development_env("MW2_EYE_PITCH") ? (float)atof(mw2_development_env("MW2_EYE_PITCH")) : 0.0f);
                     }
                 } else {
@@ -10810,16 +10812,14 @@ int main(int argc, char **argv)
                 hud_end(g_hud);
             }
         }
-        const float nuke_age = 2.0f * (float)fx_duration(0x16, msim_dos_int) - g_sim.nuke_left;
-        if (g_hud && g_sim.nuke_left > 0.0f && nuke_age < 182.0f) {
-            const float dx = v.eye[0] - g_sim.nuke_pos[0], dz = v.eye[2] - g_sim.nuke_pos[2];
-            if (hypotf(dx, dz) < g_sim.nuke_max) {
-                const float flash[4] = {1.0f, 1.0f, 1.0f, 1.0f - nuke_age / 182.0f};
-                rb_viewport(0, 0, w, h);
-                hud_begin(g_hud, w, h);
-                hud_rect(g_hud, hud_left_x(g_hud) - 10.0f, -10.0f, 660.0f - 2.0f * hud_left_x(g_hud), 500.0f, flash);
-                hud_end(g_hud);
-            }
+        if (g_hud && g_sim.nuke_left > 0.0f) {
+            /* DOS 0x51e90 requests palette 0x12 with mode 2: white, then fade back over twice the effect lifetime. */
+            const float duration = 2.0f * (float)fx_duration(0x16, msim_dos_int);
+            const float flash[4] = {1.0f, 1.0f, 1.0f, fminf(1.0f, g_sim.nuke_left / duration)};
+            rb_viewport(0, 0, w, h);
+            hud_begin(g_hud, w, h);
+            hud_rect(g_hud, hud_left_x(g_hud) - 10.0f, -10.0f, 660.0f - 2.0f * hud_left_x(g_hud), 500.0f, flash);
+            hud_end(g_hud);
         }
         if (g_frame_tgt && g_lr_565) {
             if (g_render_w) { lowres_present(g_out_w, g_out_h); w = g_out_w; h = g_out_h; }
