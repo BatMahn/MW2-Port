@@ -2397,7 +2397,12 @@ static void actor_move(msim *s, int i, float dt, int dos_ticks, int starting, in
              * run, a turn does not swing it - and only the directional jets' thrust and drag act, on all of it (the
              * player's rule, glview: "Jet terminal speed", "Airborne velocity held"). The port had restarted every
              * grounded frame from the walking speed, so an AI unit's ground thrust never built up */
-            int air = s->units[i].y > s->units[i].ground + (msim_dos_int ? 0.0f : 1.0f), freev = air || firing;
+            int air = s->units[i].y > s->units[i].ground + (msim_dos_int ? 0.0f : 1.0f);
+            /* A steep-face rebound can keep a stalled walker just above the floor.
+             * Let it drive out of the contact during its escape turn. */
+            int recovering = msim_dos_int && m->terrain_escape_ticks > 0 && s->units[i].blocked &&
+                             s->units[i].y - s->units[i].ground <= s->centre_h[i];
+            int freev = (air && !recovering) || firing;
             float v0 = m->speed, a0 = s->across ? s->across[i] : 0.0f, hd0 = ac->mech.heading;
             int32_t dos_move[2] = {0};
             int revp = ac->unit_class == 4 ? m->reverse : (s->anim_pl && actor_has_animation(ac) && s->anim_pl[i].cur == 2);

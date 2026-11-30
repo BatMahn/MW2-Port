@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.23 (2026-11-30)
+
+- **DOS AI slope recovery.** Let a stalled ’Mech regain horizontal drive during its escape turn when repeated rebounds keep it just above a steep slope. The fix applies across DOS missions.
+- **Sable Flame.** The third wave’s Hellbringer and Stormcrow clear the hill and approach the sensor dome after receiving their scripted attack orders. Verified in DOS-mode replays at 30 and 120 FPS, with a regression test covering both units.
+
 ## v2.22 (2026-11-30)
 
 - **Sable Flame DropShip aim.** In DOS mode, DropShips aim using their offset sight position. In the 100 m flank replays, the two Falcon DropShips went from zero hits each to 51 and 29 hits on a stationary Timber Wolf over 22 seconds.

@@ -5320,6 +5320,23 @@ def sable_flame_mechs_clear_hill(c):
 
 
 @sequence
+def sable_flame_third_wave_reaches_dome(c):
+    """After the first two stars fall, the third star escapes the steep face on its route to the dome."""
+    defeats = '4:1:1:11:80,4:2:1:11:80,4:3:1:11:80,12:4:1:11:80,12:5:1:11:80'
+    for actor, name in ((6, 'Hellbringer'), (7, 'Stormcrow')):
+        r = c.run(f'_{actor}', secs=100, throttle=0, mission='SABLSCN1', nostart=True, dos_look=True,
+                  size='160x100', dump='/1', env={'MW2_START': '-29699,25215', 'MW2_TEST_PASSIVE': 1,
+                  'MW2_TEST_AHIT': defeats, 'MW2_WATCH_ACTOR': actor, 'MW2_BLOCK_TRACE': actor, 'MW2_DEBUG_NODE_TASKS': 1})
+        c(re.search(rf'^node task .* table 3 kind 0x2 actor {actor} .* SablAre1 ', r.out, re.M) is not None,
+          f'{name} receives the scenario order to attack the dome')
+        c(re.search(rf'^block [\d.]+s actor {actor} .* n \S+ 0\.[1-6]\d ', r.out, re.M) is not None,
+          f'{name} hits the steep face')
+        positions = [(s['w_x'], s['w_z']) for s in r.span(45, 100) if 'w_x' in s and 'w_z' in s]
+        nearest = min((math.hypot(x + 29017, z - 21686) for x, z in positions), default=math.inf)
+        c(nearest < 30000, f'{name} gets past the hill and within 300 m of the dome', f'closest {nearest / 100:.1f} m')
+
+
+@sequence
 def hud_layout_wide(c):
     """port (user request 2026-10-21): hud_layout=wide (the default) on a window wider than 4:3 moves the left-hand
     instruments (radar, altitude tape, target display, AUTOPILOT) to the window's left edge and the right-hand ones
