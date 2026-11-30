@@ -1209,28 +1209,22 @@ static void on_radio(void *user, const char *name)
         if (id > 0) sfx_play_voice(g_sfx, id, 1.0f);
         else {   /* not in the archive: the disc's voice files - KEATING\<name>.SFL (the training instructor) */
             static unsigned char *pcm;   /* the line playing (one at a time) */
-            const char *cd = getenv("MW2_CD_DIR");
-            char path[1200], up[16];
-            FILE *f;
-            int k;
-            for (k = 0; queue[0][k] && k < 15; k++) up[k] = (char)toupper((unsigned char)queue[0][k]);
-            up[k] = '\0';
-            if (!cd || !cd[0]) { static portcfg pc; static int got; if (!got) { const char *bp = SDL_GetBasePath(); portcfg_load(NULL, &pc); portcfg_resolve(&pc, bp, NULL); got = 1; } cd = pc.cd; }
-            snprintf(path, sizeof path, "%s/KEATING/%s.SFL", cd ? cd : ".", up);
-            if ((f = fopen(path, "rb"))) {
-                long n;
-                unsigned char *raw;
-                fseek(f, 0, SEEK_END); n = ftell(f); fseek(f, 0, SEEK_SET);
-                if (n > 14 && (raw = malloc((size_t)n))) {
-                    if (fread(raw, 1, (size_t)n, f) == (size_t)n) {
-                        unsigned char *dec = NULL;
-                        int len = sfx_decode_sflx(raw, (size_t)n, &dec);
-                        if (len > 0) { sfx_stop_pcm(g_sfx, pcm); free(pcm); pcm = dec; sfx_play_pcm_voice(g_sfx, pcm, len, 11025, 1.0f); }
-                        else free(dec);
-                    }
-                    free(raw);
+            char path[32];
+            unsigned char *raw;
+            size_t size;
+            snprintf(path, sizeof path, "KEATING/%s.SFL", queue[0]);
+            if (dp_read_file(path, &raw, &size) == 0) {
+                unsigned char *decoded = NULL;
+                int len = sfx_decode_sflx(raw, size, &decoded);
+                if (len > 0) {
+                    sfx_stop_pcm(g_sfx, pcm);
+                    free(pcm);
+                    pcm = decoded;
+                    sfx_play_pcm_voice(g_sfx, pcm, len, 11025, 1.0f);
+                } else {
+                    free(decoded);
                 }
-                fclose(f);
+                free(raw);
             }
         }
         memmove(queue[0], queue[1], sizeof queue[0] * 7); memmove(qpri, qpri + 1, sizeof qpri[0] * 7); qn--;
@@ -6862,9 +6856,25 @@ int main(int argc, char **argv)
          * case of the name; the shell's Cockpit Controls writes INPUT.MAP into the install folder); without them, the files
          * as the game installs them (tools/inputmap_defaults.h) */
         const char *dir = getenv("MW2_INSTALL_DIR") ? getenv("MW2_INSTALL_DIR") : ".";
+        const char *cd_dir = getenv("MW2_CD_DIR"), *cd_image = getenv("MW2_CD_IMAGE");
         char gk[2048], in[2048];
         int hk, hi;
         dp_add_roots_from_env();
+        if ((!cd_dir || !cd_dir[0]) && (!cd_image || !cd_image[0])) {
+            portcfg pc;
+            size_t n;
+            portcfg_load(NULL, &pc);
+            portcfg_resolve(&pc, SDL_GetBasePath(), NULL);
+            n = strlen(pc.cd);
+            if (n > 4 && strcasecmp(pc.cd + n - 4, ".iso") == 0) {
+                dp_add_iso_root(pc.cd, "MECH2");
+                dp_add_iso_root(pc.cd, NULL);
+            } else if (n) {
+                char sub[2048];
+                if (dp_resolve_in(pc.cd, "MECH2", sub, sizeof sub) == 0) dp_add_root(sub);
+                dp_add_root(pc.cd);
+            }
+        }
         hk = dp_resolve_in(dir, "GAMEKEY.MAP", gk, sizeof gk) == 0 || dp_resolve("GAMEKEY.MAP", gk, sizeof gk) == 0;
         hi = dp_resolve_in(dir, "INPUT.MAP", in, sizeof in) == 0 || dp_resolve("INPUT.MAP", in, sizeof in) == 0;
         im_load(&g_im, hk ? gk : NULL, hi ? in : NULL);
@@ -7495,7 +7505,8 @@ int main(int argc, char **argv)
              * the first frames' cost (the GPU driver building shaders, the mission's first draw) does not jump the start-up
              * and the fade forward. Port choice: the original's first frames ran on its own clock */
             if (!g_auto_on && g_sim_ok && g_sim.now < 4000 && dt > 0.05f) dt = 0.05f;
-            if (g_mm_depth || g_paused) dt = 0;   /* the MAIN MENU (and PAUSE_GAME) pauses the game (WinMain 0x10009770: "pause timer TRUE") */
+            const int controls_paused = g_mm_depth || g_paused;
+            if (controls_paused) dt = 0;   /* the MAIN MENU (and PAUSE_GAME) pauses the game (WinMain 0x10009770: "pause timer TRUE") */
             float view_dt = dt;
             if (!msim_dos_int || !g_sim_ok || reload) dos_pending = 0.0f;
             if (msim_dos_int && g_sim_ok && dt > 0.0f) {
@@ -7588,7 +7599,7 @@ int main(int argc, char **argv)
                 if (g_auto_twist > -900.0f && !(g_sim_ok && (g_sim.player_unit.shutdown || (g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP"))))) g_pl.twist = g_auto_twist;   /* twist -999 = free */
             }
             g_sim.no_player_muzzle = VIEW_IN_COCKPIT;
-            if (g_pl_ok && g_pilot && !g_sim.player_unit.destroyed) {
+            if (g_pl_ok && g_pilot && !g_sim.player_unit.destroyed && !controls_paused) {
                 /* Engine (3dfx MW2.DLL 0x1001a180 / 0x10041410): full throttle = walk MP x 105.49/64
                  * cm per 1/182 s tick = walk MP x 10.8 km/h; reverse at half; leg turn rate scales
                  * with cos(min(80, speed in km/h)) deg; FEET_TO_TORSO swings the legs at 55 deg/s.
@@ -8076,14 +8087,14 @@ int main(int argc, char **argv)
                     g_sim.pl_shown.pose_dos = g_pl.pose_dos;
                     g_sim.pl_shown_ok = 1;
                 }
-            } else if (g_pl_ok && g_pilot && g_sim_ok) {
+            } else if (g_pl_ok && g_pilot && g_sim_ok && g_sim.player_unit.destroyed) {
                 float h = g_pl.heading * 3.14159265f / 180.0f;
                 msim_wreck_step(&g_sim, -1, g_pl.origin,
                                 sinf(h) * g_pl_speed + cosf(h) * g_pl_across + g_jet_vx,
                                 cosf(h) * g_pl_speed - sinf(h) * g_pl_across + g_jet_vz, dt, dos_ticks);
                 if (g_sim.player_unit.wreck_stopped) g_pl_speed = g_pl_across = g_jet_vx = g_jet_vz = 0;
             }
-            if (g_pl_ok && g_pilot) {   /* the external orbit's controls (camera mode 1, 0x1002dc90 -> 0x1002e280) - read alive
+            if (g_pl_ok && g_pilot && !controls_paused) {   /* the external orbit's controls (camera mode 1, 0x1002dc90 -> 0x1002e280) - read alive
                  * or destroyed: the engine's sinks are updated every frame (0x10039ee0 from the input pass, skipped only
                  * while paused or in a menu, 0x1003a3c0) and 0x1002dc90 passes distance, height and tilt to the orbit
                  * whatever the state; only the pan gives way to the self-turn once the end flag is set (0x1002dc90:
@@ -8117,7 +8128,7 @@ int main(int argc, char **argv)
                 float d;
                 /* jump jets (hold J): engine physics in combat_jets */
                 g_sim.player_unit.ground = msim_ground(&g_sim, (float)g_pl.origin[0], (float)g_pl.origin[2], g_sim.player_unit.y + g_sim.player_centre_h);   /* 0x10010080 at the centre */
-                {
+                if (!controls_paused) {
                     const bool *ks = test_ks();   /* TEST hook: + MW2_HOLD */
                     int jet = (H("jumpjet_enabled") || (g_auto_on && g_auto_jet)) && !(g_sim_ok && ((g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP")) || g_sim.player_unit.shutdown));
                     if (!msim_dos_int && !g_sim.player_unit.destroyed) {   /* directional jets (INPUT.MAP jumpjet_fire_left / right / forward / backward, each also enabling
@@ -8280,7 +8291,7 @@ int main(int argc, char **argv)
                      * FIRE_WEAPON_GROUP (;) held: the current group */
                     const bool *ks = test_ks();   /* TEST hook: + MW2_HOLD */
                     uint32_t mask = 0;
-                    int all = g_auto_on && g_auto_fire;
+                    int all = !controls_paused && g_auto_on && g_auto_fire;
                     g_im_dev.mouse_buttons = SDL_GetMouseState(NULL, NULL);
                     {   /* INPUT.MAP controls that act once per press, from any device: on the press (rising edge) */
                         static const char *const PRESS[] = {"weapon_cycle", "weapon_cycle_group", "toggle_group_fire", "advance_target",
@@ -8290,7 +8301,7 @@ int main(int argc, char **argv)
                         int q, n2 = g_actor_count;
                         for (q = 0; q < (int)(sizeof PRESS / sizeof PRESS[0]); q++) {
                             int now_on = H(PRESS[q]);
-                            if (now_on && !was[q] && !g_sim.ending && (q < 3 || targeting_online())) {
+                            if (!controls_paused && now_on && !was[q] && !g_sim.ending && (q < 3 || targeting_online())) {
                                 switch (q) {
                                 case 0: if (g_sim.player_unit.weapon_count > 0) g_sel_weapon = weapon_next(&g_sim.player_unit, g_sel_weapon, 0, 0);   /* panel order (0x10044030) */
                                         if (g_sfx) sfx_play(g_sfx, 0xfd, SFX_VOL(0x32), 0.0f);   /* engine 0x1001adf0: the selector click (0x1001ae5a / 0x1001ae96: volume 0x32, centred) */
@@ -8330,7 +8341,8 @@ int main(int argc, char **argv)
                      * group (0x10044440); in chain fire, the selected weapon only - not ready, a click (sound 0x149) and
                      * nothing fires. On the release the selection moves to the next weapon of its fire group (0x10043f80;
                      * stepped in the panel's order, row by row) */
-                    if (H("weapon_fire") || (!g_im_mouse && (g_im_dev.mouse_buttons & SDL_BUTTON_MASK(SDL_BUTTON_LEFT)))) {
+                    if (controls_paused) g_fire_was = 0;
+                    else if (H("weapon_fire") || (!g_im_mouse && (g_im_dev.mouse_buttons & SDL_BUTTON_MASK(SDL_BUTTON_LEFT)))) {
                         /* group fire (Win95 0x1005dfc5): the trigger becomes FIRE_WEAPON_GROUP - the SELECTED weapon's group
                          * (0x1005f3c8 steps through it from the selection) */
                         if (g_group_fire) { if (sel_group() >= 0) mask |= g_groups[sel_group()]; }
@@ -8356,8 +8368,9 @@ int main(int argc, char **argv)
                         }
                         g_fire_was = 0;
                     }
-                    if (g_im_ok && im_action_held(&g_im, "FIRE_WEAPON_GROUP", ks) && sel_group() >= 0) mask |= g_groups[sel_group()];   /* +0x27 -> 0x1005f3c8 */
-                    {   /* weapon_fire_group_1..3 (+0x28..+0x2a): a weapon of that group is selected (0x1005eec3), then the
+                    if (!controls_paused && g_im_ok && im_action_held(&g_im, "FIRE_WEAPON_GROUP", ks) && sel_group() >= 0)
+                        mask |= g_groups[sel_group()];   /* +0x27 -> 0x1005f3c8 */
+                    if (!controls_paused) {   /* weapon_fire_group_1..3 (+0x28..+0x2a): a weapon of that group is selected (0x1005eec3), then the
                          * group fires; an empty group fires nothing */
                         static const char *const FG[3] = {"weapon_fire_group_1", "weapon_fire_group_2", "weapon_fire_group_3"};
                         int fg;
@@ -8369,7 +8382,7 @@ int main(int argc, char **argv)
                         static uint32_t sampled;
                         combat_unit *u = &g_sim.player_unit;
                         if (reload) sampled = 0;
-                        if (!targeting_online() || g_mm_depth || g_paused) {
+                        if (!targeting_online() || controls_paused) {
                             u->fire_pending = 0;
                             held = 0;
                         } else u->fire_pending |= held & ~sampled;
@@ -8496,7 +8509,7 @@ int main(int argc, char **argv)
                     {   /* Glance endpoints match the engine. Slew horizontal glances at render cadence. */
                         const bool *ks = test_ks();   /* TEST hook: + MW2_HOLD */
                         static int glanced;
-                        static float glance_yaw;
+                        static float glance_yaw, glance_pitch;
                         int gl = H("glance_left") || H("glance_right") || H("glance_up") || H("glance_down");
                         float gp = H("glance_left") ? -70.0f : H("glance_right") ? 70.0f : 0;
                         float gt = H("glance_up") ? 50.0f : H("glance_down") ? -40.0f : 0;
@@ -8507,13 +8520,16 @@ int main(int argc, char **argv)
                          * the aim ray (0x100449d0) pitches by the whole value - so the reticle, the aim ray's end
                          * projected (0x10022c40), leaves the centre as the torso tilts and drifts after the keys with
                          * the servo: DOSBox YELLSCN1, Up held - the horizon rises and the reticle drops) */
-                        if (reload) { glanced = 0; glance_yaw = 0; }
-                        if (gl) { glanced = 1; if (gp != 0) g_eye_pan = 0; if (gt != 0) g_eye_tilt = 0; }
-                        else if (glanced) { glanced = 0; g_eye_pan = g_eye_tilt = 0; }
-                        const float max_step = 500.0f * view_dt;
-                        glance_yaw += fminf(max_step, fmaxf(-max_step, gp - glance_yaw));
+                        if (reload) { glanced = 0; glance_yaw = glance_pitch = 0; }
+                        if (!controls_paused) {
+                            if (gl) { glanced = 1; if (gp != 0) g_eye_pan = 0; if (gt != 0) g_eye_tilt = 0; }
+                            else if (glanced) { glanced = 0; g_eye_pan = g_eye_tilt = 0; }
+                            const float max_step = 500.0f * view_dt;
+                            glance_yaw += fminf(max_step, fmaxf(-max_step, gp - glance_yaw));
+                            glance_pitch = gt;
+                        }
                         v.look_yaw += g_eye_pan + glance_yaw;
-                        v.look_pitch = 0.5f * g_pitch - g_eye_tilt + gt + (mw2_development_env("MW2_EYE_PITCH") ? (float)atof(mw2_development_env("MW2_EYE_PITCH")) : 0.0f);
+                        v.look_pitch = 0.5f * g_pitch - g_eye_tilt + glance_pitch + (mw2_development_env("MW2_EYE_PITCH") ? (float)atof(mw2_development_env("MW2_EYE_PITCH")) : 0.0f);
                     }
                 } else {
                     v.eye[0] = (float)g_pl.origin[0] - sinf(aim) * 2600.0f;
