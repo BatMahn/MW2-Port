@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.24 (2026-11-30)
+
+- **Pause and cockpit controls.** In DOS and Enhanced modes, opening the in-mission menu now freezes cockpit pan and glance, preserves the selected weapon, and keeps autopilot engaged. Fire, steering, and glance inputs during the pause no longer affect those controls. Normal combat input resumes when the menu closes.
+- **Cadet Training instructor audio.** Read the `KEATING/*.SFL` recordings through the shared game-file reader. The instructor's lines now play from ISO disc images and extracted disc folders with lowercase names, including when the disc is set in the port configuration.
+
 ## v2.23 (2026-11-30)
 
 - **DOS AI slope recovery.** Let a stalled ’Mech regain horizontal drive during its escape turn when repeated rebounds keep it just above a steep slope. The fix applies across DOS missions.

@@ -4,7 +4,7 @@ the end states it dumps (the TEST ONLY hooks in tools/glview.c: MW2_STATE_DUMP, 
 
     python3 tests/sequences/run_sequences.py [-j N] [--glview PATH] [--only NAME[,NAME]] [-v] [--list]
 
-Environment: MW2_GAME_DIR (default ../MW2-game: 3d/models.prj, 3d/textures.prj, 3d/skygnd.par), MW2_GTEST (an
+Environment: MW2_GAME_DIR (default ../MW2-game: 3d/models.prj, 3d/textures.prj, 3d/skygnd.par, cd/ for voice tests), MW2_GTEST (an
 installed game directory with the CFG files, default /tmp/gtest), SEQ_OUT (work directory, default /tmp/mw2seq),
 SEQ_TIME_SCALE (timeout multiplier, e.g. 4 under ASAN).
 Prints PASS / FAIL per sequence; exits 1 if any failed (2 if the setup is missing).
@@ -24,6 +24,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, '..', '..'))
 GAME = os.environ.get('MW2_GAME_DIR', os.path.abspath(os.path.join(REPO, '..', 'MW2-game')))
+DISC = os.path.join(GAME, 'cd')
 GTEST = os.environ.get('MW2_GTEST', '/tmp/gtest')
 OUT = os.environ.get('SEQ_OUT', '/tmp/mw2seq')
 TSCALE = float(os.environ.get('SEQ_TIME_SCALE', '1'))
@@ -791,6 +792,32 @@ def esc_menu_pause(c):
 
 
 @sequence
+def pause_menu_preserves_combat_controls(c):
+    """Fire, steering and cockpit glance inputs leave combat controls alone while the menu is open."""
+    for dos in (False, True):
+        mode = 'DOS' if dos else 'Enhanced'
+        r = c.run('_dos' if dos else '_enhanced', secs=6, throttle=0, nostart=True, dos_look=dos, dump='/0.1',
+                  keys=[(0.7, 'a'), (2, 'esc'), (4, 'esc')],
+                  hold=[(1.2, 1.5, 'ctrl+right'), (2.3, 2.5, 'space'), (2.7, 3, 'right'),
+                        (3.15, 3.45, 'kp7'), (4.75, 4.9, 'space'), (5.4, 5.8, 'right')])
+        paused = r.at(2.2)
+        c(paused['menu'] and paused['autopilot'] and abs(paused['cam_yaw'] - paused['heading']) > 10,
+          mode + ' pause begins with autopilot on and the cockpit panned')
+        for t, fields in ((2.6, ('now', 'sel', 'fired')), (3.1, ('autopilot',)), (3.5, ('cam_yaw',))):
+            sample = r.at(t)
+            actual = {field: sample[field] for field in fields}
+            expected = {field: paused[field] for field in fields}
+            c(sample['menu'] and actual == expected, mode + ' paused controls at %.1f s' % t,
+              '%s, expected %s' % (actual, expected))
+        resumed = r.at(4.6)
+        c(not resumed['menu'] and resumed['autopilot'] and resumed['sel'] == paused['sel'] and not resumed['fired'],
+          mode + ' resumes with the original controls and no queued shot')
+        after_shot = r.at(5.15)
+        c(after_shot['fired'] > 0 and after_shot['sel'] != resumed['sel'], mode + ' fire and weapon cycle resume')
+        c(not r.at(5.85)['autopilot'], mode + ' steering cancels autopilot again')
+
+
+@sequence
 def autopilot_engage_disengage(c):
     """a engages the nav autopilot (turns toward the nav point at the pilot's throttle); a again disengages; a manual leg
     turn also disengages"""
@@ -1404,7 +1431,7 @@ def mission_startup(c):
     f0, f1, f2 = rd.at(0.05).get('fade'), rd.at(1.0).get('fade'), rd.at(2.2).get('fade')
     c(f0 is not None and f0 < 0.05 and 0.4 < f1 < 0.6 and f2 == 1.0, 'DOS: palette fade from black over 2 s (frame steps)',
       'fade %s %s %s' % (f0, f1, f2))
-    r2 = c.run('_tnj1', secs=3, dump='/0.5', env={'MW2_SFX_LOG': '1'}, mission='TNJ1SCN1')
+    r2 = c.run('_tnj1', secs=3, dump='/0.5', env={'MW2_SFX_LOG': '1', 'MW2_CD_DIR': DISC}, mission='TNJ1SCN1')
     snd = sounds(r2)
     tu = [x for x in snd if x[2] == 0xf7]
     c(len(tu) == 2 and tu[1][0] - tu[0][0] < 0.01, 'TNJ1: MECTURX2 for the player and the instructor (not the resting Wolf), same frame', str(tu))
@@ -1415,6 +1442,18 @@ def mission_startup(c):
     nr = r.out.count('music:')
     c(nr <= 1, 'music started once')
     c(not [x for x in snd if x[2] in (0xe5, 0xe6)], 'TNJ1: no touch-down (starts on the ground; DOSBox\'s first-frame MECMTNSF comes from its 1 s first frame)')
+
+
+@sequence
+def cadet_training_voice_case_insensitive(c):
+    """Cadet Training reads its instructor voice from the disc even when extracted with lowercase filenames."""
+    with tempfile.TemporaryDirectory(dir=OUT) as disc:
+        keating = os.path.join(disc, 'keating')
+        os.mkdir(keating)
+        os.symlink(os.path.join(DISC, 'KEATING', 'TRN1_01S.SFL'), os.path.join(keating, 'trn1_01s.sfl'))
+        r = c.run(secs=3, env={'MW2_CD_DIR': disc, 'MW2_SFX_LOG': '1'}, mission='TNJ1SCN1')
+    played = re.findall(r'SFXLOG ([\d.]+) pcm \d+ vol [\d.]+ voice', r.out)
+    c(played and 1.9 < float(played[0]) < 2.2, 'instructor voice starts at 2 s', str(played))
 
 
 @sequence
@@ -5076,7 +5115,8 @@ def autopilot_nav_to_nav_and_voice_queue(c):
     priority -1: voice 65 has no record in 0x1024e6a8), and mission radio (0x100318c0, priority 0x50) is put ahead of it,
     also radio queued after the key - DOSBox TNJ1: a during trn1_01S, "Autopilot engaged" after trn1_02S and trn1_03S"""
     r = c.run(secs=92, keys=[(UP, '0'), (UP + 0.5, 'a')], mission='TNJ1SCN1', dump='/0.1',
-              env={'MW2_SFX_LOG': '1', 'MW2_SFX_SIMCLOCK': '1', 'MW2_RADIO_TRACE': '1', 'MW2_TEST_PASSIVE': '1'})
+              env={'MW2_CD_DIR': DISC, 'MW2_SFX_LOG': '1', 'MW2_SFX_SIMCLOCK': '1', 'MW2_RADIO_TRACE': '1',
+                   'MW2_TEST_PASSIVE': '1'})
     seq, sw = [], []
     for p, q in zip(r.states, r.states[1:]):
         if q['nav'] != p['nav'] and q['nav'] >= 0:
@@ -8235,7 +8275,8 @@ def voice_pcm_effects_muted(c):
     EFFECTS gain (0) back out, giving inf x 0 = NaN (the line silent, a NaN in the mixer)"""
     cfg = bytearray(open(os.path.join(GTEST, 'MW2SND.CFG'), 'rb').read())
     struct.pack_into('<ii', cfg, 4, 0, 0x10000)
-    r = c.run(secs=3, dump='/0.5', env={'MW2_SFX_LOG': '1'}, mission='TNJ1SCN1', files={'MW2SND.CFG': bytes(cfg)})
+    r = c.run(secs=3, dump='/0.5', env={'MW2_SFX_LOG': '1', 'MW2_CD_DIR': DISC}, mission='TNJ1SCN1',
+              files={'MW2SND.CFG': bytes(cfg)})
     pl = re.findall(r'SFXLOG ([\d.]+) pcm (\d+) vol (\S+) voice', r.out)
     c(pl and pl[0][2] == '1.00', 'trn1_01S at VOICE full with EFFECTS 0', str(pl[:2]))
     fx = re.findall(r'SFXLOG [\d.]+ snd \d+ vol (\S+)', r.out)
