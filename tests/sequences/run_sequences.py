@@ -8989,6 +8989,30 @@ def cockpit_horizontal_glance_slews(c):
 
 
 @sequence
+def cockpit_pan_and_tilt_follow_elapsed_time(c):
+    """Keyboard look updates every rendered frame and holds its angle on release."""
+    angles = []
+    for fps in (30, 60, 120):
+        run = c.run('_%d' % fps, secs=2.25, nostart=True, dos_look=True, dump='/0.005',
+                    hold=[(0.5, 0.8, 'ctrl+right'), (1.5, 1.8, 'ctrl+up')],
+                    keys=[(2.1, 'slash')], env={'MW2_TEST_FPS': fps})
+        def yaw(s):
+            return s['cam_yaw'] - s['heading'] - s['twist']
+        pan = [yaw(s) for s in run.span(0.60, 0.77)]
+        tilt = [abs(s['campitch']) for s in run.span(1.60, 1.77)]
+        for axis, samples in (('pan', pan), ('tilt', tilt)):
+            c(len(samples) >= 4 and all(a < b for a, b in zip(samples, samples[1:])),
+              '%s advances on each rendered frame at %d fps' % (axis, fps), str(samples))
+        angles.append((yaw(run.at(0.95)), abs(run.at(1.95)['campitch'])))
+        c(angles[-1] == (yaw(run.at(1.25)), abs(run.at(2.05)['campitch'])),
+          'released keys hold the camera at %d fps' % fps)
+        c(abs(yaw(run.at(2.2))) < 0.1 and abs(run.at(2.2)['campitch']) < 0.1,
+          'reset recenters the camera at %d fps' % fps)
+    c(all(0 < min(axis) and max(axis) - min(axis) < 6 for axis in zip(*angles)),
+      'hold duration gives similar angles at all three frame rates', str(angles))
+
+
+@sequence
 def wolf_trial_walls_on_satellite_map(c):
     """Two arena walls cross the map even when both object origins are outside it."""
     for mission in ('JENNSCN1', 'AMY_SCN1', 'KIM_SCN1', 'IRENSCN1'):
