@@ -70,7 +70,8 @@ void main() {
   // 2 px larger on screen - each vertex pushed out along its two edges' outward normals (miter, at most 8 px) - and the
   // fragment keeps exactly the DOS span's pixels (dos_gouraud); polygons crossing the near plane are left as they are
 #if DOS_LOOK
-  if (u_dos != 0 && int(a_color.r + 0.5) == 3 && a_texsel > 0.5 && e < 256) {
+  bool native_pit = u_dos == 2 && pit > 0 && int(a_color.r + 0.5) == 3;
+  if (u_dos != 0 && !native_pit && int(a_color.r + 0.5) == 3 && a_texsel > 0.5 && e < 256) {
     int s = int(a_texsel + 0.5) - 1, rel = vertex_id - s, t = rel / 3, cn = rel - 3 * t;
     vec2 Q[18]; int n = 0; bool ok = true; vec2 h = 0.5 * u_vp;
     for (int k = 0; k < 16; k++) {
@@ -137,14 +138,19 @@ void main() {
   { float vz = max(-v_viewpos.z, 1.0); v_tivf = 1.0 - (u_tifog.y > 0.0 ? 1.0 - min(1.0, vz / u_tifog.y) : 1.0) * u_tifog.w; }
   v_normal = nrm; v_uv = a_uv; v_color = a_color; v_texsel = int(floor(a_texsel + 0.5)); v_sph = a_sphere;
 #if DOS_LOOK
-  if (u_dos != 0 && int(a_color.r + 0.5) == 3 && v_texsel < 0) {
+  if (native_pit) {
+    // The cockpit can straddle the near plane. Use perspective interpolation
+    // so the shades at the new clipped corners stay inside the polygon's ramp.
+    v_texsel = 0;
+  } else if (u_dos != 0 && int(a_color.r + 0.5) == 3 && v_texsel < 0) {
     // Clipping can extrapolate screen-linear shades outside the palette.
-    // Use the exact shader's clipped fan for all fragments of such a triangle.
+    // At high native resolutions use perspective interpolation for that triangle.
+    // The original resolutions retain the DOS scanline fallback.
     int start = vertex_id - vertex_id % 3;
     for (int i = 0; i < 3; i++) {
       vec4 clip = u_mvp * vec4(dos_vpos(start + i), 1.0);
       if (clip.w <= 0.0 || any(greaterThan(abs(clip.xyz), vec3(clip.w)))) {
-        v_texsel = -v_texsel;
+        v_texsel = u_dos == 2 ? 0 : -v_texsel;
         break;
       }
     }

@@ -159,7 +159,8 @@ struct glr {
 static void glr_draw_arrays(glr *r, int first, int count)
 {
     r->D.u_first = first;
-    rb_program(r->prog);
+    /* The fullscreen DOS horizon uses the palette fill shared by both world programs. */
+    rb_program(r->D.u_horizon ? RB_PROG_WORLD : r->prog);
     rb_uniforms(0, &r->F, sizeof r->F);
     rb_uniforms(1, &r->D, sizeof r->D);
     rb_draw(first, count);
@@ -2373,6 +2374,11 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
     if (r->dos) {   /* the DOS edition's shading: the LUMA / palette table on unit 1 */
         rb_texture(1, r->dos_tex);
         r->F.u_dos = v->wire ? 0 : 1;
+#if !defined(MW2_RB_GL12)
+        /* Above the original resolutions, Native uses hardware coverage and
+         * palette interpolation for the cockpit and clipped scene polygons. */
+        if (r->F.u_dos && r->dos_interpolated_gouraud && (w > 1024 || h > 768)) r->F.u_dos = 2;
+#endif
         /* an explosion takes the light (0x51060: moved to the blast, the ambient 10 lower) */
         if (v->point_light) UV(r->F.u_dos_lpos, v->light_pos, 3);   /* (already in GL coordinates, as u_lpos) */
         else U3(r->F.u_dos_lpos, v->dos_lpos[0], v->dos_lpos[1], -v->dos_lpos[2]);
