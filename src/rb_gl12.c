@@ -193,6 +193,16 @@ static int has_ext(const char *list, const char *name)
     return 0;
 }
 
+int rb_vsync(int enabled)
+{
+    if (!g_win) return 0;
+#ifdef MW2_SDL2
+    return SDL_GL_SetSwapInterval(enabled ? 1 : 0) == 0;
+#else
+    return SDL_GL_SetSwapInterval(enabled ? 1 : 0);
+#endif
+}
+
 int rb_init(SDL_Window *win, int pref, int samples, char *err, size_t errn)
 {
     const char *ver, *ext, *ren, *ven, *env;

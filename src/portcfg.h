@@ -24,6 +24,7 @@
  *                          default: the game folder's titanium/
  *   resolution=desktop | window | <w>x<h>     (desktop: native fullscreen, the default)
  *   aa=0 | 2 | 4 | 8
+ *   vsync=0 | 1
  *   render=native | full-native | 320x200 | 640x480 | 1024x768   (both native modes use the whole drawable.
  *                          full-native uses exact DOS Gouraud spans. Fixed sizes present at 4:3)
  *   hud_layout=wide | original   (wide, the default: on a window wider than 4:3 the HUD's left-hand instruments - radar,
@@ -75,6 +76,7 @@ typedef struct {
     int mode;        /* 0 desktop fullscreen, 1 windowed, 2 exclusive fullscreen at w x h */
     int w, h;
     int aa;
+    int vsync;
     int render_w, render_h;   /* 0 = native */
     int render_full_native;   /* native with exact DOS Gouraud spans */
     float speed;              /* game speed: 1.0 = real time (speed= in the file; default 0.85) */

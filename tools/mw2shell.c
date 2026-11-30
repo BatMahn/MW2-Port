@@ -4236,6 +4236,7 @@ static void combat_variables(SDL_Renderer *rd, SDL_Texture *tx, int headless)
                         }
                         else if (i == 0) dif[5] = (uint8_t)((dif[5] + 1) % 3);
                         else if (i == 1) dif[4] ^= 1;
+                        else if (i == 2 && x >= 495) pc.vsync ^= 1;
                         else if (i == 5 && x >= 495) pc.videos = g_cfg.videos = (pc.videos + 1) % PORTCFG_VID_COUNT;   /* the port's
                                                                          * movie look (FMV ...; the next movie shows it) */
                         else if (i == 6 && x >= 495) pc.video_fit = g_cfg.video_fit = (pc.video_fit + 1) % PORTCFG_FIT_COUNT;   /* its fit */
@@ -4330,8 +4331,8 @@ static void combat_variables(SDL_Renderer *rd, SDL_Texture *tx, int headless)
             static const char *const FMV_TEXT[PORTCFG_VID_COUNT] = {"FMV ORIGINAL", "FMV SMOOTH", "FMV SCANLINES", "FMV CRT", "FMV CURVED CRT"};
             static const char *const FIT_TEXT[PORTCFG_FIT_COUNT] = {"FMV 4:3", "FMV FILL", "FMV STRETCH"};
             static const char *const MM_TEXT[PORTCFG_MM_COUNT] = {"MUSIC AUTO", "MUSIC MT-32", "MUSIC SC-55", "MUSIC GUS"};
-            const char *lines[23];
-            int ly[23], lx[23], gpu_lock, mm_lock, ndev = 0;
+            const char *lines[24];
+            int ly[24], lx[24], gpu_lock, mm_lock, ndev = 0;
             for (k = 0; k < 14; k++) {
                 if (k == 0) snprintf(vals[k], sizeof vals[k], "%s", DIFF[sel[0] >= 0 && sel[0] < 3 ? sel[0] : 1]);
                 else if (k == 4 || k == 5) snprintf(vals[k], sizeof vals[k], "%s", sel[k] == 0 ? "HIGH" : "LOW");   /* DISPLAY DETAIL, OBJECT DENSITY */
@@ -4365,7 +4366,8 @@ static void combat_variables(SDL_Renderer *rd, SDL_Texture *tx, int headless)
             for (k = PORTCFG_MM_MT32; k < PORTCFG_MM_COUNT; k++) ndev += g_mm_have[k] != 0;
             mm_lock = ndev < 2 || (pc.menu_music > 0 && pc.menu_music < PORTCFG_MM_COUNT && !g_mm_have[pc.menu_music]);
             lines[22] = MM_TEXT[pc.menu_music > 0 && pc.menu_music < PORTCFG_MM_COUNT ? pc.menu_music : 0]; ly[22] = ROW_Y[0] + 1; lx[22] = 500;
-            for (k = 0; k < 23; k++) {
+            lines[23] = pc.vsync ? "VSYNC ON" : "VSYNC OFF"; ly[23] = ROW_Y[2] + 1; lx[23] = 500;
+            for (k = 0; k < 24; k++) {
                 const char *t = lines[k];
                 int grey = (tx_lock && (k == 13 || k == 16)) || (gpu_lock && k == 19) || (mm_lock && k == 22);   /* TEXTURES locked / the GPU fixed / one music device: greyed */
                 if (!ttext_available()) {   /* no font file: the original menu font */

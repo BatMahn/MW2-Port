@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.21 (2026-11-30)
+
+- **VSync.** Toggle vertical sync beside Object Textures in Combat Variables, or open Esc → Graphics → VSync during a mission. Accept applies the change immediately in-game. Both menus share the same setting, which defaults to On.
+- **Enemy AI.** Restore target acquisition for defending stars outside Bone Machine's scripted Falcon turret group. Sable Flame's dome guards landed hits again in the regression replay. Bone Machine's turrets and reserve stars still follow their scripted orders.
+- **Sable Flame investigation.** At 200 m, DOS Image Enhancement kept the Falcon DropShip's hull blue through substantial damage. Replays with repeated heat warnings and shutdowns destroyed both Falcon DropShips in DOS. Two side-on Enhanced replays still had live DropShips after 115 seconds of fire. The reported macOS failure remains open.
+
 ## v2.20 (2026-11-30)
 
 - **DOS Native rendering.** At resolutions above 1024×768, Direct3D 12, Vulkan, and Metal use the GPU's rasterizer and interpolated palette shades for cockpit geometry and clipped Gouraud-shaded scenery. The previous path reconstructed DOS scanlines for each affected pixel, which was especially costly on large cockpit surfaces. Native mode keeps the DOS palette and dithering, with differences in some polygon edges and dither patterns. Native Exact and fixed DOS resolutions retain their scanline rendering.

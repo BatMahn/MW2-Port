@@ -12,7 +12,7 @@
 
 void portcfg_defaults(portcfg *c)
 {
-    memset(c, 0, sizeof *c); c->mode = 0; c->aa = 4; c->textures_ati = 1; c->speed = 0.85f;
+    memset(c, 0, sizeof *c); c->mode = 0; c->aa = 4; c->vsync = 1; c->textures_ati = 1; c->speed = 0.85f;
 #ifdef MW2_CLASSIC_MAC
     /* the classic Mac build's first run: fullscreen 640 x 480, the DOS look, no anti-aliasing (a Rage 128 has none) */
     c->mode = 2; c->w = 640; c->h = 480; c->aa = 0; c->renderer = PORTCFG_ED_DOS;
@@ -101,6 +101,8 @@ int portcfg_load(const char *unused, portcfg *c)
             c->render_full_native = strcmp(v, "full-native") == 0;
             if (sscanf(v, "%dx%d", &rw, &rh) == 2 && ((rw == 320 && rh == 200) || (rw == 640 && rh == 480) || (rw == 1024 && rh == 768))) { c->render_w = rw; c->render_h = rh; }
             else c->render_w = c->render_h = 0;
+        } else if (strcmp(line, "vsync") == 0) {
+            if (strcmp(v, "0") == 0 || strcmp(v, "1") == 0) c->vsync = v[0] == '1';
         } else if (strcmp(line, "aa") == 0) {
             int a = atoi(v);
             c->aa = a >= 8 ? 8 : a >= 4 ? 4 : a >= 2 ? 2 : 0;
@@ -153,6 +155,7 @@ int portcfg_save(const char *unused, const portcfg *c)
     else if (c->mode == 1) fprintf(f, "resolution=window\n");
     else fprintf(f, "resolution=%dx%d\n", c->w, c->h);
     fprintf(f, "aa=%d\n", c->aa);
+    fprintf(f, "vsync=%d\n", c->vsync);
     if (c->render_w) fprintf(f, "render=%dx%d\n", c->render_w, c->render_h);
     else fprintf(f, "render=%s\n", c->render_full_native ? "full-native" : "native");
     fprintf(f, "speed=%.2f\n", (double)(c->speed > 0 ? c->speed : 0.85f));

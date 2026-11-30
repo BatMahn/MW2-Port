@@ -5618,6 +5618,15 @@ def tab_in_mission_no_reload(c):
       '%s,%s -> %s,%s' % (a and a.get('x'), a and a.get('z'), b and b.get('x'), b and b.get('z')))
 
 @sequence
+def sable_flame_dome_defenders_engage(c):
+    """The Falcon star can acquire the player while its DEFEND order is active."""
+    r = c.run(secs=25, throttle=0, mission='SABLSCN1', nostart=True,
+              env={'MW2_TEST_PLACE_PLAYER': '1:-51500:30065', 'MW2_TEST_PASSIVE': '1', 'MW2_AI_AIM_TRACE': '1'})
+    hits = re.findall(r'^plhit [\d.]+ from ([123]) w ', r.out, re.M)
+    c(len(set(hits)) >= 2, 'multiple defenders reach and hit the player', str(hits))
+
+
+@sequence
 def sable_flame_dropship_damage(c):
     """Normal weapons can destroy Sable Flame's dropship, including shots into offset hull sections."""
     r = c.run(secs=27, throttle=0, fire=1, mission='SABLSCN1', nostart=True, dos_look=True, dump='/0.25',
