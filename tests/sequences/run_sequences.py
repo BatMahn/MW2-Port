@@ -8925,6 +8925,13 @@ def bone_machine_holds_reserve_and_defending_turrets(c):
       'the final reserve wakes after the second star is defeated', str(last))
     c(not re.search(r'group_assign .* table 4 |^aiaim .* actor [5-8] ', run.out, re.M),
       'the defending turret star starts no attacks')
+    battle = c.run('_under_attack', secs=110, throttle=0, mission='FUCHSCN1', dos_look=True, dump='/1',
+                   env={'MW2_TEST_FPS': '12', 'MW2_TEST_PASSIVE': '1', 'MW2_TEST_NODE_OK': '15:5,87:3',
+                        'MW2_DEBUG_NODE_TASKS': '1', 'MW2_AI_AIM_TRACE': '1', 'MW2_DAMAGE_LOG': '1'})
+    c(re.search(r'^node task .* kind 0x2 .* target .* fuchjft1 ', battle.out, re.M | re.I),
+      'an enemy star receives an attack order against the Falcon turrets')
+    c(not re.search(r'^aiaim .* actor [5-8] |^damage structure .* by FUCHJFT1 ', battle.out, re.M | re.I),
+      'the Falcon turrets hold fire while enemies approach and target them')
 
 
 @sequence
@@ -8941,22 +8948,59 @@ def cold_crescent_gate_cycle(c):
 
 @sequence
 def cold_crescent_terraformer_blast(c):
-    """Core destruction starts both scripted delays, then the blast flashes and damages nearby units."""
-    run = c.run(secs=209, throttle=0, mission='CYANSCN1', dos_look=True, size='320x200', dump='/1',
-                shots=[(189, 'before'), (190.0, 'flash'), (192, 'after')],
-                env={'MW2_TEST_FPS': '8', 'MW2_TEST_PASSIVE': '1', 'MW2_TEST_MISSION_STATE': '1',
-                     'MW2_TEST_BLD_KILL': '3:16', 'MW2_TEST_PLACE_PLAYER': '187:-320000:132000',
-                     'MW2_FX_TRACE': '1'})
+    """The delayed blast flashes across the map and damages units and scenery within its radius."""
+    run = c.run(secs=255, throttle=0, mission='CYANSCN1', dos_look=True, size='320x200', dump='/1',
+                shots=[(189, 'before'), (190, 'flash'), (209, 'middle'), (252, 'after')],
+                env={'MW2_TEST_FPS': '8', 'MW2_TEST_MISSION_STATE': '1',
+                     'MW2_TEST_BLD_KILL': '3:16', 'MW2_TEST_PLACE_PLAYER': '187:-80000:96400',
+                     'MW2_FX_TRACE': '1', 'MW2_DAMAGE_LOG': '1'})
     c(run.at(189)['nuke_left'] == 0 and run.at(191)['nuke_left'] > 0,
       'the blast waits for the two script timers after the core is destroyed')
     c(len(re.findall(r'^fx .* type 16 at -310000,0,96400$', run.out, re.M)) == 1,
       'the scripted nuke effect starts once at the Teraformer marker')
     c(run.at(207)['enemies_dead'] > run.at(189)['enemies_dead'] + 1,
       'the expanding blast kills nearby defenders')
+    c(run.at(207)['nuke_r'] == 141000 and run.at(253)['nuke_left'] == 0,
+      'the blast caps at the model radius times 100 and ends after 60 seconds')
+    c(run.at(253)['health'] == run.at(189)['health'] > 0,
+      'the player 2.3 km from the blast takes no damage')
+    c(re.search(r'^damage structure Teraformer by none ', run.out, re.M),
+      'the blast damages nearby scenery')
     white = [count_px(run.shots[when], lambda r, g, b: (r >= 175) & (g >= 175) & (b >= 175))
-             for when in ('before', 'flash', 'after')]
-    c(white[1] > white[0] + 20000 and white[1] > white[2] + 20000,
-      'the front end shows a brief white flash', str(white))
+             for when in ('before', 'flash', 'middle', 'after')]
+    c(min(white[1:3]) > max(white[0], white[3]) + 20000,
+      'the flash brightens the screen well past detonation and then clears', str(white))
+
+
+@sequence
+def cockpit_horizontal_glance_slews(c):
+    """Keypad 7 and 9 sweep through intermediate angles and recenter on release."""
+    for fps in (30, 120):
+        run = c.run('_%d' % fps, secs=1.8, nostart=True, dos_look=True, dump='/0.008',
+                    hold=[(0.5, 0.85, 'kp9'), (1.10, 1.45, 'kp7')], env={'MW2_TEST_FPS': fps})
+        def offset(state):
+            return state['cam_yaw'] - state['heading'] - state['twist']
+        for start, end, direction in ((0.5, 0.85, 1), (1.10, 1.45, -1)):
+            travel = [direction * offset(s) for s in run.span(start, start + 0.2)]
+            c(len({a for a in travel if 0 < a < 69}) >= 3 and travel[-1] == 70,
+              '%d Hz glance reaches 70 degrees through intermediate angles' % fps, str(travel))
+            c(any(0 < direction * offset(s) < 69 for s in run.span(end, end + 0.15)) and
+              abs(offset(run.at(end + 0.16))) < 0.1, '%d Hz glance slews back to center' % fps)
+
+
+@sequence
+def wolf_trial_walls_on_satellite_map(c):
+    """Two arena walls cross the map even when both object origins are outside it."""
+    for mission in ('JENNSCN1', 'AMY_SCN1', 'KIM_SCN1', 'IRENSCN1'):
+        run = c.run('_' + mission, secs=1.2, nostart=True, dos_look=True, mission=mission, size='640x480',
+                    keys=[(0.25, 'f3')], env={'MW2_START': '77000,-72000'})
+        rgb = (69, 101, 125) if mission == 'AMY_SCN1' else (52, 81, 105)
+        def wall(r, g, b):
+            return (r == rgb[0]) & (g == rgb[1]) & (b == rgb[2])
+        vertical = count_px(run.shots['final'], wall, (338/640, 72/480, 360/640, 265/480))
+        horizontal = count_px(run.shots['final'], wall, (50/640, 307/480, 300/640, 322/480))
+        c(run.last['satmap'] == 1 and vertical > 400 and horizontal > 600,
+          mission + ' shows both walls', str((vertical, horizontal)))
 
 
 @sequence

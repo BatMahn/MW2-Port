@@ -1125,10 +1125,16 @@ static uint32_t scenario_order(const msim *s, int table)
     return node >= 0 ? s->logic.tables[table].nodes[node].kind : 0;
 }
 
+static int bone_machine_turret_guard(const msim *s, int table)
+{
+    /* FUCHJFT1 only has a DEFEND order, even if that order ends when the firebase is lost. */
+    return table == 4 && strcasecmp(s->scene, "FUCHSCN1") == 0;
+}
+
 static int scenario_allows_sighting(const msim *s, int table)
 {
     const uint32_t order = scenario_order(s, table);
-    if (order == MTBL_K_PROTECT) return 0;
+    if (order == MTBL_K_PROTECT || bone_machine_turret_guard(s, table)) return 0;
     /* Bone Machine's reserve stars wait for the authored release conditions.
      * Ordinary HOLD orders elsewhere can still wake on their alert range. */
     return order != MTBL_K_HOLD || strcasecmp(s->scene, "FUCHSCN1") != 0;
@@ -1137,6 +1143,7 @@ static int scenario_allows_sighting(const msim *s, int table)
 static int pick_enemy(const msim *s, int i, float *ex, float *ez, float *ey, float *eface, float *eh, int *who)
 {
     const world_actor *ac = &s->actors[i];
+    if (bone_machine_turret_guard(s, ac->table)) return 0;
     float best = 1e30f, x0 = (float)ac->mech.origin[0], z0 = (float)ac->mech.origin[2];
     int k, found = 0;
     /* DOS 0x22fc1..0x22fd3 excludes candidates on the same side or
@@ -1771,18 +1778,23 @@ static void effect(msim *s, int type, const float p[3], int chunks)
 
 static void start_nuke(msim *s, const float pos[3])
 {
-    /* StartNuke (3Dfx 0x10047020) starts a blast in addition to the visual
-     * effect. UpdateNuke expands its damage radius for twice the effect life. */
-    s->nuke_max = 400000.0f;
-    for (int k = 0; k < s->area_count; k++) {
-        if (s->area[k].type != 0x16) continue;
-        s->nuke_max = s->fx_radius[0x16] * 100.0f;
-        break;
-    }
+    /* DOS 0x51e90 reads the model radius from the preloaded effect pool.
+     * The slot exists before any nuke is active. */
+    const float model_radius = msim_dos_int ? floorf(s->fx_radius[0x16]) : s->fx_radius[0x16];
+    s->nuke_max = model_radius > 0.0f ? model_radius * 100.0f : 400000.0f;
     memcpy(s->nuke_pos, pos, sizeof s->nuke_pos);
     s->nuke_left = 2.0f * (float)fx_duration(0x16, msim_dos_int);
     s->nuke_r = 0.0f;
     effect(s, 0x16, pos, 0);
+}
+
+/* ApproximateVectorLength (3Dfx 0x10030330; DOS inline at 0x5183d). */
+static float area_distance(float dx, float dy, float dz)
+{
+    float x = fabsf(dx), y = fabsf(dy), z = fabsf(dz), swap;
+    if (x < y) { swap = x; x = y; y = swap; }
+    if (x < z) { swap = x; x = z; z = swap; }
+    return (4.0f * x + y + z) * 0.25f;
 }
 /* 0x10046490, every frame: each live effect of a damaging type, with SPLASH DAMAGE on (DAT_1024ac6c + 2), calls
  * 0x10046700(pos, radius, 1/256): every unit whose position (object +0x50..+0x58: its centre, the feet + the MGEO centre
@@ -1809,15 +1821,8 @@ static void units_in_radius(msim *s, const float pos[3], float r, float base)
         float y = cu->y + (u < 0 ? s->player_centre_h : s->centre_h ? s->centre_h[u] : 550.0f), rr = u < 0 ? s->player_radius : (s->radius ? s->radius[u] : 450.0f), dx = x - pos[0], dy = y - pos[1], dz = z - pos[2];
         float d = base * (cu->destroyed && !cu->intact_out ? 2.0f : 1.0f);
         if (u >= 0 && !s->armed[u]) continue;
-        {   /* the octagonal estimate (4 x max + mid + min) / 4 of |dx|, |dy|, |dz| - DOS 0x517c0 (>> 2) and the 3D
-             * editions' ApproximateVectorLength alike (3Dfx 0x10030330, called by 0x10046700: demech2's reading - the
-             * port had the exact distance there) */
-            float p0 = fabsf(dx), p1 = fabsf(dy), p2 = fabsf(dz), q;
-            if (p0 < p1) { q = p0; p0 = p1; p1 = q; }
-            if (p0 < p2) { q = p0; p0 = p2; p2 = q; }
-            const float distance = (p0 * 4.0f + p1 + p2) * 0.25f;
-            if (msim_dos_int ? (int32_t)distance >= (int32_t)rr + (int32_t)r : distance >= rr + r) continue;
-        }
+        const float distance = area_distance(dx, dy, dz);
+        if (msim_dos_int ? (int32_t)distance >= (int32_t)rr + (int32_t)r : distance >= rr + r) continue;
         /* the head: half (3Dfx 0x10046700: / DAT_102485f8 = 2.0); a quarter in DOS (MW2.EXE 0x517c0: 0x26270(iVar4 >> 2, 1)) */
         combat_damage_at(cu, msim_dos_int ? d / 4.0f : d / 2.0f, 1, &s->rng);
         for (int l = 2; l <= 8; l++) combat_damage_at(cu, d, l, &s->rng);
@@ -2944,7 +2949,8 @@ void msim_step(msim *s, int32_t dt_ms)
         /* the attacker reaction (0x10012520, at the start of every rule pass unless lock bit 1): a live unit of another
          * alliance attacking this one (state 3 with this one as its target - the player only while firing at an
          * alliance-1 target, 0x10011c50 -> 0x10014110) makes this one target it */
-        if (s->ai_focus && s->ai_who && !(s->cmd && s->cmd[i]) && !(in_star ? cur >= 0 && s->logic.tables[ac->table].nodes[cur].lock == 2 : (m->lock_bits & 1))) {
+        if (s->ai_focus && s->ai_who && !bone_machine_turret_guard(s, ac->table) &&
+            !(s->cmd && s->cmd[i]) && !(in_star ? cur >= 0 && s->logic.tables[ac->table].nodes[cur].lock == 2 : (m->lock_bits & 1))) {
             int self_al = ac->friendly ? 0 : ac->alliance, att = -2, q3;
             /* the player is "attacking" a unit only once one of its shots has HIT it (shots.c -> RecordAttack 0x10014110:
              * the shooter's goal and state 3, which FindAttacker 0x10013370 looks for) - not for firing at it while it is
@@ -4716,10 +4722,23 @@ static void combat_step(msim *s, int32_t dt_ms, int dos_ticks)
     }
     s->cheat_kill = 0; s->cheat_nuke = 0;
     if (s->nuke_left > 0) {   /* UpdateNuke */
-        s->nuke_r += ticks * 200.0f;
+        const float blast_ticks = fminf(ticks, s->nuke_left);
+        s->nuke_r += blast_ticks * 200.0f;
         if (s->nuke_r > s->nuke_max) s->nuke_r = s->nuke_max;
-        units_in_radius(s, s->nuke_pos, s->nuke_r, ticks / 16.0f);
-        s->nuke_left -= ticks;
+        units_in_radius(s, s->nuke_pos, s->nuke_r, blast_ticks / 16.0f);
+        /* DOS 0x51910 also visits scenery. Apply whole points on the blast's
+         * 16-tick boundaries so sub-point damage survives short frames. */
+        if (msim_dos_int && s->world) {
+            const int dmg = (int)s->nuke_left / 16 - (int)(s->nuke_left - blast_ticks) / 16;
+            for (int b = 0; dmg > 0 && b < s->bld_count; b++) {
+                float p[3];
+                if (!thing_point(s, b, p)) continue;
+                const float distance = area_distance(p[0] - s->nuke_pos[0], p[1] - s->nuke_pos[1], p[2] - s->nuke_pos[2]);
+                const int radius = thing_model_radius(&s->world->parts[s->bld[b].intact]);
+                if ((int)distance < (int)s->nuke_r + radius) building_damage(s, b, (float)dmg, -2, p);
+            }
+        }
+        s->nuke_left -= blast_ticks;
     }
     fires_heat(s, ticks);
     area_damage(s, ticks);
