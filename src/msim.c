@@ -3189,6 +3189,7 @@ void msim_step(msim *s, int32_t dt_ms)
         {
             float eye_up = 0.0f, aim_up = 0.0f, hd = v.enemy_dist;
             int starmate = ac->friendly && ac->table == 0;
+            int eye_aim = msim_dos_int && v.has_enemy && ac->mech.eye_ok && s->units[i].dropship;
             if (starmate || (!msim_dos_int && (ac->unit_class == 3 || ac->unit_class == 8) && ac->mech.eye_ok)) {
                 /* The firing ray starts at the eye. Aim at the target's body even when both units are on level ground. */
                 float dx_eye = v.enemy_x - (float)ac->mech.origin[0];
@@ -3206,8 +3207,16 @@ void msim_step(msim *s, int32_t dt_ms)
                 hd = hypotf(dx_eye, dz_eye);
                 if (starmate && v.has_enemy) v.enemy_bearing = atan2f(dx_eye, dz_eye) * 180.0f / 3.14159265f;
             }
-            if (msim_dos_int && !starmate && (ac->unit_class == 3 || ac->unit_class == 4 ||
-                                             ac->unit_class == 5 || ac->unit_class == 8)) {
+            if (eye_aim) {
+                /* The convergence ray starts at the posed sight. The large offset on a
+                 * dropship put an otherwise steady aim beside a nearby target. */
+                int32_t x = (int32_t)lroundf(v.enemy_x - ac->mech.eye_pos[0]);
+                int32_t z = (int32_t)lroundf(v.enemy_z - ac->mech.eye_pos[2]);
+                int32_t y = (int32_t)lroundf(v.target_world_height - ac->mech.eye_pos[1]);
+                v.enemy_bearing = (float)dos_atan2(x, z) / 65536.0f;
+                v.enemy_elev = (float)dos_atan2(y, dos_level_distance(x, z)) / 65536.0f;
+            } else if (msim_dos_int && !starmate && (ac->unit_class == 3 || ac->unit_class == 4 ||
+                                                    ac->unit_class == 5 || ac->unit_class == 8)) {
                 /* 0x22850 / 0x229a0 use object centres for the controller's aim.
                  * The projectile convergence ray still starts at the eye. */
                 int32_t target_y = (int32_t)lroundf(v.target_world_height);
@@ -6183,7 +6192,7 @@ typedef struct {
 /* 0x1c3f0 walks scenery and unit pieces together, newest first. A candidate
  * must beat the current distance on the broad test and on its actual contact. */
 static int32_t dos_scan_segment(const msim *s, int owner, const dos_shot_segment *g,
-                                int *unit, int *group, int *part, float contact[3], dos_probe_hit *probe)
+                                int *unit, int *group, int *part, float contact[3], dos_probe_hit *probe, int ai_projectile)
 {
     const terrain_t *t = (const terrain_t *)s->terrain;
     const float end[3] = {(float)(g->start[0] + g->delta[0]), (float)(g->start[1] + g->delta[1]),
@@ -6200,8 +6209,10 @@ static int32_t dos_scan_segment(const msim *s, int owner, const dos_shot_segment
             if (!h->repr || h->unit == owner) continue;
             unsigned gone = mech3d_fly_mask(h->unit < 0 ? s->player_unit.loc_gone : s->units[h->unit].loc_gone);
             const int cls = h->unit < 0 ? (int)s->player_class : s->actors[h->unit].unit_class;
-            /* Player fire and its sight ray must reach the offset hull pieces of dropships and turrets. */
-            const int reject_carry = owner != -1 || probe || (cls != 3 && cls != 8);
+            /* The unsigned carry check can reject an off-axis hull in front of a
+             * projectile. Use the signed projection for AI fire and for the player's
+             * fire and sight ray against the offset pieces of turrets and DropShips. */
+            const int reject_carry = !ai_projectile && (owner != -1 || probe || (cls != 3 && cls != 8));
             if (dos_shot_hull(g, h->repr, gone, reject_carry, &best, group, contact,
                               probe ? probe->centre : NULL)) {
                 if (probe) probe->climbable = 0;
@@ -6271,7 +6282,7 @@ static int dos_shot_contact(msim *s, int owner, const float o[3], const float dv
                             int *unit, int *group, int *part, float contact[3])
 {
     const dos_shot_segment g = dos_shot_segment_make(o, dv, 1);
-    return g.length > 0 && dos_scan_segment(s, owner, &g, unit, group, part, contact, NULL) != INT32_MAX;
+    return g.length > 0 && dos_scan_segment(s, owner, &g, unit, group, part, contact, NULL, owner >= 0) != INT32_MAX;
 }
 
 /* The eye passes its direction and the fixed 1.5 km length to 0x1d8a0. */
@@ -6286,7 +6297,7 @@ static int dos_aim_contact(msim *s, int owner, const float o[3], const float dir
     }
     int group = 0;
     float contact[3];
-    int32_t best = dos_scan_segment(s, owner, &g, unit, &group, part, contact, NULL);
+    int32_t best = dos_scan_segment(s, owner, &g, unit, &group, part, contact, NULL, 0);
     *distance = best == INT32_MAX ? (float)g.length : (float)best;
     return best != INT32_MAX;
 }
@@ -6298,7 +6309,7 @@ static int dos_clear_to(msim *s, int self, int target_unit, int target_thing, co
     const dos_shot_segment g = dos_shot_segment_make(from, ray, 0);
     int unit = -2, group = 0, part = -1;
     float contact[3];
-    if (g.length <= 0 || dos_scan_segment(s, self, &g, &unit, &group, &part, contact, NULL) == INT32_MAX) return 1;
+    if (g.length <= 0 || dos_scan_segment(s, self, &g, &unit, &group, &part, contact, NULL, 0) == INT32_MAX) return 1;
     if (unit != -2) return unit == target_unit;
     return target_thing >= 0 && shot_thing(s, part) == target_thing;
 }
@@ -7479,7 +7490,7 @@ static int dos_probe(const msim *s, int self, const float p0[3], const float p1[
         probe.recover_terrain = u->blocked && u->y <= u->ground + 1.0f;
     }
     *climb = 0;
-    if (g.length <= 0 || dos_scan_segment(s, self, &g, &unit, &group, &part, contact, &probe) == INT32_MAX) return 0;
+    if (g.length <= 0 || dos_scan_segment(s, self, &g, &unit, &group, &part, contact, &probe, 0) == INT32_MAX) return 0;
     *climb = probe.climbable;
     *ox = probe.centre[0];
     *oz = probe.centre[2];

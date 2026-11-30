@@ -85,7 +85,8 @@ typedef struct {
     float         armor[MEK_LOC_COUNT], rear[MEK_LOC_COUNT], internal[MEK_LOC_COUNT];   /* floats, as the engine keeps them */
     int           armor_max[MEK_LOC_COUNT], rear_max[MEK_LOC_COUNT];   /* starting values (HUD damage levels) */
     float         armor_mult;       /* the loader's armour factor (combat_set_armor_mult; 1 until set) */
-    uint8_t       dos_shade_scale[2][MEK_LOC_COUNT];  /* side's original armour plus structure, divided by five */
+    int           dropship;         /* stock DropShip loadout */
+    uint32_t      dos_shade_scale[2][MEK_LOC_COUNT];  /* side's original armour plus structure, divided by five */
     uint8_t       dos_shade[MEK_LOC_COUNT];           /* largest shade written by a hit to the location */
     int           dos_shade_divisor;                  /* 0x961d8 for the player, 0x961d4 for other units */
     combat_weapon weapons[COMBAT_MAX_WEAPONS];

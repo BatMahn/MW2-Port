@@ -5984,7 +5984,7 @@ static void target_at_reticle(void)
  * MW2_TEST_DISARM="t:actor[:level]"  the actor's weapons all spent at t (out of weapons: jump / charge and self-destruct /
  *                                        flee); level: its pilot level too, and no jump jets
  * MW2_TEST_MAN="t:actor:man"  force the actor's next attack manoeuvre at t (the running one ends)
- * MW2_TEST_AIM="k,dist,dy"   stand dist cm south of actor k (north if negative) with the reticle held on its centre + dy
+ * MW2_TEST_AIM="k,dist,dy[,yaw]"   place the player dist cm from actor k on the specified heading (default north) and aim at its centre + dy
  * MW2_AIM_TRACE=1            print AIMHIT lines: each player impact against the reticle line it was fired along
  * MW2_AIM_BODY=1             the old aim ray from the body point (comparison only)
  * MW2_TEST_DISPLAY="t:instrument:level,..."  set a cockpit instrument's display-damage level at t (0 radar, 2 viewport
@@ -8387,18 +8387,29 @@ int main(int argc, char **argv)
                 }
                 g_sim.player_sel_w = g_sel_weapon;
                 g_sim.player_aim_free = 1;
-                if (mw2_development_env("MW2_TEST_AIM")) {   /* TEST ONLY: "k,dist,dy" - stand dist cm south of actor k facing north, the
-                                                  * reticle held on its centre + dy cm (dy -1e6: the ground at dist instead) */
+                if (mw2_development_env("MW2_TEST_AIM")) {   /* TEST ONLY: aim at the actor's centre + dy cm (dy -1e6: ground instead) */
                     static int placed;
-                    int ka = -1; float dist = 10000.0f, dy = 0.0f, ep[3];
-                    sscanf(mw2_development_env("MW2_TEST_AIM"), "%d,%f,%f", &ka, &dist, &dy);
+                    int ka = -1;
+                    float dist = 10000.0f, dy = 0.0f, yaw = 0.0f, ep[3];
+                    sscanf(mw2_development_env("MW2_TEST_AIM"), "%d,%f,%f,%f", &ka, &dist, &dy, &yaw);
                     if (ka >= 0 && ka < g_actor_count) {
                         float tx = (float)g_actors[ka].mech.origin[0], tz = (float)g_actors[ka].mech.origin[2], ty;
-                        if (!placed) { placed = 1; g_pl.origin[0] = (int32_t)tx; g_pl.origin[2] = (int32_t)(tz - dist); g_sim.player[0] = tx; g_sim.player[2] = tz - dist; }
-                        g_pl.heading = g_sim.player_heading = dist > 0 ? 0.0f : 180.0f; g_pl.twist = 0;   /* dist < 0: north of it */
-                        ty = dy < -1e5f ? msim_ground(&g_sim, (float)g_pl.origin[0], (float)g_pl.origin[2] + dist, 1e7f)
-                                        : g_sim.units[ka].y + (g_sim.centre_h ? g_sim.centre_h[ka] : 500.0f) + dy;
-                        if (dy < -1e5f) tz = (float)g_pl.origin[2] + dist;
+                        float radians = yaw * 3.14159265f / 180.0f;
+                        float dx = dist * sinf(radians), dz = dist * cosf(radians);
+                        if (!placed) {
+                            placed = 1;
+                            g_pl.origin[0] = (int32_t)(tx - dx);
+                            g_pl.origin[2] = (int32_t)(tz - dz);
+                            g_sim.player[0] = tx - dx;
+                            g_sim.player[2] = tz - dz;
+                        }
+                        g_pl.heading = g_sim.player_heading = dist > 0 ? yaw : yaw + 180.0f;
+                        g_pl.twist = 0;
+                        if (dy < -1e5f) {
+                            tx = (float)g_pl.origin[0] + dx;
+                            tz = (float)g_pl.origin[2] + dz;
+                            ty = msim_ground(&g_sim, tx, tz, 1e7f);
+                        } else ty = g_sim.units[ka].y + (g_sim.centre_h ? g_sim.centre_h[ka] : 500.0f) + dy;
                         if ((g_plpit_ok && mech3d_head_point(&g_plpit, ep) == 0) || mech3d_head_point(&g_pl, ep) == 0)
                             g_pitch = atan2f(ty - ep[1], sqrtf((tx - ep[0]) * (tx - ep[0]) + (tz - ep[2]) * (tz - ep[2]))) * 180.0f / 3.14159265f;
                     }
