@@ -1134,7 +1134,7 @@ static int bone_machine_turret_guard(const msim *s, int table)
 static int scenario_allows_sighting(const msim *s, int table)
 {
     const uint32_t order = scenario_order(s, table);
-    if (order == MTBL_K_PROTECT || bone_machine_turret_guard(s, table)) return 0;
+    if (bone_machine_turret_guard(s, table)) return 0;
     /* Bone Machine's reserve stars wait for the authored release conditions.
      * Ordinary HOLD orders elsewhere can still wake on their alert range. */
     return order != MTBL_K_HOLD || strcasecmp(s->scene, "FUCHSCN1") != 0;
@@ -1224,6 +1224,7 @@ static int c7_pick(const msim *s, int i, float *nearest)
     const world_actor *ac = &s->actors[i];
     float best = 1e30f, x0 = (float)ac->mech.origin[0], z0 = (float)ac->mech.origin[2];
     int self_al = ac->friendly ? 0 : ac->alliance, pick = -2, k, q;
+    const int defending = scenario_order(s, ac->table) == MTBL_K_PROTECT;
     *nearest = 1e30f;
     if (!(ac->friendly && ac->table == 0) && !scenario_allows_sighting(s, ac->table)) return -2;
     for (k = -1; k < s->actor_count; k++) {
@@ -1240,7 +1241,7 @@ static int c7_pick(const msim *s, int i, float *nearest)
         d = sqrtf(dx * dx + dz * dz);
         if (d >= best) continue;
         best = d;
-        for (q = 0; q < s->actor_count && s->minds; q++) {
+        for (q = 0; q < s->actor_count && !defending && s->minds; q++) {
             const ai_mind *mq = &s->minds[q];
             float a1, a2, a3, a4, a5;
             int wq = -2;

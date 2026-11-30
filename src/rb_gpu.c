@@ -288,6 +288,12 @@ static int probe_programs(void)
     return g_probe_err[0] ? -1 : 0;
 }
 
+int rb_vsync(int enabled)
+{
+    SDL_GPUPresentMode mode = enabled ? SDL_GPU_PRESENTMODE_VSYNC : SDL_GPU_PRESENTMODE_IMMEDIATE;
+    return g_win && SDL_SetGPUSwapchainParameters(g_dev, g_win, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, mode);
+}
+
 int rb_init(SDL_Window *win, int pref, int samples, char *err, size_t errn)
 {
     int order[3], n, k;

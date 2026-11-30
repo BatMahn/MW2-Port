@@ -427,6 +427,7 @@ remembers the folder in the per-user settings file:
     game=/path/to/MW2-game
     resolution=desktop        # desktop (native fullscreen) | window | 2560x1440 ...
     aa=4                      # anti-aliasing: 0 2 4 8
+    vsync=1                   # sync mission presentation to the display: 0 off, 1 on
     render=native             # native | full-native | 320x200 | 640x480 | 1024x768
     renderer=enhanced         # enhanced | dos | 3dfx | ati | s3 | pvr | mga | rendition
     textures=original         # original | titanium (the old edition= is still read: edition=titanium becomes
@@ -450,6 +451,9 @@ the spot and kept for the next mission), Audio Ctrl (music / effects / voice sli
 and Flee to Windows (leaves the game). Digits pick an item, arrows / Space change a value, 0 or Enter accepts, Esc
 backs out. Ctrl+Q still aborts the mission directly. The DOS renderer keeps its own archive: choose it in the shell
 (in a DOS mission Renderer and Textures stay as they are).
+
+VSync defaults to On. Set it in Combat Variables, to the right of Object Textures, or during a mission
+under Esc → Graphics → VSync. Accept applies the setting immediately during the mission and saves it for future missions.
 The MW2_* environment variables remain for development and tests only.
 
 ### Cheat codes

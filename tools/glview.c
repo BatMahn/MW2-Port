@@ -1508,6 +1508,7 @@ static void hud_message_v(const char *m, int voice);
 /* g_lr_fbo[0]: the frame (colour and depth), [1]: the 320 x 200 frame (colour) - render targets of the backend */
 static rb_tex g_lr_fbo[2];
 static rb_tex g_frame_tgt;   /* the frame's render target: 0 the window, or g_lr_fbo[0] at the original resolutions */
+static int g_vsync = 1;
 static int g_aa;   /* the anti-aliasing samples chosen (mw2port.cfg aa=; the viewer's M key toggles them) */
 static int g_lr_w, g_lr_h, g_out_w, g_out_h;
 static int g_frame_320, g_lr_565, g_lr320_565;
@@ -4084,9 +4085,8 @@ static void cc_draw(void)
  *   FLEE TO WINDOWS 0x10264828: "Confirm your cowardice", 1 Accept -> 0x100642e0: leave the game
  *   GRAPHICS 0x10265570: Textured Sky, Textured Ground (Off / On; off = flat in the texture's average colour,
  *            0x10027c80 / 0x1002d330), Resolution 800x600 (No / Yes; its commit is empty) - the port: Renderer and
- *            Textures in its place (the shell's RENDERER / TEXTURES) and HUD layout (Wide / Original: mw2port.cfg
- *            hud_layout=, the port's own; Accept stays on the sixth row). In a DOS mission the first row is the port's
- *            DOS shading (Dithered / Smooth: mw2port.cfg dos_shading=) - Textured Sky has nothing to switch there (the DOS look
+ *            Textures in its place (the shell's RENDERER / TEXTURES) and HUD layout (Wide / Original) and VSync (Off / On)
+ *            saved in mw2port.cfg. In a DOS mission the first row is DOS shading (Dithered / Smooth: mw2port.cfg dos_shading=) - Textured Sky has nothing to switch there (the DOS look
  *            fills the sky flat at the horizon, 0x3c000, and draws no sky texture)
  *   SET AUDIO VOLUME 0x10265290: Music, Sound Effects, Voice - sliders 0..1 in 0x199a steps (0x10064780), applied as
  *            they move (0x10031960), restored by Esc (0x10031b50)
@@ -4097,26 +4097,28 @@ static void cc_draw(void)
  * goes back without keeping the page's changes. Sounds: 0xdb (MECGCLX1) on a move, 0xe1 (MECMENU1) on opening a page.
  * Look and place: DOSBox (the DOS edition's same menu, at 1024 x 768) - WESCSIM's frame at (160, 78), text in
  * (170, 170, 170), the chosen item (211, 0, 0), the title's underline (121, 97, 0); text x 180 (numbers) / 192, the
- * title at y 113.75, rows from 167.5 every 36.25 (Accept on the sixth); values at x 385.6; sliders from 386.9 -
+ * title at y 113.75, rows from 167.5 every 36.25 (30 apart in Graphics); values at x 385.6 (350 in Graphics); sliders from 386.9 -
  * MENDL, MBAR, MENDR with the MSLIDE knob, centred on the row. */
 enum { MI_SUB, MI_VAL, MI_ACCEPT, MI_LABEL, MI_CONFIRM, MI_SLIDER };
 enum { MP_MAIN, MP_ABORT, MP_GRAPHICS, MP_AUDIO, MP_COMBAT, MP_FLEE, MP_GRAPHICS_DOS, MP_COUNT };
-enum { MV_SKY, MV_GROUND, MV_VIDEO, MV_TEXSET, MV_MUSIC, MV_EFFECTS, MV_VOICE, MV_OBJTEX, MV_TERTEX, MV_DETAIL, MV_DENSITY, MV_CHUNKS, MV_HUDLAYOUT, MV_DOSSKY, MV_COUNT };
+enum { MV_SKY, MV_GROUND, MV_VIDEO, MV_TEXSET, MV_MUSIC, MV_EFFECTS, MV_VOICE, MV_OBJTEX, MV_TERTEX, MV_DETAIL, MV_DENSITY, MV_CHUNKS, MV_HUDLAYOUT, MV_DOSSKY, MV_VSYNC, MV_COUNT };
 typedef struct { int type; const char *text; int arg; } mm_item;
-typedef struct { const char *title; int n; mm_item it[6]; } mm_page;
+typedef struct { const char *title; int n; mm_item it[7]; } mm_page;
 static const mm_page MM_PAGE[MP_COUNT] = {
     {"MAIN MENU", 6, {{MI_SUB, "Abort Mission", MP_ABORT}, {MI_SUB, "Graphics", MP_GRAPHICS}, {MI_SUB, "Audio Ctrl", MP_AUDIO},
                       {MI_SUB, "Combat Variables", MP_COMBAT}, {MI_SUB, "Flee to " PORTCFG_OS_NAME, MP_FLEE}, {MI_ACCEPT, "Accept (Esc to cancel)", 0}}},
     {"ABORT MISSION", 2, {{MI_LABEL, "Confirmation requested", 0}, {MI_CONFIRM, "Accept (Esc to cancel)", 0}}},
-    {"GRAPHICS", 6, {{MI_VAL, "Textured Sky", MV_SKY}, {MI_VAL, "Textured Ground", MV_GROUND}, {MI_VAL, "Renderer", MV_VIDEO},
-                     {MI_VAL, "Textures", MV_TEXSET}, {MI_VAL, "HUD layout", MV_HUDLAYOUT}, {MI_ACCEPT, "Accept (Esc to cancel)", 0}}},
+    {"GRAPHICS", 7, {{MI_VAL, "Textured Sky", MV_SKY}, {MI_VAL, "Textured Ground", MV_GROUND}, {MI_VAL, "Renderer", MV_VIDEO},
+                     {MI_VAL, "Textures", MV_TEXSET}, {MI_VAL, "HUD layout", MV_HUDLAYOUT}, {MI_VAL, "VSync", MV_VSYNC},
+                     {MI_ACCEPT, "Accept (Esc to cancel)", 0}}},
     {"SET AUDIO VOLUME", 4, {{MI_SLIDER, "Music", MV_MUSIC}, {MI_SLIDER, "Sound Effects", MV_EFFECTS}, {MI_SLIDER, "Voice", MV_VOICE},
                              {MI_ACCEPT, "Accept (Esc to cancel)", 0}}},
     {"COMBAT VARIABLES", 6, {{MI_VAL, "Object textmaps", MV_OBJTEX}, {MI_VAL, "Terrain textmaps", MV_TERTEX}, {MI_VAL, "Display detail", MV_DETAIL},
                              {MI_VAL, "Object density", MV_DENSITY}, {MI_VAL, "Explosion chunks", MV_CHUNKS}, {MI_ACCEPT, "Accept (Esc to cancel)", 0}}},
     {"FLEE TO " PORTCFG_OS_UPPER, 2, {{MI_LABEL, "Confirm your cowardice", 0}, {MI_CONFIRM, "Accept (Esc to cancel)", 1}}},
-    {"GRAPHICS", 6, {{MI_VAL, "DOS shading", MV_DOSSKY}, {MI_VAL, "Textured Ground", MV_GROUND}, {MI_VAL, "Renderer", MV_VIDEO},   /* a DOS mission's */
-                     {MI_VAL, "Textures", MV_TEXSET}, {MI_VAL, "HUD layout", MV_HUDLAYOUT}, {MI_ACCEPT, "Accept (Esc to cancel)", 0}}},
+    {"GRAPHICS", 7, {{MI_VAL, "DOS shading", MV_DOSSKY}, {MI_VAL, "Textured Ground", MV_GROUND}, {MI_VAL, "Renderer", MV_VIDEO},   /* a DOS mission's */
+                     {MI_VAL, "Textures", MV_TEXSET}, {MI_VAL, "HUD layout", MV_HUDLAYOUT}, {MI_VAL, "VSync", MV_VSYNC},
+                     {MI_ACCEPT, "Accept (Esc to cancel)", 0}}},
 };
 static const char *const MM_OFFON[2] = {"Off", "On"}, *const MM_LOWHIGH[2] = {"Low", "High"};
 static const char *const MM_ED_TEXT[PORTCFG_ED_COUNT] = {"Enhanced", "DOS", "3Dfx", "ATi", "S3", "PowerVR", "Matrox", "Rendition"};
@@ -4193,6 +4195,7 @@ static void mm_load_page(int pg)
     int k;
     if (pg == MP_GRAPHICS || pg == MP_GRAPHICS_DOS) {
         g_mm_v[MV_DOSSKY] = g_dos_sky_smooth;
+        g_mm_v[MV_VSYNC] = g_vsync;
         g_mm_v[MV_SKY] = !(g_view && g_view->flat_sky);
         g_mm_v[MV_GROUND] = !(g_view && g_view->flat_ground);
         if (g_mm_ned < 0) {   /* the 3D editions whose files are present (none to switch to in a DOS mission) */
@@ -4231,6 +4234,18 @@ static void mm_commit_page(int pg)
         if (g_view) { g_view->flat_sky = !g_mm_v[MV_SKY]; g_view->flat_ground = !g_mm_v[MV_GROUND]; }
         if (g_mm_ned > 0 && g_mm_eds[g_mm_v[MV_VIDEO]] != g_edition) g_mm_ed_req = g_mm_eds[g_mm_v[MV_VIDEO]];
         if (!mm_tx_locked() && g_mm_v[MV_TEXSET] != (g_texset == PORTCFG_TX_TITANIUM)) g_mm_tx_req = g_mm_v[MV_TEXSET] ? PORTCFG_TX_TITANIUM : PORTCFG_TX_ORIGINAL;
+        if (g_mm_v[MV_VSYNC] != g_vsync) {
+            if (rb_vsync(g_mm_v[MV_VSYNC])) {
+                portcfg raw;
+                g_vsync = g_mm_v[MV_VSYNC];
+                portcfg_load(NULL, &raw);
+                raw.vsync = g_vsync;
+                portcfg_save(NULL, &raw);
+            } else {
+                fprintf(stderr, "Could not change VSync: %s\n", SDL_GetError());
+                hud_message_v("VSync change unavailable", -1);
+            }
+        }
         if (g_mm_v[MV_HUDLAYOUT] != !g_hud_wide) {   /* at once, and kept in mw2port.cfg (the file's own values) */
             portcfg raw;
             g_hud_wide = !g_mm_v[MV_HUDLAYOUT];
@@ -4376,7 +4391,7 @@ static void mm_draw(void)
     static const float grey[4] = {170 / 255.0f, 170 / 255.0f, 170 / 255.0f, 1}, red[4] = {211 / 255.0f, 0, 0, 1},
                        gold[4] = {121 / 255.0f, 97 / 255.0f, 0, 1},
                        dim[4] = {85 / 255.0f, 85 / 255.0f, 85 / 255.0f, 1};   /* the port's locked item (half the text grey) */
-    int pg, k, num = 0;
+    int pg, graphics, k, num = 0;
     const mm_page *p;
     if (!g_mm_depth || !g_hud) return;
     if (!loaded && g_ma) {
@@ -4387,6 +4402,7 @@ static void mm_draw(void)
         loaded = 1;
     }
     pg = g_mm_stack[g_mm_depth - 1];
+    graphics = pg == MP_GRAPHICS || pg == MP_GRAPHICS_DOS;
     p = &MM_PAGE[pg];
     if (frame.tex) hud_draw_f(g_hud, &frame, 160.0f, 78.0f, -1.0f);
     else { static const float black[4] = {0, 0, 0, 1}; hud_rect(g_hud, 160.0f, 78.0f, 277.5f, 324.0f, black); }
@@ -4394,14 +4410,15 @@ static void mm_draw(void)
     hud_line(g_hud, 179.5f, 122.5f, 180.0f + hud_text_width(g_hud, p->title), 122.5f, 1.0f, gold);
     for (k = 0; k < p->n; k++) {
         const mm_item *it = &p->it[k];
-        float y = 167.5f + 36.25f * (float)(it->type == MI_ACCEPT ? 5 : k);
+        int row = it->type == MI_ACCEPT && !graphics ? 5 : k;
+        float y = 167.5f + (graphics ? 30.0f : 36.25f) * (float)row;
         const float *c = mm_locked(it) ? dim : k == g_mm_sel ? red : grey;
         char d[12];
         if (it->type == MI_LABEL) { hud_text(g_hud, 192.0f, y, it->text, grey); continue; }
         snprintf(d, sizeof d, "%d", it->type == MI_ACCEPT ? 0 : ++num);
         hud_text(g_hud, 180.0f, y, d, c);
         hud_text(g_hud, 192.0f, y, it->text, c);
-        if (it->type == MI_VAL) hud_text(g_hud, 385.6f, y, mm_value_text(it->arg), c);
+        if (it->type == MI_VAL) hud_text(g_hud, graphics ? 350.0f : 385.6f, y, mm_value_text(it->arg), c);
         else if (it->type == MI_SLIDER && bar.tex) {
             const float u = 0.625f;   /* units per K pixel */
             float cy = y + 3.4f, x = 386.9f, wl = (float)endl.w * u, wb = (float)bar.w * u;
@@ -6800,6 +6817,8 @@ int main(int argc, char **argv)
             if (!test) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "MechWarrior 2", m, win);
             return 1;
         }
+        g_vsync = pc.vsync || !rb_vsync(0);
+        if (!pc.vsync && g_vsync) fprintf(stderr, "Could not disable VSync: %s\n", SDL_GetError());
         if (!aa) msaa = 0;
         g_aa = aa;
         dos_native_interpolation = !g_render_w && !pc.render_full_native;
