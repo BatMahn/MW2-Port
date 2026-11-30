@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.20 (2026-11-30)
+
+- **DOS Native rendering.** At resolutions above 1024×768, Direct3D 12, Vulkan, and Metal use the GPU's rasterizer and interpolated palette shades for cockpit geometry and clipped Gouraud-shaded scenery. The previous path reconstructed DOS scanlines for each affected pixel, which was especially costly on large cockpit surfaces. Native mode keeps the DOS palette and dithering, with differences in some polygon edges and dither patterns. Native Exact and fixed DOS resolutions retain their scanline rendering.
+- **DOS horizon.** Draw the fullscreen sky, haze band, and ground fill through the lighter world shader. The fill produces the same palette colours, and both native and fixed-resolution targets prewarm the pipeline during mission loading.
+- **Performance and validation.** In the same DOS mission on software Vulkan with anti-aliasing off, the Native geometry change reduced median render time from 39.4 ms to 19.8 ms at 1080p and from 127.1 ms to 66.9 ms at 4K. The 4K Native Exact capture was byte-identical. Seven targeted Vulkan visual sequences passed, including cockpit seams during torso movement, chase-camera terrain clipping, Wolf arena walls, and the Cold Crescent monorail. Hardware frame rates remain unmeasured.
+
+This release also includes the v2.15 and v2.16 fixes. Keyboard cockpit pan and tilt follow elapsed time, joystick look uses full axis resolution, and keypad 7 and 9 slew smoothly. Satellite View shows all four Wolf trial boundaries. Cold Crescent restores the Teraformer flash duration and blast radius, and Bone Machine's Falcon turrets hold fire under their scripted DEFEND order.
+
 ## v2.16 (2026-11-30)
 
 - **Cockpit lookaround.** Keyboard pan and tilt advance using elapsed time, so higher refresh rates make the motion smoother at the same speed. Cockpit joystick axes use their full input resolution with the existing dead zones and smoothing.

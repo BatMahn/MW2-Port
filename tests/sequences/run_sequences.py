@@ -8307,21 +8307,22 @@ def dos_cockpit_strut_seams(c):
     and the sky showed through the joins of the canopy struts as a dotted line (DOSBox YELLSCN1: the struts solid). YELL,
     the Timber Wolf's struts at the top of the view, the torso twisting: no sky pixel between strut pixels"""
     import numpy as np
-    r = c.run(secs=UP + 1.5, shots=[(UP + 0.5, 'a'), (UP + 1.4, 'b')], dos_look=True, size='640x400',
-              hold=[(UP, UP + 1.5, 'period')])
-    for k in ('a', 'b'):
-        if not os.path.exists(r.shots.get(k, '')):
-            c(False, 'shot %s' % k)
-            continue
-        w, h, px = ppm(r.shots[k])
-        im = np.frombuffer(px, dtype=np.uint8, count=w * h * 3).reshape(h, w, 3)[:30].astype(np.int32)
-        sky = im[:, :, 2] - im[:, :, 0] > 30
-        dark = (im.sum(axis=2) < 140) & ~sky
-        # A dotted seam is a sky pixel touching both sides of the join. Looking
-        # two pixels away also matches the centre of the open wedge between separate struts.
-        holes = np.argwhere(sky[:, 1:-1] & dark[:, :-2] & dark[:, 2:])
-        holes[:, 1] += 1
-        c(len(holes) == 0, '%s: no sky through the strut joins' % k, '%d pixels, e.g. %s' % (len(holes), holes[:4].tolist()))
+    for size in ('640x400', '1600x1000'):
+        r = c.run('_' + size, secs=UP + 1.5, shots=[(UP + 0.5, 'a'), (UP + 1.4, 'b')], dos_look=True, size=size,
+                  hold=[(UP, UP + 1.5, 'period')])
+        for k in ('a', 'b'):
+            if not os.path.exists(r.shots.get(k, '')):
+                c(False, '%s shot %s' % (size, k))
+                continue
+            w, h, px = ppm(r.shots[k])
+            im = np.frombuffer(px, dtype=np.uint8, count=w * h * 3).reshape(h, w, 3)[:h * 30 // 400].astype(np.int32)
+            sky = im[:, :, 2] - im[:, :, 0] > 30
+            dark = (im.sum(axis=2) < 140) & ~sky
+            # A dotted seam is a sky pixel touching both sides of the join.
+            holes = np.argwhere(sky[:, 1:-1] & dark[:, :-2] & dark[:, 2:])
+            holes[:, 1] += 1
+            c(len(holes) == 0, '%s shot %s has no sky through the strut joins' % (size, k),
+              '%d pixels, e.g. %s' % (len(holes), holes[:4].tolist()))
 
 
 @sequence

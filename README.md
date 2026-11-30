@@ -437,7 +437,8 @@ remembers the folder in the per-user settings file:
 
 With the DOS renderer, `render=native` draws at the display's backing resolution and uses interpolated
 Gouraud shading. The DOS palette and dithering remain, and on Direct3D 12, Vulkan and Metal, multisampling
-can smooth the interpolated polygons' outlines. Set `render=full-native` to reproduce the exact DOS spans
+can smooth the interpolated polygons' outlines. Those backends also interpolate cockpit and clipped geometry
+above 1024×768 in Native mode. Set `render=full-native` to reproduce the exact DOS spans
 at full resolution, or choose a fixed DOS resolution to get exact spans at 4:3.
 
 Resolution (with anti-aliasing), the display mode and the look are also in the game: the global menu (Esc / right
