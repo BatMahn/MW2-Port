@@ -33,7 +33,10 @@ int main(int argc, char **argv){ inputmap m; char a[1100], b[1100]; snprintf(a, 
   * mouse (MOUSE.DLL 0x10350): the box offset / 512 */
  CHK(im_stick_shape(3, 0.0f) == 0.0f); CHK(fabsf(im_stick_shape(3, 0.4f) - 17.0f / 32.0f) < 1e-6f); CHK(fabsf(im_stick_shape(3, -0.4f) + 17.0f / 32.0f) < 1e-6f);
  CHK(im_stick_shape(3, 0.8f) == 1.0f); CHK(im_stick_shape(3, 1.0f) == 1.0f); CHK(fabsf(im_stick_shape(3, 0.01f) - 1.0f / 32.0f) < 1e-6f);
- { im_cond mc = {-1, 2, 101}; g_im_dev.mouse_y = 256; CHK(fabsf(im_cond_axis(&mc) + 0.5f) < 1e-6f); mc.sign = 1; mc.code = 100; g_im_dev.mouse_x = -512; CHK(im_cond_axis(&mc) == -1.0f); g_im_dev.mouse_x = g_im_dev.mouse_y = 0; }
+ CHK(im_stick_calibrate(0, 0.125f) == 0.0f); CHK(im_stick_calibrate(0, -0.875f) == -1.0f);
+ CHK(fabsf(im_stick_calibrate(0, 0.13f) - (0.13f - 0.125f) / 0.75f) < 1e-6f);
+ CHK(im_stick_calibrate(0, 0.13f) < im_stick_calibrate(0, 0.14f));
+ { im_cond mc = {-1, 2, 101}; g_im_dev.mouse_y = 256; CHK(fabsf(im_read_axis(&mc, 0) + 0.5f) < 1e-6f); mc.sign = 1; mc.code = 100; g_im_dev.mouse_x = -512; CHK(im_read_axis(&mc, 0) == -1.0f); g_im_dev.mouse_x = g_im_dev.mouse_y = 0; }
  {   /* the original's GAMEKEY.MAP reading (MW2.EXE 0x484e0): a modern editor's file - byte order mark, CR LF, tabs, comments
       * after the words, lower-case commands and keys, modifiers in any order; one command per key (the first line wins);
       * a command with two keys; Space reads as s; an unknown command ends the reading */

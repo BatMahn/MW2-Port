@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.16 (2026-11-30)
+
+- **Cockpit lookaround.** Keyboard pan and tilt advance using elapsed time, so higher refresh rates make the motion smoother at the same speed. Cockpit joystick axes use their full input resolution with the existing dead zones and smoothing.
+
 ## v2.15 (2026-11-30)
 
 - **Cockpit controls.** Keypad 7 and 9 sweep quickly to the side and back to center on release.

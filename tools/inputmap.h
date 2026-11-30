@@ -374,7 +374,17 @@ static int im_action_held(const inputmap *m, const char *action, const bool *ks)
     return 0;
 }
 
-/* an axis condition's value -1..1 (sign applied); 0 if not an axis */
+/* The original dead zones and endpoints, before the driver's rounding and smoothing. */
+static float im_stick_calibrate(int ax, float v)
+{
+    if (ax > 3) return v;
+    const float dz = ax == 3 ? 0.0f : ax == 2 ? 0.2f : 0.125f;
+    const float end = ax == 3 ? 0.8f : 0.875f;
+    const float a = v < 0.0f ? -v : v;
+    const float y = a <= dz ? 0.0f : a >= end ? 1.0f : (a - dz) / (end - dz);
+    return v < 0.0f ? -y : y;
+}
+
 /* a stick axis as the GIDDI joystick driver reports it (JOYSTICK.DLL, read 0x10500 -> 0x10660, calibration 0x10eb0):
  * the deflection from the calibrated centre within a dead zone of span / 16 (axes 1 and 2: 12.5 % of the half travel;
  * the third axis span / 10, 20 %; the fourth raw) - or twice the centre's jitter if more - reads 0; beyond it the output
@@ -384,23 +394,15 @@ static float im_stick_shape(int ax, float v)
 {
     static float sm[8];
     static Uint64 last[8];
-    float dz = ax == 2 ? 0.2f : 0.125f, a = v < 0 ? -v : v, y;
+    float y = im_stick_calibrate(ax, v);
     Uint64 now = SDL_GetTicks();
     int k = ax & 7;
-    if (ax == 3) {   /* "Throttle" (FLTSTCK.DLL / MSJSTICK.DLL, the only drivers naming it): calibrated from its two ends
-                      * (0x10540 / MSJ 0x10560): the centre between them, the ends pulled in by a fifth of the half travel,
-                      * so full (0x10000) at 80 % of the half travel; no dead zone (+0x40 = 0); the magnitude rounded up to
-                      * the next 1/32 (0x10a00); stored as read - no (2 last + new) / 3 smoothing (0x109ca) */
-        y = a <= 0.0f ? 0.0f : a / 0.8f;
-        if (y > 0) { y = (float)((int)(y * 32.0f) + 1) / 32.0f; if (y > 1) y = 1; }
-        return v < 0 ? -y : y;
+    if (ax <= 3 && y != 0.0f) {
+        const float magnitude = y < 0.0f ? -y : y;
+        const float rounded = magnitude < 1.0f ? (float)((int)(magnitude * 32.0f) + 1) / 32.0f : 1.0f;
+        y = y < 0.0f ? -rounded : rounded;
     }
-    if (ax > 3) y = v;   /* further axes: no calibration (stored raw) */
-    else {
-        y = a <= dz ? 0.0f : (a - dz) / (1.0f - dz - 0.125f);
-        if (y > 0) { y = (float)((int)(y * 32.0f) + 1) / 32.0f; if (y > 1) y = 1; }
-        if (v < 0) y = -y;
-    }
+    if (ax == 3) return y;   /* FLTSTCK / MSJSTICK throttle has no smoothing (0x109ca / 0x10a00). */
     {   /* (2 x last + new) / 3 for each 1/30 s frame passed */
         static Uint32 acc[8];
         int n;
@@ -411,14 +413,15 @@ static float im_stick_shape(int ax, float v)
     return sm[k];
 }
 
-static float im_cond_axis(const im_cond *c)
+/* An axis condition's value with its mapping sign applied. */
+static float im_read_axis(const im_cond *c, int continuous)
 {
     float v = 0;
     if (c->code < 100 || c->code >= 200) return 0;
     if (c->device == 1 && g_im_dev.joy) {
         int ax = c->code - 100;
         if (ax < SDL_GetNumJoystickAxes(g_im_dev.joy)) v = (float)SDL_GetJoystickAxis(g_im_dev.joy, ax) / 32767.0f;
-        v = im_stick_shape(ax, v);
+        v = continuous ? im_stick_calibrate(ax, v) : im_stick_shape(ax, v);
     } else if (c->device == 2) v = c->code == 100 ? (float)g_im_dev.mouse_x / 512.0f : c->code == 101 ? (float)g_im_dev.mouse_y / 512.0f : 0;   /* MOUSE.DLL 0x10350 */
     return c->sign < 0 ? -v : v;
 }
@@ -446,7 +449,7 @@ static int im_cond_held(const im_cond *c, const bool *ks)
 /* the control's axis value now: the sum over its blocks whose other conditions hold (an analog control in INPUT.MAP:
  * throttle, legs_pan_delta, torso_pan, torso_tilt, ...) on device 1 (stick) or 2 (mouse); *present = it has such a block
  * (2: and one whose other conditions hold now - the engine reads an axis only then, 0x100396e0) */
-static float im_axis(const inputmap *m, const char *control, const bool *ks, int device, int *present)
+static float im_mapped_axis(const inputmap *m, const char *control, const bool *ks, int device, int *present, int continuous)
 {
     int i, k;
     float v = 0;
@@ -461,9 +464,14 @@ static float im_axis(const inputmap *m, const char *control, const bool *ks, int
         }
         if (axis < 0) continue;
         if (present) *present = 1;
-        if (ok) { v += im_cond_axis(&r->c[axis]); if (present) *present = 2; }   /* 2: a block's other conditions hold */
+        if (ok) { v += im_read_axis(&r->c[axis], continuous); if (present) *present = 2; }   /* 2: a block's other conditions hold */
     }
     return v;
+}
+
+static float im_axis(const inputmap *m, const char *control, const bool *ks, int device, int *present)
+{
+    return im_mapped_axis(m, control, ks, device, present, 0);
 }
 
 /* the control is on now (any of its blocks holds) */
