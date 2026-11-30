@@ -5638,6 +5638,32 @@ def sable_flame_dropship_damage(c):
 
 
 @sequence
+def sable_flame_dropship_broadside(c):
+    """At 100 m a stationary Timber Wolf takes return fire and sees its hits change the hull colour."""
+    for actor, heading, fps in ((8, 90, 30), (9, 229, 120)):
+        r = c.run('_%d' % actor, secs=22, throttle=0, mission='SABLSCN1', nostart=True, dos_look=True,
+                  keys=[(0.15, 'w'), (4, 'backslash')], hold=pulses(5, 22, 'space', 2, 0.12),
+                  size='320x200', shots=[(4.8, 'pristine'), (21, 'damage')], dump='/1',
+                  env={'MW2_TEST_AIM': f'{actor},10000,0,{heading}', 'MW2_TEST_TARGET': actor,
+                       'MW2_TEST_WATCH': f'0:{actor}', 'MW2_AI_AIM_TRACE': 1, 'MW2_TEST_FPS': fps})
+        shots = re.findall(r'^aishot \d+ actor %d w ' % actor, r.out, re.M)
+        hits = re.findall(r'^plhit [\d.]+ from %d w ' % actor, r.out, re.M)
+        c(len(shots) >= 10 and len(hits) >= len(shots) / 2,
+          f'DropShip {actor} hits the stationary player from the flank at {fps} fps', f'{len(hits)} hits in {len(shots)} shots')
+        c(r.at(5).get('a_health', 0) - r.at(21).get('a_health', 9999) > 250,
+          f'DropShip {actor} takes damage from the stock Timber Wolf')
+        def yellow(shot, box):
+            return count_px(r.shots.get(shot), lambda red, green, blue: (red > 160) & (green > 120) & (blue < 65), box)
+        target_display = (0.107, 0.73, 0.255, 0.918)
+        before, after = (yellow(shot, target_display) for shot in ('pristine', 'damage'))
+        c(before >= 0 and after - before > 100, f'DropShip {actor} target display changes to yellow', f'{before} -> {after} pixels')
+        if actor == 8:
+            hull = (0.26, 0.44, 0.71, 0.66)
+            before, after = (yellow(shot, hull) for shot in ('pristine', 'damage'))
+            c(before >= 0 and after - before > 400, 'Image Enhancement shows the hull damage', f'{before} -> {after} pixels')
+
+
+@sequence
 def sable_flame_dropship_volley(c):
     """Both Falcon dropships converge their live energy fire on a stationary player."""
     for actor in (8, 9):
@@ -5645,11 +5671,11 @@ def sable_flame_dropship_volley(c):
                     env={'MW2_TEST_AIM': '%d,17000,0' % actor, 'MW2_TEST_PASSIVE': '1', 'MW2_AI_AIM_TRACE': '1'})
         rays = re.findall(r'^aiaim [\d.]+ actor %d w (\d+) hit 1 dist (\d+) range \d+ conv (\d+) '
                           r'eye \S+ (\d+) .*? pitch ([-\d.]+)$' % actor, run.out, re.M)
-        c(any(w == '21' and 14000 <= int(d) <= 16000 and d == conv and y == '2300' and -6.3 < float(p) < -5.9
+        c(any(w == '21' and 14000 <= int(d) <= 16000 and d == conv and y == '2300' and -6.65 < float(p) < -6.35
               for w, d, conv, y, p in rays), 'dropship %d converges PPC fire from its raised eye' % actor,
           str(rays[:4]))
         hits = re.findall(r'^plhit [\d.]+ from %d w (\d+) group \d+ right \S+ up (\d+)' % actor, run.out, re.M)
-        c(any(w == '21' and 600 <= int(y) <= 800 for w, y in hits) and
+        c(any(w == '21' and 575 <= int(y) <= 725 for w, y in hits) and
           sum(w == '25' and 600 <= int(y) <= 800 for w, y in hits) >= 3,
           'dropship %d lands PPC and laser hits near cockpit height' % actor, str(hits[:8]))
 

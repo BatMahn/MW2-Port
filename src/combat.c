@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "wtable.h"
 
@@ -120,6 +121,8 @@ int combat_init(combat_unit *u, prj_archive *a, const char *loadout)
     u->lock_target = -2;
     if (mek_load(a, loadout, &d) != 0) return -1;   /* the archive, else a user design MEK\\<name>.MEK */
     if (mw2_development_env("MW2_DEBUG_LOADOUT")) fprintf(stderr, "loadout %s: %d items, %d ammo bins, '%s'\n", loadout, d.item_count, d.link_count, d.config_name);
+    u->dropship = strcasecmp(loadout, "TUR00DRP") == 0 || strcasecmp(loadout, "TUR01DRP") == 0 ||
+                  strcasecmp(loadout, "DRP00RED") == 0 || strcasecmp(loadout, "DRP00SPC") == 0;
     /* engine 0x10041410: the MEK locations copied as they are (armour, rear, structure made floats; the item
      * list and its count +0x24 kept) */
     for (l = 0; l < MEK_LOC_COUNT; l++) {
@@ -128,8 +131,15 @@ int combat_init(combat_unit *u, prj_archive *a, const char *loadout)
         u->internal[l] = (float)d.loc[l].internal;
         u->armor_max[l] = (int)d.loc[l].armor;
         u->rear_max[l] = (int)d.loc[l].rear_armor;
-        u->dos_shade_scale[0][l] = dos_shade_scale((int)d.loc[l].armor, (int)d.loc[l].internal);
-        u->dos_shade_scale[1][l] = dos_shade_scale((int)d.loc[l].rear_armor, (int)d.loc[l].internal);
+        if (u->dropship) {
+            /* The four-bit DOS baseline hid damage on thick DropShip hulls until
+             * a section was nearly breached. Use the full authored baseline. */
+            u->dos_shade_scale[0][l] = (uint32_t)(((uint64_t)d.loc[l].armor + d.loc[l].internal) / 5);
+            u->dos_shade_scale[1][l] = (uint32_t)(((uint64_t)d.loc[l].rear_armor + d.loc[l].internal) / 5);
+        } else {
+            u->dos_shade_scale[0][l] = dos_shade_scale((int)d.loc[l].armor, (int)d.loc[l].internal);
+            u->dos_shade_scale[1][l] = dos_shade_scale((int)d.loc[l].rear_armor, (int)d.loc[l].internal);
+        }
         u->slot_count[l] = d.loc[l].slot_count <= MEK_SLOTS ? d.loc[l].slot_count : MEK_SLOTS;
         for (k = 0; k < MEK_SLOTS; k++) u->slots[l][k] = d.loc[l].slots[k];
     }
@@ -565,7 +575,7 @@ const char *combat_damage_src = "weapon";   /* TEST ONLY: what the next damage i
 
 int combat_dos_damage_level(const combat_unit *u, int loc, int rear, int divisor)
 {
-    const int scale = u->dos_shade_scale[rear][loc];
+    const int64_t scale = u->dos_shade_scale[rear][loc];
     if (!scale || divisor <= 0) return 0;
     int64_t armor = (int64_t)((rear ? u->rear[loc] : u->armor[loc]) * 65536.0f) / divisor;
     int64_t structure = (int64_t)(u->internal[loc] * 65536.0f);

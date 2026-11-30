@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.22 (2026-11-30)
+
+- **Sable Flame DropShip aim.** In DOS mode, DropShips aim using their offset sight position. In the 100 m flank replays, the two Falcon DropShips went from zero hits each to 51 and 29 hits on a stationary Timber Wolf over 22 seconds.
+- **DOS projectile collision.** Use signed projection when testing AI projectiles against unit hulls so off-angle shots can register valid hits.
+- **DropShip damage feedback.** Use each hull section's full starting armour and structure for DOS damage colours. Image Enhancement and the target display now show damage as it accumulates.
+- **High frame rates.** Scripted Sable Flame replays at 120, 600, and 1,000 FPS produced identical hit counts, damage, and heat. The 100 m regression passed on OpenGL and Vulkan. macOS runtime verification and the broader report about ordinary enemy ’Mechs remain open.
+
 ## v2.21 (2026-11-30)
 
 - **VSync.** Toggle vertical sync beside Object Textures in Combat Variables, or open Esc → Graphics → VSync during a mission. Accept applies the change immediately in-game. Both menus share the same setting, which defaults to On.
