@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.26 (2026-12-01)
+
+- **Wolf Trial Satellite View.** Keep the flat walkable apron visible along the inside of the arena walls when the apron mesh's origin lies offscreen. This covers all four Wolf Trials.
+- **Falcon Trial wall corners.** A slow 'Mech repeatedly rebounding just above walkable ground can regain drive when steered away from a steep face. This lets the player reverse out of the corner while the normal collision checks still block the wall.
+- **Windows release builds.** Disable SDL's verbose GPU device diagnostics in production and expand the release checks for development traces. Verify both 32-bit and 64-bit Windows executables and their SDL DLLs have no PE debug directory, COFF symbol table or debug sections before packaging.
+
 ## v2.25 (2026-11-30)
 
 - **DOS cockpit damage.** Apply instrument damage when a critical hit occurs, including silent criticals from losing a limb. The lower viewport and target display now use the original static timing, even with no target selected. Faster screen refreshes leave the mission's random sequence unchanged.

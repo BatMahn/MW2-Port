@@ -231,6 +231,7 @@ static SDL_PropertiesID device_props(int b)
     SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXIL_BOOLEAN, b == RB_GPU_D3D12);
     SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN, b == RB_GPU_METAL);
     SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, mw2_development_env("MW2_GPU_DEBUG") != NULL);
+    SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_VERBOSE_BOOLEAN, MW2_DEVELOPMENT_LOGS);
     /* only what the renderer uses, so that older GPUs qualify: no clip distances, depth clamping (the pipelines clip),
      * indirect draws or anisotropic filtering (Vulkan); Direct3D 12 resource binding tier 1 (Haswell / Broadwell: the
      * shaders take 3 textures, 2 uniform blocks, 1 storage buffer); Metal GPU family Mac1 (no sRGB targets are drawn) */

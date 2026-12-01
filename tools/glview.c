@@ -268,6 +268,7 @@ static int       g_pl_ok, g_pilot = 1, g_cockpit = 1, g_pl_target = -1, g_revers
 static int       g_frame_mech;
 static int       g_win_w = 1280, g_win_h = 720;   /* bumped whenever the player's mech is (re)loaded */
 static float     g_pl_stride = 100, g_pl_walk = 1500, g_throttle, g_pl_speed, g_pl_t, g_pitch;
+static float     g_pl_wall_normal[2]; /* horizontal normal from the last steep terrain contact */
 static float     g_pl_frac[2];         /* the sub-cm rest (x, z) of the player's last mech-contact projection */
 static float     g_pl_across;          /* cm/s: a mech contact's velocity across the heading (+ = to the right), easing off */
 static int       g_pl_contact = -2;    /* the mech last touched (-2 none; < -2 landed on mech -contact - 3) */
@@ -2432,8 +2433,9 @@ static void sat_draw(int w, int h)
              * Everything else in the record is the generator, its converters or their wreckage. */
             if (src == -2 && generator && !shield && pp->obj_index != 0 &&
                 strcmp(pp->rec, m->parts[generator->intact].rec) == 0) continue;
-            /* The Wolf arena walls are 1.6 km long, well outside the usual margin around an object's origin. */
-            if (strcmp(pp->model_name, "S_1WALLA") != 0 &&
+            /* The Wolf arena walls and their walkable apron span about 1.6 km. Their geometry
+             * can cross the map long after their origins leave it. */
+            if (strcmp(pp->model_name, "S_1WALLA") != 0 && strcmp(pp->model_name, "S_1DFLOR") != 0 &&
                 (fabsf((float)pp->pos[0] - ex) > hx + 20000.0f || fabsf((float)pp->pos[2] - ez) > hz + 20000.0f)) continue;
             for (v = 0; v < o->vert_count; v++) { float q[3]; sat_vertex(pp, &o->verts[v], q); c[0] += q[0]; c[2] += q[2]; if (q[1] > top) top = q[1]; }
             if (src != -2) col = SAT_COL[sd];   /* a unit: its side */
@@ -5102,7 +5104,7 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
             g_pl.origin[0] = (int32_t)g_sim.player[0]; g_pl.origin[2] = (int32_t)g_sim.player[2];
             g_pl.heading = g_sim.player_heading;
             g_tgt_sel = g_tgt_thing = g_nav_sel = -1;
-            g_throttle = 0; g_reverse = 0; g_pl_speed = 0; g_jet_vx = g_jet_vz = 0; g_pl_free = 0; g_pl_jet_fire = 0; g_pl_anim_held = 0; g_pl_free_h = 1e9f; g_pl_frac[0] = g_pl_frac[1] = 0; g_pl_across = 0; g_pl_contact = -2; g_pl_contact_acc = 0; g_pl_contact_hold = 0; g_thr_srv = 0; g_spd_srv = 0; g_pl_reset_legs = 1; g_drive_slow = 0; g_pl_t = 0; g_pl_ap_ok = 0; g_pitch = 0; g_pl.twist = 0; g_masc = 0; g_masc_key = 0; g_twist_dem = g_pitch_dem = 0; g_tgt_any = 0;
+            g_throttle = 0; g_reverse = 0; g_pl_speed = 0; g_jet_vx = g_jet_vz = 0; g_pl_free = 0; g_pl_jet_fire = 0; g_pl_anim_held = 0; g_pl_free_h = 1e9f; g_pl_frac[0] = g_pl_frac[1] = 0; g_pl_wall_normal[0] = g_pl_wall_normal[1] = 0; g_pl_across = 0; g_pl_contact = -2; g_pl_contact_acc = 0; g_pl_contact_hold = 0; g_thr_srv = 0; g_spd_srv = 0; g_pl_reset_legs = 1; g_drive_slow = 0; g_pl_t = 0; g_pl_ap_ok = 0; g_pitch = 0; g_pl.twist = 0; g_masc = 0; g_masc_key = 0; g_twist_dem = g_pitch_dem = 0; g_tgt_any = 0;
             g_pow_last = -1;   /* the start-up animation from the mission's tick 0 */
             g_sel_weapon = g_sim_ok && g_sim.player_unit.weapon_count > 0 ? weapon_next(&g_sim.player_unit, -1, 0, 0) : 0;   /* the panel's first (top left) */
             if (mw2_development_env("MW2_WEAPON_ORDER") && g_sim_ok) {   /* tests: the selector's order, with each weapon's panel window */
@@ -5618,6 +5620,7 @@ static int pl_move(float dt, float top)
 {
     float speed0 = g_pl_speed, h = g_pl.heading * 3.14159265f / 180.0f;
     int touched = 0;
+    g_pl_wall_normal[0] = g_pl_wall_normal[1] = 0;
     /* DOS 0x1fd15 accepts the startup move before testing collisions. */
     const int collide = !msim_dos_int || !g_sim.player_unit.offline;
     /* the throttle servo c[0x13] follows the unsigned setting (input +8 is 0..1024; 0x1001a180 target 1/64 + input x
@@ -5798,6 +5801,9 @@ static int pl_move(float dt, float top)
                 g_pl_dy_done += dyi;
             }
             msim_block_normal(wn);   /* the hit's normal (the second try's when refused): the engine's DAT_1024b420.. */
+            if (wn[1] >= 0.0f && wn[1] < 0.70710677f) {
+                g_pl_wall_normal[0] = wn[0]; g_pl_wall_normal[1] = wn[2];
+            }
             g_pl.origin[0] = (int32_t)lrintf(bx); g_pl.origin[2] = (int32_t)lrintf(bz);
             g_pl_frac[0] = bx - (float)g_pl.origin[0]; g_pl_frac[1] = bz - (float)g_pl.origin[2];
             if (imp & 2) g_sim.player_unit.blocked = 0;   /* harmless: the contact cleared */
@@ -7964,9 +7970,25 @@ int main(int argc, char **argv)
                      * jets not firing (input +0x1d and fuel c[0x30] > 0); airborne or jetting it is left alone - momentum,
                      * whatever the throttle - except for the directional jets' thrust and drag (the jets block below) */
                     g_pl_jet_fire = g_sim_ok && combat_jets_firing(&g_sim.player_unit, jet, dt);
-                    g_pl_free = g_sim_ok && (msim_dos_int ? g_sim.player_unit.y > g_sim.player_unit.ground || thrust :
-                                             g_sim.player_unit.y > g_sim.player_unit.ground + 1.0f ||
-                                             (jet && g_sim.player_unit.jets > 0 && g_sim.player_unit.jet_fuel > 0));
+                    float ground_gap = g_sim.player_unit.y - g_sim.player_unit.ground;
+                    int airborne = ground_gap > (msim_dos_int ? 0.0f : 1.0f);
+                    /* A steep corner can keep a stalled mech bouncing just above a walkable floor.
+                     * Let the drive steer it out while the usual collision and vertical motion still apply. */
+                    if (g_sim_ok && airborne && !jet && g_throttle_eff != 0.0f &&
+                        (g_pl_wall_normal[0] != 0.0f || g_pl_wall_normal[1] != 0.0f) &&
+                        ground_gap <= g_sim.player_centre_h / 3.0f &&
+                        fabsf(g_pl_speed) + fabsf(g_pl_across) < 182.0f) {
+                        float heading = g_pl.heading * 3.14159265f / 180.0f;
+                        float away = g_pl_wall_normal[0] * sinf(heading) + g_pl_wall_normal[1] * cosf(heading);
+                        if (away * g_throttle_eff > 0.0f) {
+                            float normal[3];
+                            msim_ground_n(&g_sim, (float)g_pl.origin[0], (float)g_pl.origin[2],
+                                          g_sim.player_unit.y + g_sim.player_centre_h, normal);
+                            if (normal[1] > 0.70710677f) airborne = 0;
+                        }
+                    }
+                    g_pl_free = g_sim_ok && (airborne || (msim_dos_int ? thrust :
+                                             jet && g_sim.player_unit.jets > 0 && g_sim.player_unit.jet_fuel > 0));
                     g_pl_motion_ticks = dos_ticks;
                     g_pl_motion_heading = heading_before;
                     g_pl_motion_jet = 0;
