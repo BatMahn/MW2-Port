@@ -153,7 +153,6 @@ int msim_point_status(const msim *s, int point)
 }
 
 static int thing_point(const msim *s, int b, float p[3]);
-static void guard_drop(ai_mind *m);
 static void guard_enter(const msim *s, ai_mind *m, int code);
 int msim_command(msim *s, int point, int order, int target)
 {
@@ -192,7 +191,7 @@ int msim_command(msim *s, int point, int order, int target)
         s->cmd[a] = order;
         s->cmd_target[a] = order == MSIM_CMD_ATTACK || order == MSIM_CMD_DEFEND ? target : -1;
         if (order == MSIM_CMD_JOIN) s->engage[a] = 0;
-        if (m->state == AI_FOLLOW || m->state == AI_PATROL) guard_drop(m);   /* exit 0x10013680 (5 / 7) -> 0x10013e90 */
+        if (m->state == AI_FOLLOW || m->state == AI_PATROL) ai_waypoint_drop(m);
         m->state = order; m->target = order == MSIM_CMD_ATTACK;
         if (s->defend_leg) s->defend_leg[a] = 0;
         if (order == MSIM_CMD_DEFEND) guard_enter(s, m, 0x20000 | (target + 1));   /* entry case 7 -> 0x10013f00 */
@@ -911,6 +910,10 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
     const char *ai_seed = mw2_development_env("MW2_AI_SEED");   /* TEST ONLY: sample the AI's random choices */
     for (i = 0; s->minds && i < count; i++) {
         ai_init(&s->minds[i], actors[i].leader ? AIP_LDEFEND : AIP_FDEFEND);
+        if (msim_dos_int) {
+            s->minds[i].dos_nav = &s->dos_nav;
+            s->minds[i].goal_pt = -1;
+        }
         if (ai_seed) s->minds[i].rng ^= (unsigned)strtoul(ai_seed, NULL, 0) * 2654435761u;
         else if (msim_dos_int) {
             s->minds[i].random_roll = ms_roll;
@@ -1043,6 +1046,9 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
             }
         bwd_mission_free(&m);
     }
+    s->dos_nav.minds = s->minds;
+    s->dos_nav.mind_count = count;
+    s->dos_nav.capacity = s->nav_count < AI_DOS_NAV_SLOTS ? AI_DOS_NAV_SLOTS - s->nav_count : 0;
     /* the player starts at table 0's start node target (e.g. CYANST01) */
     if (s->logic.table_count > 0) {
         const msim_nav *st = find_nav(s, s->logic.tables[0].nodes[0].target);
@@ -1401,16 +1407,6 @@ static int task_pos(const msim *s, int code, float p[3], float *range)
     }
     return 0;
 }
-/* the unit's own temporary nav points (ai_mind.guard). Leaving state 5 or 7 (0x10013680 -> 0x10013e90) deletes them
- * walking the nav table by index: each deletion (0x1001cb40) shifts the rest down while the index still steps on, so
- * only every other one goes - the 1st, 3rd, 5th ... (the port keeps a unit's points apart from the other units': in the
- * engine's one table another unit's point between two of them takes the skip instead - ASSUMED none) */
-static void guard_drop(ai_mind *m)
-{
-    int r, w = 0;
-    for (r = 1; r < m->guard_n; r += 2, w++) memcpy(m->guard[w], m->guard[r], sizeof m->guard[w]);
-    m->guard_n = w;
-}
 /* entering patrol (0x10013790 case 7 -> 0x10013f00): four 30 m nav points (0x1001cab0) at x - R, z - R, x + R, z + R
  * round the target (R = 0x10013450's range; a thing 250 m, 0x46c35000), appended to the table in that order; the goal is
  * the first own point in the table (0x10014050(0x100) -> 0x1001dac0(1) -> 0x1001cca0 from index 1). On arriving (DEFLT
@@ -1424,11 +1420,20 @@ static void guard_enter(const msim *s, ai_mind *m, int code)
     int k;
     if (!task_pos(s, code, c, &r)) return;   /* 0x10013f00: no position, no points */
     if ((code >> 16) == 4) r = 25000.0f;
-    for (k = 0; k < 4 && m->guard_n < 16; k++, m->guard_n++) {   /* 0x1001cab0 refuses past 0x80 nav points */
-        m->guard[m->guard_n][0] = c[0] + PX[k] * r;
-        m->guard[m->guard_n][1] = c[1];
-        m->guard[m->guard_n][2] = c[2] + PZ[k] * r;
-    }
+    for (k = 0; k < 4; k++)
+        ai_waypoint_add(m, c[0] + PX[k] * r, c[1], c[2] + PZ[k] * r);
+}
+
+static void dos_formation_waypoint(ai_mind *mind, const world_actor *actor, const world_actor *leader)
+{
+    /* 0x235e0 compacts the old waypoints, then places the formation slot. */
+    ai_waypoint_drop(mind);
+    dos_matrix pose = dos_matrix_rotation(0, (int32_t)llround(leader->mech.heading * 65536.0), 0);
+    memcpy(pose.p, leader->mech.origin, sizeof pose.p);
+    const int32_t slot[3] = {(int32_t)lroundf(actor->form_x), 0, (int32_t)lroundf(actor->form_z)};
+    int32_t point[3];
+    dos_matrix_point(&pose, slot, point);
+    ai_waypoint_add(mind, (float)point[0], 0.0f, (float)point[2]);
 }
 static int node_target_list(const msim *s, const mtbl_node *n, int *code, int max)
 {
@@ -1493,7 +1498,7 @@ static void sync_unit_node(msim *s, int i, int cur)
         ai_power_down(s, i);
     } else {
         ai_wake(s, i);
-        if (m->state == AI_FOLLOW || m->state == AI_PATROL) guard_drop(m);
+        if (m->state == AI_FOLLOW || m->state == AI_PATROL) ai_waypoint_drop(m);
         m->state = ac->leader ? AI_IDLE : AI_FOLLOW;
         if (msim_dos_int && m->state == AI_IDLE) m->throttle = 0;   /* 0x23c48 enters idle through 0x22d44. */
         m->target = 0;
@@ -1572,7 +1577,7 @@ static void node_assign(msim *s, int table, int leader)
             fprintf(stderr, "node task %.2f table %d kind %#x actor %d (%s) state %d -> %d target %#x %s at %.0f,%.0f,%.0f range %.0f\n", s->now / 1000.0,
                     table, (unsigned)kind, pick, s->actors[pick].name, m->state, st, (unsigned)tcode, n->target, tp[0], tp[1], tp[2], tr);
         }
-        if (m->state == AI_FOLLOW || m->state == AI_PATROL) guard_drop(m);   /* exit 0x10013680 cases 5 / 7 -> 0x10013e90 */
+        if (m->state == AI_FOLLOW || m->state == AI_PATROL) ai_waypoint_drop(m);
         m->node_tgt = tcode;
         m->prev_state = m->state; m->state = st; m->target = st == AI_TARGET; m->tgt = unit && st == AI_TARGET ? (tcode & 0xffff) - 1 : -2;
         m->to_navref = 0;
@@ -2380,6 +2385,11 @@ static void actor_move(msim *s, int i, float dt, int dos_ticks, int starting, in
             m->twist = drive_servo(m->twist, tw, 108.6f, ticks);
             m->pitch = drive_servo(m->pitch, m->pitch_demand, 36.2f, ticks);
         }
+        if (msim_dos_int && ac->unit_class == 1) {
+            /* DOS 0x275eb / 0x27710 applies half the aim pitch to the torso. */
+            const int32_t pitch = -(int32_t)lroundf(m->pitch * 65536.0f);
+            ac->mech.tilt = (float)(pitch >> 1) / 65536.0f;
+        }
         ac->mech.twist = m->twist;   /* drawn, and the weapon mounts follow it */
         /* the pitch object (the record's second THNG node: arms, a turret's guns) turned to the aim's pitch
          * (0x10019310: -asin of the aim ray's rise from it, less the torso's pitch - left at 0 here, the torso's
@@ -3133,10 +3143,14 @@ void msim_step(msim *s, int32_t dt_ms)
                     /* engine 0x10013f00: four 30 m patrol points at x - R, z - R, x + R, z + R round the defended mech, R
                      * = its reference range (0x10013450: a unit 100 m); the goal is the first own point in the nav table;
                      * DEFLT state 7 re-enters on reaching it (cond 3, ref 0x2a; ref2 0x40 = the mech), every other point
-                     * deleted and four more made round the mech's new position (guard_drop / guard_enter). No engagement:
+                     * deleted and four more made round the mech's new position. No engagement:
                      * condition 7 is blocked while commanded and the group assignment skips commanded units */
-                    if (m->guard_n == 0 && m->state == AI_PATROL) guard_enter(s, m, 0x20000 | (t + 1));
-                    if (m->guard_n > 0) { tx = m->guard[0][0]; tz = m->guard[0][2]; r = 3000.0f; ok = 1; }
+                    const float *point = ai_waypoint_first(m);
+                    if (!point && m->state == AI_PATROL) {
+                        guard_enter(s, m, 0x20000 | (t + 1));
+                        point = ai_waypoint_first(m);
+                    }
+                    if (point) { tx = point[0]; tz = point[2]; r = 3000.0f; ok = 1; }
                 }
                 if (c == MSIM_CMD_DISENGAGE && s->player_nav >= 0 && s->player_nav < s->nav_count) {
                     tx = (float)s->navs[s->player_nav].x; tz = (float)s->navs[s->player_nav].z; r = (float)s->navs[s->player_nav].radius; ok = 1;
@@ -3186,7 +3200,8 @@ void msim_step(msim *s, int32_t dt_ms)
              * states 6-8 (0x100130f0: throttle 0x100134c0 by that range, steering 0x10013600) */
             float p[3], r = 3000.0f;
             int ok = 0;
-            if (m->state == AI_PATROL && m->guard_n > 0) { p[0] = m->guard[0][0]; p[2] = m->guard[0][2]; ok = 1; }
+            const float *point = m->state == AI_PATROL ? ai_waypoint_first(m) : NULL;
+            if (point) { p[0] = point[0]; p[2] = point[2]; ok = 1; }
             else if (m->state == AI_GODIRECT) ok = task_pos(s, m->node_tgt, p, &r);
             if (ok) {
                 dx = p[0] - (float)ac->mech.origin[0]; dz = p[2] - (float)ac->mech.origin[2];
@@ -3297,7 +3312,9 @@ void msim_step(msim *s, int32_t dt_ms)
             if (m->entered) {   /* 0x10013e00: the exit (0x10013680 cases 5 / 7 -> 0x10013e90) and the entry (0x10013790 case 7
                                  * -> 0x10013f00 round the target +0x14e: a node's guard target, a Defend order's mech) */
                 int c = s->cmd ? s->cmd[i] : 0, t = s->cmd_target ? s->cmd_target[i] : -1;
-                if (m->entered_from == AI_FOLLOW || m->entered_from == AI_PATROL) guard_drop(m);
+                if (m->entered_from == AI_FOLLOW || m->entered_from == AI_PATROL) ai_waypoint_drop(m);
+                if (msim_dos_int && m->entered_from == AI_ATTACK && m->state == AI_FOLLOW && l && l != ac)
+                    dos_formation_waypoint(m, ac, l);
                 if (m->state == AI_PATROL) {
                     if (in_star && c == MSIM_CMD_DEFEND && t >= 0) {
                         if (m->entered_from == AI_PATROL && s->defend_leg) s->defend_leg[i] |= 4;   /* a patrol point reached */
@@ -3751,6 +3768,16 @@ void msim_camera_lods(msim *s, const msim_camera *camera)
 }
 /* the engine's tick clock (DAT_1024ab44) */
 static int32_t sim_ticks(const msim *s) { return (int32_t)((int64_t)s->now * 182 / 1000); }
+
+/* 0x1daa0 rounds the 16.16 ray displacement before adding the eye position. */
+static void dos_convergence_point(const float eye[3], const float dir[3], int32_t range, float point[3])
+{
+    for (int axis = 0; axis < 3; axis++) {
+        int32_t direction = (int32_t)lroundf(dir[axis] * 65536.0f);
+        int32_t offset = (int32_t)(((int64_t)direction * range + 0x8000) >> 16);
+        point[axis] = eye[axis] + (float)offset;
+    }
+}
 /* 0x1003b740: an integer servo step - the 32-bit product (imul), divided toward zero (idiv), snapped to the target
  * when the step reaches or passes it */
 static int32_t iservo_step(msim_iservo *v, int32_t now)
@@ -4693,7 +4720,11 @@ static void combat_actor_shots(msim *s, int i, float lock_ticks)
             /* Converge at the selected target so a miss from the eye cannot send shots from
              * high mounts over a low turret by converging well behind it. */
             if (target_range > 0.0f) r = target_range;
-            to[0] = eye[0] + dir[0] * r; to[1] = eye[1] + dir[1] * r; to[2] = eye[2] + dir[2] * r;
+            if (msim_dos_int && target_range == 0.0f)
+                dos_convergence_point(eye, dir, (int32_t)r, to);
+            else {
+                for (int axis = 0; axis < 3; axis++) to[axis] = eye[axis] + dir[axis] * r;
+            }
             if (mw2_development_env("MW2_AI_AIM_TRACE"))   /* TEST ONLY */
                 fprintf(stderr, "aiaim %.2f actor %d w %d hit %d dist %.0f range %d conv %.0f eye %.0f %.0f %.0f yaw %.2f body %.2f pitch %.2f\n",
                         s->now / 1000.0, i, w, hit, dist, s->aim[i].range.value, r, eye[0], eye[1], eye[2], ey2 * 180.0f / 3.14159265f,

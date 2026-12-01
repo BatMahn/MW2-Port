@@ -25,6 +25,7 @@
 
 static char g_err[256];
 static int g_inited;
+static int g_windows;
 static void set_error(const char *m) { snprintf(g_err, sizeof g_err, "%s", m); }
 const char *SDL_GetError(void) { return g_err; }
 
@@ -37,7 +38,7 @@ bool SDL_Init(SDL_InitFlags flags)
     return true;
 }
 bool SDL_InitSubSystem(SDL_InitFlags flags) { return SDL_Init(flags); }
-void SDL_Quit(void) { if (g_inited) { plat_audio_close(); plat_quit(); } g_inited = 0; }
+void SDL_Quit(void) { if (g_windows) return; if (g_inited) { plat_audio_close(); plat_quit(); } g_inited = 0; }
 const char *SDL_GetCurrentVideoDriver(void) { return plat_name(); }
 const char *SDL_GetCurrentAudioDriver(void) { return "soundmanager"; }
 void SDL_Delay(Uint32 ms) { plat_delay_ms(ms); }
@@ -114,6 +115,7 @@ SDL_Window *SDL_CreateWindow(const char *title, int w, int h, SDL_WindowFlags fl
     win->pw = plat_window_create(title ? title : "", w, h, (flags & SDL_WINDOW_FULLSCREEN) != 0, (flags & SDL_WINDOW_HIDDEN) != 0);
     if (!win->pw) { free(win); set_error("can't create the window"); return NULL; }
     g_focus = win;
+    g_windows++;
     return win;
 }
 SDL_Window *SDL_CreateWindowWithProperties(SDL_PropertiesID p)
@@ -121,7 +123,7 @@ SDL_Window *SDL_CreateWindowWithProperties(SDL_PropertiesID p)
     props *q = P(p);
     return q ? SDL_CreateWindow(q->title, (int)q->w, (int)q->h, (SDL_WindowFlags)q->flags) : NULL;
 }
-void SDL_DestroyWindow(SDL_Window *w) { if (!w) return; plat_window_destroy(w->pw); if (g_focus == w) g_focus = NULL; free(w); }
+void SDL_DestroyWindow(SDL_Window *w) { if (!w) return; plat_window_destroy(w->pw); if (g_focus == w) g_focus = NULL; g_windows--; free(w); }
 bool SDL_SetWindowTitle(SDL_Window *w, const char *t) { if (w) plat_window_title(w->pw, t); return w != NULL; }
 bool SDL_GetWindowSizeInPixels(SDL_Window *w, int *pw, int *ph) { int a = 0, b = 0; if (w) plat_window_size(w->pw, &a, &b); if (pw) *pw = a; if (ph) *ph = b; return w != NULL; }
 bool SDL_SetWindowSize(SDL_Window *w, int pw, int ph) { return w && plat_window_set_size(w->pw, pw, ph) == 0; }
@@ -195,18 +197,27 @@ bool SDL_GetClosestFullscreenDisplayMode(SDL_DisplayID id, int w, int h, float r
 
 /* ----------------------------------------------------------------------------------------------------- OpenGL */
 static int g_gl_swap = 1;
-static void gl_load(void);
 bool SDL_GL_SetAttribute(SDL_GLAttr attr, int value) { (void)attr; (void)value; return true; }
-/* the GL functions found once a context exists (gl_dyn.h) */
-static void gl_load(void)
+/* Resolve the required functions before callers can use a new context. */
+static bool gl_load(void)
 {
 #if defined(MW2_CLASSIC_MAC) || defined(MW2_GL_DYN)
-    static int done;
-    if (!done && gl_dyn_load(plat_gl_proc) != 0) plat_message_box(1, "OpenGL", "OpenGL 1.2 functions are missing (is OpenGL installed?)");
-    done = 1;
+    static int loaded;
+    if (!loaded && gl_dyn_load(plat_gl_proc) != 0) {
+        set_error("required OpenGL entry points are missing");
+        return false;
+    }
+    loaded = 1;
 #endif
+    return true;
 }
-SDL_GLContext SDL_GL_CreateContext(SDL_Window *w) { void *c = w ? plat_gl_create(w->pw) : NULL; if (c) gl_load(); return c; }
+SDL_GLContext SDL_GL_CreateContext(SDL_Window *w)
+{
+    void *c = w ? plat_gl_create(w->pw, 1) : NULL;
+    if (!c) set_error("could not create an OpenGL context");
+    else if (!gl_load()) { plat_gl_destroy(c); c = NULL; }
+    return c;
+}
 bool SDL_GL_MakeCurrent(SDL_Window *w, SDL_GLContext c) { return w && plat_gl_make_current(w->pw, c) == 0; }
 bool SDL_GL_DestroyContext(SDL_GLContext c) { plat_gl_destroy(c); return true; }
 SDL_FunctionPointer SDL_GL_GetProcAddress(const char *p) { return (SDL_FunctionPointer)plat_gl_proc(p); }
@@ -341,6 +352,7 @@ void core_mouse_wheel(float dy)
     e.wheel.windowID = 1; e.wheel.y = dy; e.wheel.mouse_x = g_mx; e.wheel.mouse_y = g_my; e.wheel.integer_y = (Sint32)dy;
     push(&e);
 }
+void core_window_exposed(void) { SDL_Event e = {0}; e.type = SDL_EVENT_WINDOW_EXPOSED; push(&e); }
 void core_quit_request(void) { SDL_Event e; memset(&e, 0, sizeof e); e.type = SDL_EVENT_QUIT; push(&e); }
 
 /* joysticks: none yet (InputSprocket is a later step) */
@@ -427,9 +439,9 @@ void core_audio_pump(void)
     int space, frames, k, f;
     static float mixbuf[1024 * 2];
     if (!g_audio_open) return;
-    for (;;) {
-        space = RING - (int)(g_wr - g_rd) - 1;
-        if (space < 256) break;
+    /* Bound a pump even if the device drains the ring while we mix. */
+    space = RING - (int)(g_wr - g_rd) - 1;
+    while (space >= 256) {
         frames = space > 1024 ? 1024 : space;
         memset(mixbuf, 0, sizeof mixbuf);
         for (k = 0; k < 4; k++) {
@@ -449,6 +461,7 @@ void core_audio_pump(void)
             g_ring[((g_wr + (unsigned)f) % RING) * 2 + 1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
         }
         g_wr += (unsigned)frames;
+        space -= frames;
     }
 }
 
@@ -456,7 +469,17 @@ void core_audio_pump(void)
 /* The shell's use: textures (ABGR8888 - bytes R, G, B, A as the game writes them -, RGB24) drawn as rectangles in the
  * logical resolution (letterboxed / integer-scaled into the window), clear, present, read back. */
 struct SDL_Texture { SDL_Renderer *rd; GLuint id; int w, h, W, H, fmt, linear, blend; void *lockbuf; };
-struct SDL_Renderer { SDL_Window *win; void *ctx; int lw, lh, mode; int vp[4]; float sx, sy; int clip_on; SDL_Rect clip; uint8_t *upload; size_t upload_cap; };
+struct SDL_Renderer {
+    SDL_Window *win;
+    void *ctx;
+    int lw, lh, mode;
+    int vp[4], output_w, output_h, view_valid;
+    float sx, sy;
+    int clip_on, scissored;
+    SDL_Rect clip;
+    uint8_t *upload;
+    size_t upload_cap;
+};
 
 static int p2(int v) { int p = 1; while (p < v) p <<= 1; return p; }
 
@@ -468,11 +491,22 @@ SDL_Renderer *SDL_CreateRenderer(SDL_Window *win, const char *name)
     r = calloc(1, sizeof *r);
     if (!r) return NULL;
     r->win = win;
-    r->ctx = plat_gl_create(win->pw);
+    r->ctx = plat_gl_create(win->pw, 0);
     if (!r->ctx) { free(r); set_error("no OpenGL context for the renderer"); return NULL; }
-    plat_gl_make_current(win->pw, r->ctx);
-    gl_load();
+    if (plat_gl_make_current(win->pw, r->ctx) != 0) {
+        set_error("could not activate the OpenGL context");
+        plat_gl_destroy(r->ctx);
+        free(r);
+        return NULL;
+    }
+    if (!gl_load()) {
+        plat_gl_destroy(r->ctx);
+        free(r);
+        return NULL;
+    }
     glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE); glDisable(GL_LIGHTING);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1); glPixelStorei(GL_PACK_ALIGNMENT, 1);
     return r;
 }
@@ -480,7 +514,7 @@ void SDL_DestroyRenderer(SDL_Renderer *r) { if (!r) return; plat_gl_destroy(r->c
 const char *SDL_GetRendererName(SDL_Renderer *r) { (void)r; return "opengl"; }
 bool SDL_SetRenderVSync(SDL_Renderer *r, int v) { (void)r; plat_gl_swap_interval(v); return true; }
 bool SDL_GetRenderOutputSize(SDL_Renderer *r, int *w, int *h) { return r && SDL_GetWindowSizeInPixels(r->win, w, h); }
-bool SDL_SetRenderLogicalPresentation(SDL_Renderer *r, int w, int h, SDL_RendererLogicalPresentation mode) { if (r) { r->lw = w; r->lh = h; r->mode = mode; } return r != NULL; }
+bool SDL_SetRenderLogicalPresentation(SDL_Renderer *r, int w, int h, SDL_RendererLogicalPresentation mode) { if (r) { r->lw = w; r->lh = h; r->mode = mode; r->view_valid = 0; } return r != NULL; }
 bool SDL_GetRenderLogicalPresentation(SDL_Renderer *r, int *w, int *h, SDL_RendererLogicalPresentation *mode)
 {
     if (!r) return false;
@@ -538,7 +572,10 @@ SDL_Texture *SDL_CreateTexture(SDL_Renderer *r, SDL_PixelFormat fmt, SDL_Texture
     plat_gl_make_current(r->win->pw, r->ctx);
     glGenTextures(1, &t->id);
     glBindTexture(GL_TEXTURE_2D, t->id);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, t->W, t->H, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glTexImage2D(GL_TEXTURE_2D, 0, fmt == SDL_PIXELFORMAT_RGB24 ? GL_RGB : GL_RGBA,
+                 t->W, t->H, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     return t;
@@ -586,13 +623,26 @@ void SDL_WaitThread(SDL_Thread *t, int *status) { if (!t) return; if (status) *s
 int SDL_GetNumLogicalCPUCores(void) { return 1; }
 bool SDL_SetTextureBlendMode(SDL_Texture *t, SDL_BlendMode m) { if (t) t->blend = m == SDL_BLENDMODE_BLEND; return t != NULL; }
 bool SDL_HideCursor(void) { plat_hide_cursor(); return true; }
-bool SDL_SetTextureScaleMode(SDL_Texture *t, SDL_ScaleMode m) { if (t) t->linear = m == SDL_SCALEMODE_LINEAR; return t != NULL; }
+bool SDL_SetTextureScaleMode(SDL_Texture *t, SDL_ScaleMode m)
+{
+    if (!t) return false;
+    int linear = m == SDL_SCALEMODE_LINEAR;
+    if (t->linear == linear) return true;
+    SDL_Renderer *r = t->rd;
+    if (plat_gl_make_current(r->win->pw, r->ctx) != 0) return false;
+    t->linear = linear;
+    glBindTexture(GL_TEXTURE_2D, t->id);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, linear ? GL_LINEAR : GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, linear ? GL_LINEAR : GL_NEAREST);
+    return true;
+}
 bool SDL_UpdateTexture(SDL_Texture *t, const SDL_Rect *rect, const void *pixels, int pitch)
 {
     int x = 0, y = 0, w, h, bpp, ew, eh, k;
     size_t row, size;
     const uint8_t *src = pixels;
     SDL_Renderer *r;
+    GLenum format;
     if (!t || !pixels) return false;
     w = rect ? rect->w : t->w; h = rect ? rect->h : t->h;
     if (rect) { x = rect->x; y = rect->y; }
@@ -601,11 +651,18 @@ bool SDL_UpdateTexture(SDL_Texture *t, const SDL_Rect *rect, const void *pixels,
     r = t->rd;
     if (plat_gl_make_current(r->win->pw, r->ctx) != 0) return false;
 
-    /* Extend only the outside edges into the power-of-two padding. Keep
-     * one RGBA upload buffer per renderer so the canvas can reuse it. */
-    ew = w + (x + w == t->w && t->w < t->W);
-    eh = h + (y + h == t->h && t->h < t->H);
-    row = (size_t)ew * 4;
+    format = bpp == 3 ? GL_RGB : GL_RGBA;
+    ew = w + (t->linear && x + w == t->w && t->w < t->W);
+    eh = h + (t->linear && y + h == t->h && t->h < t->H);
+    glBindTexture(GL_TEXTURE_2D, t->id);
+    if (ew == w && eh == h && pitch == w * bpp) {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, format, GL_UNSIGNED_BYTE, pixels);
+        return true;
+    }
+
+    /* Pack subrectangles tightly for old GL drivers. Duplicate the outside
+     * edge when linear sampling needs the power-of-two padding. */
+    row = (size_t)ew * (size_t)bpp;
     size = row * (size_t)eh;
     if (size > r->upload_cap) {
         uint8_t *storage = realloc(r->upload, size);
@@ -616,45 +673,44 @@ bool SDL_UpdateTexture(SDL_Texture *t, const SDL_Rect *rect, const void *pixels,
     for (k = 0; k < h; k++) {
         const uint8_t *s = src + (size_t)k * (size_t)pitch;
         uint8_t *dst = r->upload + (size_t)k * row;
-        if (bpp == 4) memcpy(dst, s, (size_t)w * 4);
-        else {
-            int i;
-            for (i = 0; i < w; i++) {
-                memcpy(dst + i * 4, s + i * 3, 3);
-                dst[i * 4 + 3] = 255;
-            }
-        }
-        if (ew > w) memcpy(dst + w * 4, dst + (w - 1) * 4, 4);
+        memcpy(dst, s, (size_t)w * (size_t)bpp);
+        if (ew > w) memcpy(dst + w * bpp, dst + (w - 1) * bpp, (size_t)bpp);
     }
     if (eh > h) memcpy(r->upload + (size_t)h * row, r->upload + (size_t)(h - 1) * row, row);
-    glBindTexture(GL_TEXTURE_2D, t->id);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, ew, eh, GL_RGBA, GL_UNSIGNED_BYTE, r->upload);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, ew, eh, format, GL_UNSIGNED_BYTE, r->upload);
     return true;
 }
 static void begin2d(SDL_Renderer *r)
 {
     int ow = 0, oh = 0;
     plat_gl_make_current(r->win->pw, r->ctx);
-    layout(r);
     SDL_GetWindowSizeInPixels(r->win, &ow, &oh);
-    /* GL's viewport is bottom-up: the logical area's rows top first */
-    glViewport(r->vp[0], oh - r->vp[1] - r->vp[3], r->vp[2], r->vp[3]);
-    glMatrixMode(GL_PROJECTION); glLoadIdentity();
-    glOrtho(0, r->lw > 0 && r->mode ? r->lw : ow, r->lh > 0 && r->mode ? r->lh : oh, 0, -1, 1);
-    glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+    if (!r->view_valid || r->output_w != ow || r->output_h != oh) {
+        layout(r);
+        /* GL's viewport is bottom-up: the logical area's rows top first. */
+        glViewport(r->vp[0], oh - r->vp[1] - r->vp[3], r->vp[2], r->vp[3]);
+        glMatrixMode(GL_PROJECTION); glLoadIdentity();
+        glOrtho(0, r->lw > 0 && r->mode ? r->lw : ow, r->lh > 0 && r->mode ? r->lh : oh, 0, -1, 1);
+        glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+        r->output_w = ow;
+        r->output_h = oh;
+        r->view_valid = 1;
+    }
     if (r->clip_on) {   /* logical -> the viewport's pixels, GL's rows bottom-up */
         float kx = r->lw > 0 && r->mode ? (float)r->vp[2] / (float)r->lw : 1.0f, ky = r->lh > 0 && r->mode ? (float)r->vp[3] / (float)r->lh : 1.0f;
         int x = r->vp[0] + (int)(r->clip.x * kx + 0.5f), y = r->vp[1] + (int)(r->clip.y * ky + 0.5f);
         int w = (int)(r->clip.w * kx + 0.5f), h = (int)(r->clip.h * ky + 0.5f);
-        glEnable(GL_SCISSOR_TEST);
+        if (!r->scissored) glEnable(GL_SCISSOR_TEST);
         glScissor(x, oh - y - h, w < 0 ? 0 : w, h < 0 ? 0 : h);
-    } else glDisable(GL_SCISSOR_TEST);
+    } else if (r->scissored) glDisable(GL_SCISSOR_TEST);
+    r->scissored = r->clip_on;
 }
 bool SDL_RenderClear(SDL_Renderer *r)
 {
     if (!r) return false;
     plat_gl_make_current(r->win->pw, r->ctx);
-    glDisable(GL_SCISSOR_TEST);
+    if (r->scissored) glDisable(GL_SCISSOR_TEST);
+    r->scissored = 0;
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     return true;
@@ -670,17 +726,15 @@ bool SDL_RenderTexture(SDL_Renderer *r, SDL_Texture *t, const SDL_FRect *src, co
     else { x0 = 0; y0 = 0; x1 = (float)(r->mode ? r->lw : r->vp[2]); y1 = (float)(r->mode ? r->lh : r->vp[3]); }
     glEnable(GL_TEXTURE_2D);
     glBindTexture(GL_TEXTURE_2D, t->id);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, t->linear ? GL_LINEAR : GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, t->linear ? GL_LINEAR : GL_NEAREST);
-    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
-    if (t->blend) { glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); } else glDisable(GL_BLEND);
+    if (t->blend) glEnable(GL_BLEND);
     glBegin(GL_QUADS);
     glTexCoord2f(s0, t0); glVertex2f(x0, y0);
     glTexCoord2f(s1, t0); glVertex2f(x1, y0);
     glTexCoord2f(s1, t1); glVertex2f(x1, y1);
     glTexCoord2f(s0, t1); glVertex2f(x0, y1);
     glEnd();
-    glDisable(GL_TEXTURE_2D); glDisable(GL_BLEND);
+    glDisable(GL_TEXTURE_2D);
+    if (t->blend) glDisable(GL_BLEND);
     return true;
 }
 bool SDL_RenderPresent(SDL_Renderer *r) { if (!r) return false; plat_gl_swap(r->win->pw); core_audio_pump(); return true; }

@@ -155,15 +155,29 @@ static const uint32_t MUSIC[3][17] = {
     {0x23, 0, 0, 0, 0x20000000, 0, 0, 0x23, 0x20000000, 0x23, 0x20000000, 0, 0, 0x23, 0, 0x20000000, 0x20000000},
 };
 #define GUS_MUSIC_OFFSET 32
+#ifndef MW2_CLASSIC_MAC
 static gus_bank *g_bank;
+#else
+#define g_bank NULL
+#endif
 static gus_song *g_song;
 static uint8_t  *g_song_data;
 static int       g_song_entry = -1;
+#ifdef MW2_CLASSIC_MAC
+#define g_mt32 NULL
+#define mt32_song_close(song) ((void)(song))
+#else
 static mt32_synth *g_mt32;   /* the MT-32 (the menu music's default); NULL: Gravis patches if present */
+#endif
 static mt32_song  *g_msong;
-static gus_sink    g_builtin;   /* the classic Mac build's QuickTime synth (g_use_builtin): the GUS song set as MIDI */
-static int         g_use_builtin;
-#define GUS_OPEN(d, n, r) (g_use_builtin ? gus_song_open_sink((d), (n), (r), &g_builtin) : gus_song_open(g_bank, (d), (n), (r)))
+#ifdef MW2_CLASSIC_MAC
+static const gus_sink g_builtin = {.midi = qtmidi_msg};
+static int g_use_builtin;
+#define GUS_OPEN(d, n, r) gus_song_open_sink((d), (n), (r), &g_builtin)
+#else
+#define g_use_builtin 0
+#define GUS_OPEN(d, n, r) gus_song_open(g_bank, (d), (n), (r))
+#endif
 #ifndef MW2_NO_SC55
 static sc55_synth *g_sc55;   /* the SC-55 (the General MIDI set, as MPU401.MDI); its song loops on its own thread */
 #define SC55_STOP() (g_sc55 ? sc55_stop(g_sc55) : (void)0)
@@ -180,6 +194,7 @@ static void music_render(float *out, int frames)
 #ifndef MW2_NO_SC55
     if (g_sc55) { sc55_render(g_sc55, out, frames); return; }   /* (queued by its thread; the song loops there) */
 #endif
+#ifndef MW2_CLASSIC_MAC
     if (g_mt32) {   /* the MT-32 song set; loops */
         if (g_msong && !mt32_song_render(g_msong, out, frames) && g_song_data && g_song_len > 0) {
             mt32_song_close(g_msong);
@@ -187,6 +202,7 @@ static void music_render(float *out, int frames)
         }
         return;
     }
+#endif
     if (g_song && !gus_song_render(g_song, out, frames) && g_song_data && g_song_len > 0) {
         /* ended: the menu music loops (the shell's songs repeat while you stay on a screen) */
         gus_song_close(g_song);
@@ -197,7 +213,9 @@ static void music_cb(void *u, float *out, int frames)
 {
     (void)u;
     music_render(out, frames);
+#ifndef MW2_CLASSIC_MAC
     for (int i = 0; i < frames * 2; i++) out[i] *= g_music_gain;
+#endif
 }
 static shelldb g_db;
 static sfx *g_sfx;
@@ -794,16 +812,45 @@ static smk *open_smk(const char *name)
 }
 static void blit_smk(smk *s, int x, int y)
 {
-    int w = smk_width(s), h = smk_height(s), i, j;
+    int w = smk_width(s), h = smk_height(s);
     const uint8_t *px = smk_pixels(s);
     const uint8_t (*pal)[3] = smk_palette(s);
-    for (j = 0; j < h; j++)
-        for (i = 0; i < w; i++) {
-            int X = x + i, Y = y + j;
-            if (X < 0 || Y < 0 || X >= W || Y >= H) continue;
-            memcpy(g_fb + ((size_t)Y * W + (size_t)X) * 3, pal[px[(size_t)j * (size_t)w + (size_t)i]], 3);
+    int left = x < 0 ? -x : 0, top = y < 0 ? -y : 0;
+    int right = x + w > W ? W - x : w, bottom = y + h > H ? H - y : h;
+    if (right <= left || bottom <= top) return;
+    for (int j = top; j < bottom; j++) {
+        const uint8_t *src = px + (size_t)j * w + left;
+        uint8_t *dst = g_fb + ((size_t)(y + j) * W + x + left) * 3;
+        for (int i = left; i < right; i++, dst += 3) {
+            const uint8_t *rgb = pal[*src++];
+            dst[0] = rgb[0]; dst[1] = rgb[1]; dst[2] = rgb[2];
         }
+    }
 }
+
+#ifdef MW2_CLASSIC_MAC
+static void shell_upload_region(SDL_Texture *tx, SDL_Rect area)
+{
+    if (area.x < 0) { area.w += area.x; area.x = 0; }
+    if (area.y < 0) { area.h += area.y; area.y = 0; }
+    if (area.w > W - area.x) area.w = W - area.x;
+    if (area.h > H - area.y) area.h = H - area.y;
+    if (area.w > 0 && area.h > 0)
+        SDL_UpdateTexture(tx, &area, g_fb + (area.y * W + area.x) * 3, W * 3);
+}
+
+static void include_smk_rect(SDL_Rect *area, smk *s, int x, int y)
+{
+    int right = x + smk_width(s), bottom = y + smk_height(s);
+    if (area->w && area->h) {
+        if (right < area->x + area->w) right = area->x + area->w;
+        if (bottom < area->y + area->h) bottom = area->y + area->h;
+        if (x > area->x) x = area->x;
+        if (y > area->y) y = area->y;
+    }
+    *area = (SDL_Rect){x, y, right - x, bottom - y};
+}
+#endif
 
 /* ---- a screen "clip" (FUN_000399b0): a Smacker video, or a still SHP (the Instant Action context's buttons,
  * WIABKG1 / WIASTAR / WIACN ..., flags 4 / 0x24), drawn at its hotspot */
@@ -1094,7 +1141,20 @@ static void movie_test_shot(const smk *s)
 /* ---- full-screen cinematic (320x200 scaled to 640x480; the port's movie looks above) ---- */
 static void play_cinematic(SDL_Renderer *rd, SDL_Texture *tx, const char *name, int headless)
 {
-    smk *s = open_smk(name);
+    smk *s = NULL;
+#ifdef MW2_CLASSIC_MAC
+    SDL_Texture *raw = NULL;
+    int16_t *sound_frame = NULL;
+    size_t sound_capacity = 0, sound_written = 0, sound_length = 0;
+    int sound_rate = 0, sound_started = 0;
+    uint8_t *rgb = NULL;
+    if (!headless) {
+        char path[64];
+        snprintf(path, sizeof path, "SMK/%s.SMK", name);
+        s = smk_open_stream(dp_fopen(path, "rb"));
+    }
+#endif
+    if (!s) s = open_smk(name);
     int f, n, last = -1;
     unsigned char *snd = NULL;
     Uint64 t0;
@@ -1108,6 +1168,23 @@ static void play_cinematic(SDL_Renderer *rd, SDL_Texture *tx, const char *name, 
     look = movie_look(s, &fit);
     n = headless ? 3 : smk_frames(s);
     if (headless && mw2_development_env("MW2_SHELL_MOVIE_FRAME")) n = atoi(mw2_development_env("MW2_SHELL_MOVIE_FRAME"));   /* TEST ONLY: frames decoded */
+#ifdef MW2_CLASSIC_MAC
+    if (!headless) {
+        int w = smk_width(s), h = smk_height(s);
+        raw = SDL_CreateTexture(rd, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING, w, h);
+        if (raw) {
+            SDL_SetTextureScaleMode(raw, SDL_SCALEMODE_NEAREST);
+            rgb = malloc((size_t)w * h * 3);
+        }
+        sound_rate = smk_audio_rate(s);
+        double samples = sound_rate * (2.0 + n * smk_frame_ms(s) / 1000.0);
+        if (g_sfx && samples > 0 && samples <= 32 * 1024 * 1024) {
+            sound_length = (size_t)samples;
+            snd = malloc(sound_length);
+            if (snd) memset(snd, 128, sound_length);
+        }
+    }
+#else
     {   /* the clip's sound (audio track 0), mixed as one 8-bit voice; the frames then follow the clock */
         int16_t *a = NULL;
         size_t ns = 0;
@@ -1123,27 +1200,65 @@ static void play_cinematic(SDL_Renderer *rd, SDL_Texture *tx, const char *name, 
         free(a);
         if (mw2_development_env("MW2_SMK_TRACE")) fprintf(stderr, "cinematic %s: %d frames, audio %zu samples at %d Hz, %d channel(s)\n", name, smk_frames(s), ns, rate, ch);
     }
+#endif
     t0 = SDL_GetTicks();
     for (f = 0; f < n; f++) {
         int x, y, sw = smk_width(s), sh = smk_height(s);
         SDL_Event e;
         int skip = 0;
-        smk_next(s);
+        if (smk_next(s) < 0) break;
+#ifdef MW2_CLASSIC_MAC
+        if (snd) {
+            int channels = 1;
+            size_t count = smk_current_audio(s, &sound_frame, &sound_capacity, &channels);
+            count /= (size_t)channels;
+            if (count > sound_length - sound_written) count = sound_length - sound_written;
+            for (size_t i = 0; i < count; i++) {
+                int v = channels == 2 ? (sound_frame[2 * i] + sound_frame[2 * i + 1]) / 2 : sound_frame[i];
+                snd[sound_written++] = (unsigned char)((v >> 8) + 128);
+            }
+            if (sound_written && !sound_started) {
+                sfx_play_pcm(g_sfx, snd, (int)sound_length, sound_rate, 1.0f, 0);
+                sound_started = 1;
+            }
+        }
+        if (f == 0) t0 = SDL_GetTicks();
+#endif
         if (!headless) {   /* keep pace with the sound: drop frames when behind, wait when ahead */
             double due = (double)(f + 1) * smk_frame_ms(s);
             if ((double)(SDL_GetTicks() - t0) > due + 2.0 * smk_frame_ms(s) && f + 1 < n) continue;
         }
         last = f;
-        for (y = 0; y < H; y++)
-            for (x = 0; x < W; x++) {
-                int sx = x * sw / W, sy = y * sh / H;
-                memcpy(g_fb + ((size_t)y * W + (size_t)x) * 3, smk_palette(s)[smk_pixels(s)[(size_t)sy * (size_t)sw + (size_t)sx]], 3);
-            }
+#ifdef MW2_CLASSIC_MAC
+        if (headless || !rgb)
+#endif
+        {
+            for (y = 0; y < H; y++)
+                for (x = 0; x < W; x++) {
+                    int sx = x * sw / W, sy = y * sh / H;
+                    memcpy(g_fb + ((size_t)y * W + (size_t)x) * 3, smk_palette(s)[smk_pixels(s)[(size_t)sy * (size_t)sw + (size_t)sx]], 3);
+                }
+        }
         if (!headless) {
             Uint64 now;
-            if (look < 0 || movie_present(rd, s, look, fit, &mtx, &mp) != 0) {   /* (a look: the 640x480 frame if it can't be drawn) */
-                SDL_UpdateTexture(tx, NULL, g_fb, W * 3);
-                SDL_RenderClear(rd); SDL_RenderTexture(rd, tx, NULL, NULL); text_layer_draw(rd); SDL_RenderPresent(rd);
+            if (look < 0 || movie_present(rd, s, look, fit, &mtx, &mp) != 0) {
+#ifdef MW2_CLASSIC_MAC
+                if (rgb) {
+                    const uint8_t *pixels = smk_pixels(s);
+                    const uint8_t (*pal)[3] = smk_palette(s);
+                    for (int i = 0; i < sw * sh; i++) memcpy(rgb + i * 3, pal[pixels[i]], 3);
+                    SDL_UpdateTexture(raw, NULL, rgb, sw * 3);
+                } else
+#endif
+                    SDL_UpdateTexture(tx, NULL, g_fb, W * 3);
+                SDL_RenderClear(rd);
+#ifdef MW2_CLASSIC_MAC
+                SDL_RenderTexture(rd, rgb ? raw : tx, NULL, NULL);
+#else
+                SDL_RenderTexture(rd, tx, NULL, NULL);
+#endif
+                text_layer_draw(rd);
+                SDL_RenderPresent(rd);
             }
             while (shell_poll(&e)) if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_QUIT) skip = 1;
             if (skip) break;
@@ -1159,6 +1274,11 @@ static void play_cinematic(SDL_Renderer *rd, SDL_Texture *tx, const char *name, 
         if (o) { fprintf(o, "P6\n%d %d\n255\n", smk_width(s), smk_height(s)); for (i2 = 0; i2 < smk_width(s) * smk_height(s); i2++) fwrite(smk_palette(s)[smk_pixels(s)[i2]], 1, 3, o); fclose(o); }
     }
     if (mtx) SDL_DestroyTexture(mtx);
+#ifdef MW2_CLASSIC_MAC
+    if (raw) SDL_DestroyTexture(raw);
+    free(rgb);
+    free(sound_frame);
+#endif
     if (snd) { sfx_stop_pcm(g_sfx, snd); free(snd); }
     smk_close(s);
     g_cursor_off = 0;
@@ -1203,8 +1323,11 @@ static void play_entry(int entry, int screen)
             if (g_sc55) g_sc55_on = sc55_play(g_sc55, g_song_data, (size_t)n) == 0;
             else
 #endif
+#ifndef MW2_CLASSIC_MAC
             if (g_mt32) g_msong = mt32_song_open(g_mt32, g_song_data, (size_t)n);
-            else g_song = GUS_OPEN(g_song_data, (size_t)n, sfx_rate(g_sfx));
+            else
+#endif
+                g_song = GUS_OPEN(g_song_data, (size_t)n, sfx_rate(g_sfx));
         }
         g_song_entry = entry;
         g_song_len = n; g_song_rate = sfx_rate(g_sfx);
@@ -1217,8 +1340,9 @@ static void play_entry(int entry, int screen)
  * SC-55 (ROM dumps in sc55/, sc55= or MW2_SC55; not in the legacy build) and Gravis UltraSound patches (ultrasnd= /
  * ULTRADIR / MW2_ULTRASND) - none asked for. g_mm_have: the devices whose files are here (a device that failed to open
  * is taken off) */
-static const char *g_mm_mt32, *g_mm_sc55, *g_mm_gus;
 static int  g_mm_have[PORTCFG_MM_COUNT];
+#ifndef MW2_CLASSIC_MAC
+static const char *g_mm_mt32, *g_mm_sc55, *g_mm_gus;
 static char g_mm_model[32];
 static int mt32_files(const char *d)
 {
@@ -1233,8 +1357,17 @@ static int mt32_files(const char *d)
     }
     return c && q;
 }
+#endif
 static void music_device_open(int pref, int startup)
 {
+#ifdef MW2_CLASSIC_MAC
+    const char *music = getenv("MW2_MUSIC");
+    (void)pref;
+    if (startup && g_sfx && (!music || strcmp(music, "off") != 0) && qtmidi_open() == 0) {
+        g_use_builtin = 1;
+        sfx_set_music(g_sfx, music_cb, NULL);
+    }
+#else
     int dev, q;
     if (startup) {
         const char *mm = getenv("MW2_MENU_MUSIC");
@@ -1263,18 +1396,6 @@ static void music_device_open(int pref, int startup)
         if (dev == PORTCFG_MM_GUS && (g_bank = gus_bank_open(g_mm_gus, 1024))) break;
         g_mm_have[dev] = 0;
     }
-#ifdef MW2_CLASSIC_MAC
-    {   /* the classic Mac build: QuickTime's synthesizer playing the General MIDI song set when no device opened, or
-         * with MW2_MUSIC=builtin (mw2.env) */
-        const char *mm = getenv("MW2_MUSIC");
-        int want = mm && strcmp(mm, "builtin") == 0;
-        if (want && g_bank) { gus_bank_close(g_bank); g_bank = NULL; }
-        if (want && g_mt32) { mt32_close(g_mt32); g_mt32 = NULL; }
-        g_use_builtin = 0;
-        if (g_sfx && !g_mt32 && !g_bank && !g_sc55 && qtmidi_open() == 0) { g_use_builtin = 1; g_builtin.midi = qtmidi_msg; }
-        if (MW2_DEVELOPMENT_LOGS && g_use_builtin) fprintf(stderr, "mw2: menu music QuickTime's synthesizer\n");
-    }
-#endif
     if (pref != PORTCFG_MM_AUTO && !g_mm_have[pref])
         fprintf(stderr, "mw2: menu_music=%s: its files are not there%s - using the first device found\n", PORTCFG_MM_NAME[pref],
 #ifdef MW2_NO_SC55
@@ -1289,6 +1410,7 @@ static void music_device_open(int pref, int startup)
                 g_sc55 ? g_mm_model : "", g_sc55 ? " (ROMs from " : "",
                 g_mt32 ? g_mm_mt32 : g_sc55 ? g_mm_sc55 : g_bank ? g_mm_gus : "", g_mt32 || g_bank || g_sc55 ? ")" : "");
     }
+#endif
 }
 /* a new menu_music= choice (Combat Variables, on leaving it): the song stopped, the device closed and the chosen one
  * opened, the song playing before started again on it (its number in the new device's set) */
@@ -1299,8 +1421,10 @@ static void music_switch(int pref)
     sfx_lock(g_sfx);
     if (g_song_entry >= 0 && (g_song || g_msong || g_sc55_on)) num = g_song_entry + 1 - (g_mt32 ? 24 : GUS_MUSIC_OFFSET);
     gus_song_close(g_song); g_song = NULL; mt32_song_close(g_msong); g_msong = NULL; SC55_STOP(); g_sc55_on = 0; g_song_entry = -1;
+#ifndef MW2_CLASSIC_MAC
     mt32_close(g_mt32); g_mt32 = NULL;
     gus_bank_close(g_bank); g_bank = NULL;
+#endif
 #ifndef MW2_NO_SC55
     sc55_close(g_sc55); g_sc55 = NULL;
 #endif
@@ -1513,9 +1637,13 @@ static const char *sim_archive(void)
 static void setenv_or_unset(const char *k, const char *v) { if (v && v[0]) setenv(k, v, 1); else unsetenv(k); }
 
 /* the simulation's exit: 42 = the in-game MAIN MENU's Flee to Windows (MW2.DLL 0x100642e0) - the game ends there */
+#ifdef MW2_CLASSIC_MAC
+int glview_main(int argc, char **argv);
+#endif
+
 static void sim_returned(int rc)
 {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(MW2_CLASSIC_MAC)
     int code = rc;
 #else
     int code = rc != -1 && WIFEXITED(rc) ? WEXITSTATUS(rc) : -1;
@@ -1525,7 +1653,6 @@ static void sim_returned(int rc)
 
 static void sim_command(char *line, size_t n, const char *scen, const char *save)
 {
-    const char *cmd = mw2_development_env("MW2_SIM");
     setenv("MW2_INSTALL_DIR", save, 1);   /* (the only place the child gets its paths) */
     if (g_cfg.cd[0]) {
         size_t k = strlen(g_cfg.cd);
@@ -1540,6 +1667,10 @@ static void sim_command(char *line, size_t n, const char *scen, const char *save
     setenv("MW2_TEXTURES", PORTCFG_TX_NAME[g_edf.tx], 1);
     if (g_cfg.ultrasnd[0] && !getenv("MW2_ULTRASND")) setenv("MW2_ULTRASND", g_cfg.ultrasnd, 1);
     if (g_cfg.music[0] && !getenv("MW2_MUSIC_DIR")) setenv("MW2_MUSIC_DIR", g_cfg.music, 1);
+#ifdef MW2_CLASSIC_MAC
+    (void)line; (void)n; (void)scen;
+#else
+    const char *cmd = mw2_development_env("MW2_SIM");
     if (cmd) snprintf(line, n, cmd, scen);
     else {
 #ifdef MW2_ONE_BINARY   /* one executable: the shell runs itself again as the simulation ("mw2 --sim ...") */
@@ -1548,6 +1679,26 @@ static void sim_command(char *line, size_t n, const char *scen, const char *save
         snprintf(line, n, "\"%sglview\" \"%s\" \"%s\" %s @ %s", g_exe_dir, g_edf.models, g_edf.textures, g_edf.kind, scen);
 #endif
     }
+#endif
+}
+
+static int run_simulation(const char *line, char *scene)
+{
+#ifdef MW2_CLASSIC_MAC
+    /* Classic Mac OS has no command shell to launch the Unix child. */
+    char *args[] = {"--sim", g_edf.models, g_edf.textures, g_edf.kind, "@", scene, NULL};
+    (void)line;
+    dp_clear_roots();
+    int rc = glview_main(6, args);
+    dp_clear_roots();
+    dp_add_root(g_cfg.install);
+    dp_add_disc_roots(g_cfg.cd);
+    sfx_loops_apart = 0;
+    return rc;
+#else
+    (void)scene;
+    return system(line);
+#endif
 }
 
 static int g_load_clan;      /* the clan whose dropship the loading screen shows */
@@ -1609,6 +1760,7 @@ static void shell_show_after_sim(void)
     if (!g_win) return;
     if (!shell_keep_window()) SDL_ShowWindow(g_win);
     SDL_RaiseWindow(g_win);
+
 }
 static void loading_screen(int clan)
 {
@@ -1723,7 +1875,7 @@ static int launch_ia(void)
     snprintf(path, sizeof path, "%s/MW2MSN.CFG", save);
     remove(path);   /* a stale result must not be mistaken for this mission's */
     loading_screen(g_load_clan);
-    rc = system(line);
+    rc = run_simulation(line, scen);
     read_results(save);
     sim_returned(rc);
     shell_show_after_sim();
@@ -3957,7 +4109,7 @@ static int launch_campaign_m(int clan, int reg, int m)
     sfx_stop_loops(g_sfx);
     shell_hide_for_sim();
     loading_screen(g_load_clan);
-    rc = system(line);
+    rc = run_simulation(line, scen);
     sim_returned(rc);
     shell_show_after_sim();
     if (read_results(save)) return 0;
@@ -4127,6 +4279,9 @@ static void menu_audio_levels(const uint8_t *snd)
 {
     sfx_lock(g_sfx);
     g_music_gain = menu_volume(rd32(snd + 0x0c));
+#ifdef MW2_CLASSIC_MAC
+    qtmidi_set_gain(g_music_gain);
+#endif
     sfx_unlock(g_sfx);
     sfx_set_gains(g_sfx, menu_volume(rd32(snd + 0x04)), menu_volume(rd32(snd + 0x08)));
     if (g_amb) sfx_pcm_level(g_sfx, g_amb->pcm, g_amb_level, 0.0f);
@@ -4148,7 +4303,7 @@ static void menu_slider(uint8_t *snd, int offset, int x)
     }
 }
 
-static void combat_variables(SDL_Renderer *rd, SDL_Texture *tx, int headless)
+static int combat_variables(SDL_Renderer *rd, SDL_Texture *tx, int headless)
 {
     const char *script = headless ? mw2_development_env("MW2_CV_EVENTS") : NULL;   /* TEST ONLY: events as MW2_SHELL_MENU_EVENTS, all in
                                                                        * the one headless pass; the settings then saved */
@@ -4156,10 +4311,21 @@ static void combat_variables(SDL_Renderer *rd, SDL_Texture *tx, int headless)
     char p[700];
     FILE *f;
     portcfg pc;
-    int done = 0, i, nmodes = 0, mi = -1, mm0, slider = -1;
+    int done = 0, quit = 0, i, nmodes = 0, mi = -1, mm0, slider = -1;
     static const int SY[3] = {128, 152, 176}, SO[3] = {0x0c, 0x04, 0x08};
     struct { int w, h; } modes[64];
     smk *logo = open_smk("AMWLOGO1");
+    shp_frame slider_art[2] = {{0}};
+    int slider_ok[2] = {0};
+    uint8_t *slider_data = NULL;
+    long slider_size = shelldb_entry(&g_db, 7, &slider_data);
+#ifdef MW2_CLASSIC_MAC
+    Uint64 logo_next = 0;
+    int redraw = 1;
+#endif
+    if (slider_size > 0)
+        for (i = 0; i < 2; i++) slider_ok[i] = shp_decode(slider_data, (size_t)slider_size, i, &slider_art[i]) == 0;
+    free(slider_data);
     /* the original's rows (DIFFICULTY and HEAT TRACKING 20 px up, see above), the port's DISPLAY, RENDERER, TEXTURES */
     static const int ROW_Y[14] = {199, 219, 277, 297, 317, 337, 357, 377, 397, 416, 436, 456, 239, 258};
     static const char *const ED_TEXT[PORTCFG_ED_COUNT] = {"ENHANCED", "DOS", "3DFX", "ATI RAGE", "S3 VIRGE", "POWERVR", "MATROX MYSTIQUE", "RENDITION"};
@@ -4194,9 +4360,14 @@ static void combat_variables(SDL_Renderer *rd, SDL_Texture *tx, int headless)
         tx_lock = !portcfg_texset_ok(&g_cfg, pc.renderer, PORTCFG_TX_TITANIUM) || pc.renderer == PORTCFG_ED_RENDITION;
         if (!headless || script) {
             while (MW2_DEVELOPMENT_LOGS && script ? gm_script_event(&script, &e) : shell_poll(&e)) {
+#ifdef MW2_CLASSIC_MAC
+                redraw = 1;
+#endif
                 /* the loop runs while 0x2a6f0 reads no key and 0x377b0 no right press (FUN_000258e0 case 1): any key leaves -
                  * one the DOS keyboard reads as a character (not a lone Shift / Ctrl / Alt) */
-                if (e.type == SDL_EVENT_QUIT || (e.type == SDL_EVENT_KEY_DOWN && !key_is_modifier(e.key.key)) || (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_RIGHT)) done = 1;
+                if (e.type == SDL_EVENT_QUIT) { quit = done = 1; break; }
+                if ((e.type == SDL_EVENT_KEY_DOWN && !key_is_modifier(e.key.key))
+                    || (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_RIGHT)) done = 1;
                 if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT) slider = -1;
                 if (e.type == SDL_EVENT_MOUSE_MOTION && slider >= 0) menu_slider(snd, SO[slider], (int)e.motion.x);
                 if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {
@@ -4204,12 +4375,14 @@ static void combat_variables(SDL_Renderer *rd, SDL_Texture *tx, int headless)
                     for (i = 0; i < 14; i++) {
                         if (x < 375 || x > 633 || y < ROW_Y[i] - 2 || y > ROW_Y[i] + 14) continue;
                         if (i == 0 && x >= 495) {   /* the port's menu music device: AUTO and the devices whose files are here */
+#ifndef MW2_CLASSIC_MAC
                             int d2 = pc.menu_music, tries;
                             for (tries = 0; tries < PORTCFG_MM_COUNT; tries++) {
                                 d2 = (d2 + 1) % PORTCFG_MM_COUNT;
                                 if (d2 == PORTCFG_MM_AUTO || g_mm_have[d2]) break;
                             }
                             pc.menu_music = g_cfg.menu_music = d2;
+#endif
                         }
                         else if (i == 0) dif[5] = (uint8_t)((dif[5] + 1) % 3);
                         else if (i == 1) dif[4] ^= 1;
@@ -4270,6 +4443,27 @@ static void combat_variables(SDL_Renderer *rd, SDL_Texture *tx, int headless)
                 }
             }
         }
+        if (done && !headless) break;
+#ifdef MW2_CLASSIC_MAC
+        Uint64 now = SDL_GetTicks();
+        int animate = !headless && logo && now >= logo_next;
+        if (animate) {
+            smk_next(logo);
+            logo_next = now + (Uint64)ceil(smk_frame_ms(logo));
+        }
+        if (animate && 4 + smk_height(logo) > SY[0] - 1) redraw = 1;
+        if (!headless && !redraw) {
+            if (animate) {
+                SDL_Rect area = {120, 4, smk_width(logo), smk_height(logo)};
+                blit_smk(logo, area.x, area.y);
+                shell_upload_region(tx, area);
+                SDL_RenderClear(rd); SDL_RenderTexture(rd, tx, NULL, NULL); text_layer_draw(rd); SDL_RenderPresent(rd);
+            }
+            SDL_Delay(17);
+            continue;
+        }
+        redraw = 0;
+#endif
         sel[0] = dif[5] <= 2 ? dif[5] : 1; sel[1] = dif[4] ? 0 : 1;
         for (i = 0; i < 5; i++) sel[2 + i] = rd32(snd + 0x14 + 4 * i) ? 0 : 1;   /* ON / HIGH first */
         /* RESOLUTION: the original's three words when the sim draws at one of them (render=), else the port's NATIVE text */
@@ -4283,21 +4477,15 @@ static void combat_variables(SDL_Renderer *rd, SDL_Texture *tx, int headless)
         else snprintf(res, sizeof res, "%s", pc.render_full_native ? "NATIVE EXACT" : "NATIVE");
         draw_bg();
         {   /* the port's layout (see above): the DIFFICULTY group's artwork 20 px up, the DETAIL heading to the RENDERER row */
-            int x, y;
-            for (y = 219; y <= 252; y++) for (x = 0; x < 375; x++) {
-                uint8_t *q = g_fb + ((size_t)y * W + (size_t)x) * 3;
-                memcpy(q - (size_t)20 * W * 3, q, 3);
-                if (y > 252 - 20) q[0] = q[1] = q[2] = 0;
+            int y;
+            for (y = 219; y <= 252; y++)
+                memcpy(g_fb + (y - 20) * W * 3, g_fb + y * W * 3, 375 * 3);
+            for (y = 233; y <= 252; y++) memset(g_fb + y * W * 3, 0, 375 * 3);
+            for (y = 276; y <= 294; y++) {
+                memcpy(g_fb + (y - 38) * W * 3, g_fb + y * W * 3, 171 * 3);
+                memset(g_fb + y * W * 3, 0, 171 * 3);
             }
-            for (y = 276; y <= 294; y++) for (x = 0; x < 171; x++) {
-                uint8_t *q = g_fb + ((size_t)y * W + (size_t)x) * 3;
-                memcpy(q - (size_t)38 * W * 3, q, 3);
-                q[0] = q[1] = q[2] = 0;
-            }
-        }
-        {   /* blank the value column, then the chosen words */
-            int x, y;
-            for (y = 124; y < 476; y++) for (x = 375; x < 634; x++) { uint8_t *q = g_fb + ((size_t)y * W + (size_t)x) * 3; q[0] = q[1] = q[2] = 0; }
+            for (y = 124; y < 476; y++) memset(g_fb + (y * W + 375) * 3, 0, 259 * 3);
         }
         {   /* every value in one lettering (the port's rows had made the artwork's words look out of place): the chosen
              * value per row as text at x 393; the DISPLAY label right-aligned at 360 */
@@ -4343,6 +4531,10 @@ static void combat_variables(SDL_Renderer *rd, SDL_Texture *tx, int headless)
             for (k = PORTCFG_MM_MT32; k < PORTCFG_MM_COUNT; k++) ndev += g_mm_have[k] != 0;
             mm_lock = ndev < 2 || (pc.menu_music > 0 && pc.menu_music < PORTCFG_MM_COUNT && !g_mm_have[pc.menu_music]);
             lines[22] = MM_TEXT[pc.menu_music > 0 && pc.menu_music < PORTCFG_MM_COUNT ? pc.menu_music : 0]; ly[22] = ROW_Y[0] + 1; lx[22] = 500;
+#ifdef MW2_CLASSIC_MAC
+            lines[22] = g_use_builtin ? "QUICKTIME MIDI" : "MUSIC OFF";
+            mm_lock = 1;
+#endif
             lines[23] = pc.vsync ? "VSYNC ON" : "VSYNC OFF"; ly[23] = ROW_Y[2] + 1; lx[23] = 500;
             for (k = 0; k < 24; k++) {
                 const char *t = lines[k];
@@ -4354,41 +4546,51 @@ static void combat_variables(SDL_Renderer *rd, SDL_Texture *tx, int headless)
                 else { memset(&it, 0, sizeof it); it.x = lx[k]; it.y = ly[k]; it.align = (k >= 14 && k < 17); it.cap = 12.0f; it.rgb[0] = it.rgb[1] = it.rgb[2] = grey ? 110 : 221; snprintf(it.t, sizeof it.t, "%s", t); tt_raster(&it); }
             }
         }
-        if (logo) { smk_next(logo); blit_smk(logo, 120, 4); }
+        if (logo) {
+#ifdef MW2_CLASSIC_MAC
+            if (headless) smk_next(logo);
+#else
+            smk_next(logo);
+#endif
+            blit_smk(logo, 120, 4);
+        }
         {   /* the sliders (MW2SHELL 0x25480): DATABASE entry 7 (SHP) - frame 1, the track, at (335, y), then frame 0, the
              * knob, at (335 + 15 + v - 7, y - 1), v = the 16.16 level >> 8 (0..256) */
-            static uint8_t *sl_shp; static long sl_len = -1;
-            if (sl_len < 0) sl_len = shelldb_entry(&g_db, 7, &sl_shp);
-            for (i = 0; i < 3 && sl_shp && sl_len > 0; i++) {
+            for (i = 0; i < 3; i++) {
                 int v = rd32(snd + SO[i]), fi;
                 v = v < 0 ? 0 : v > 65536 ? 65536 : v;
                 v >>= 8;
                 for (fi = 1; fi >= 0; fi--) {
-                    shp_frame fr;
+                    const shp_frame *fr = &slider_art[fi];
                     int ox = fi ? 335 : 335 + 15 + v - 7, oy = fi ? SY[i] : SY[i] - 1, xx, yy;
-                    if (shp_decode(sl_shp, (size_t)sl_len, fi, &fr) != 0) continue;
-                    for (yy = 0; yy < fr.h; yy++)
-                        for (xx = 0; xx < fr.w; xx++) {
-                            int px = ox + fr.left + xx, py = oy + fr.top + yy;
-                            if (!fr.mask[yy * fr.w + xx] || px < 0 || py < 0 || px >= W || py >= H) continue;
-                            memcpy(g_fb + ((size_t)py * W + (size_t)px) * 3, g_bg.pal[fr.pix[yy * fr.w + xx]], 3);
+                    if (!slider_ok[fi]) continue;
+                    for (yy = 0; yy < fr->h; yy++)
+                        for (xx = 0; xx < fr->w; xx++) {
+                            int px = ox + fr->left + xx, py = oy + fr->top + yy;
+                            if (!fr->mask[yy * fr->w + xx] || px < 0 || py < 0 || px >= W || py >= H) continue;
+                            memcpy(g_fb + ((size_t)py * W + (size_t)px) * 3, g_bg.pal[fr->pix[yy * fr->w + xx]], 3);
                         }
-                    shp_frame_free(&fr);
                 }
             }
         }
         if (headless) break;
         SDL_UpdateTexture(tx, NULL, g_fb, W * 3);
         SDL_RenderClear(rd); SDL_RenderTexture(rd, tx, NULL, NULL); text_layer_draw(rd); SDL_RenderPresent(rd);
+#ifdef MW2_CLASSIC_MAC
+        SDL_Delay(17);
+#else
         SDL_Delay(30);
+#endif
     }
+    for (i = 0; i < 2; i++) if (slider_ok[i]) shp_frame_free(&slider_art[i]);
     smk_close(logo);
     if (!headless || mw2_development_env("MW2_CV_EVENTS")) {
         snprintf(p, sizeof p, "%s/MW2SND.CFG", g_dir); if ((f = fopen(p, "wb"))) { fwrite(snd, 1, sizeof snd, f); fclose(f); }
         snprintf(p, sizeof p, "%s/MW2DIF.CFG", g_dir); if ((f = fopen(p, "wb"))) { fwrite(dif, 1, sizeof dif, f); fclose(f); }
         portcfg_save(g_dir, &pc);
     }
-    if (pc.menu_music != mm0) music_switch(pc.menu_music);   /* on leaving: the chosen device opened, the song restarted on it */
+    if (!quit && pc.menu_music != mm0) music_switch(pc.menu_music);   /* on leaving: the chosen device opened, the song restarted on it */
+    return quit;
 }
 
 /* ---- the global menu (FUN_000258e0: Esc / right button): panel DATABASE image 7 at (198,116) 244x248, six items
@@ -5052,8 +5254,9 @@ static int global_menu(SDL_Renderer *rd, SDL_Texture *tx, int headless, int px, 
         if (script && choose >= 0) printf("menu: choose %d\n", choose);
         if (choose == 0) { result = 8; done = 1; }
         else if (choose >= 1 && choose <= 4) {
-            if (choose == 1) combat_variables(rd, tx, headless);
-            else if (choose == 2) cockpit_controls(rd, tx, headless);
+            if (choose == 1) {
+                if (combat_variables(rd, tx, headless)) { result = -3; done = 1; }
+            } else if (choose == 2) cockpit_controls(rd, tx, headless);
             else if (choose == 3) hall_of_honor(rd, tx, headless);
             else the_keshik(rd, tx, headless);
             reopen = 1;
@@ -5114,7 +5317,7 @@ static int launch_scenario(int clan, const char *scen, const char *pilot)
     sfx_stop_loops(g_sfx);
     shell_hide_for_sim();
     loading_screen(g_load_clan);
-    rc = system(line);
+    rc = run_simulation(line, up);
     read_results(save);
     sim_returned(rc);
     shell_show_after_sim();
@@ -6293,6 +6496,7 @@ int glview_main(int argc, char **argv);
 #endif
 int main(int argc, char **argv)
 {
+    int exit_status = 0;
     SDL_Window *win = NULL;
     SDL_Renderer *rd = NULL;
     SDL_Texture *tx = NULL;
@@ -6482,11 +6686,30 @@ int main(int argc, char **argv)
 #endif
                     );
         rd = win ? SDL_CreateRenderer(win, NULL) : NULL;
+#ifdef MW2_CLASSIC_MAC
+        /* The Classic shell paces its own redraws. Avoid blocking input on buffer swaps. */
+        if (rd) SDL_SetRenderVSync(rd, 0);
+#else
         if (rd) SDL_SetRenderVSync(rd, 1);
+#endif
         if (MW2_DEVELOPMENT_LOGS) fprintf(stderr, "mw2: menus drawn with SDL's %s renderer\n", rd ? SDL_GetRendererName(rd) : "(no)");
         tx = rd ? SDL_CreateTexture(rd, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING, W, H) : NULL;
         g_rd = rd; g_tx = tx;
-        if (rd && !getenv("MW2_TEXT_SMOOTH")) {
+#ifdef MW2_CLASSIC_MAC
+        if (!tx) {
+            char problem[320];
+            snprintf(problem, sizeof problem, "Could not start the Classic OpenGL menu.\n%s", SDL_GetError());
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "MechWarrior 2", problem, NULL);
+            exit_status = 1;
+            running = 0;
+        }
+#endif
+#ifdef MW2_CLASSIC_MAC
+        const int smooth_text = 0;
+#else
+        const int smooth_text = getenv("MW2_TEXT_SMOOTH") != NULL;
+#endif
+        if (rd && !smooth_text) {
             /* the Win9x look: the 640 x 480 screen as large as the window allows at 4:3, centred, sharp (SHELL_SCALEMODE).
              * It was scaled by whole pixels only, which left black bars on all four sides wherever the height is not a
              * multiple of 480 (1920 x 1080: 1280 x 960 - user report) */
@@ -6496,9 +6719,14 @@ int main(int argc, char **argv)
             SDL_SetTextureScaleMode(tx, SDL_SCALEMODE_LINEAR);
             SDL_SetRenderLogicalPresentation(rd, W, H, SDL_LOGICAL_PRESENTATION_LETTERBOX);
         }
+#ifndef MW2_CLASSIC_MAC
         g_text_hires = rd != NULL;
         { const char *bp = SDL_GetBasePath(); ttext_init(bp); }
+#endif
     }
+#ifdef MW2_CLASSIC_MAC
+    if (exit_status) goto cleanup;
+#endif
     if (mw2_development_env("MW2_SHELL_LAB_EDIT")) {   /* tests: the editor on the slot's (or the Mad Dog's) design */
         char saved[16] = "";
         int r = run_customize(rd, tx, 1, mw2_development_env("MW2_SHELL_FRAMES") ? atoi(mw2_development_env("MW2_SHELL_FRAMES")) : 3, 0, 5, mw2_development_env("MW2_SHELL_LAB_EDIT"), saved);
@@ -6549,7 +6777,9 @@ int main(int argc, char **argv)
         }
         global_menu(rd, tx, 0, mx, my);
     }   /* tests: the menu through the renderer (with MW2_SHELL_GRAB) */
+#ifndef MW2_CLASSIC_MAC
     if (!g_text_hires) { const char *bp = SDL_GetBasePath(); ttext_init(bp); }
+#endif
     if (mw2_development_env("MW2_SHELL_CV")) { combat_variables(rd, tx, 1); { FILE *o = fopen(shot, "wb"); if (o) { fprintf(o, "P6\n%d %d\n255\n", W, H); fwrite(g_fb, 1, sizeof g_fb, o); fclose(o); } } running = 0; }   /* tests */
     if (mw2_development_env("MW2_SHELL_HOH")) { reg_load(); hall_of_honor(rd, tx, 1); { FILE *o = fopen(shot, "wb"); if (o) { fprintf(o, "P6\n%d %d\n255\n", W, H); fwrite(g_fb, 1, sizeof g_fb, o); fclose(o); } } running = 0; }   /* tests */
     if (mw2_development_env("MW2_LOADING_SHOT")) { loading_screen(0); running = 0; }   /* tests */
@@ -6737,6 +6967,9 @@ int main(int argc, char **argv)
             else if (g_new_pilot) shell_speech(0x69, 0x7f);
         }
         if (sd && sd->id == 1) g_new_pilot = 0;
+#ifdef MW2_CLASSIC_MAC
+        int redraw = 1;
+#endif
         while (next == -1 && running) {
             SDL_Event e;
             int i, hover = -1;
@@ -6750,9 +6983,15 @@ int main(int argc, char **argv)
                 for (int q = 0; q < 2; q++) { smk_close(doors[q]); doors[q] = NULL; }
                 door_until = 0;
                 if (pilot_announcement) { pilot_announcement = 0; shell_speech(0x69, 0x7f); }
+#ifdef MW2_CLASSIC_MAC
+                redraw = 1;
+#endif
             }
             if (!headless) {
                 while (shell_poll(&e)) {
+#ifdef MW2_CLASSIC_MAC
+                    redraw = 1;
+#endif
                     if (e.type == SDL_EVENT_QUIT) running = 0;
                     if (e.type == SDL_EVENT_MOUSE_MOTION) { mx = e.motion.x; my = e.motion.y; }
                     if (menu_opens(&e)) {   /* the global menu (FUN_000258e0: the title 0x2a410, the clan hall 0x1dbe0, ...) */
@@ -6804,15 +7043,35 @@ int main(int argc, char **argv)
                     }
                 }
             }
+#ifdef MW2_CLASSIC_MAC
+            audio_now = SDL_GetTicks();
+            SDL_Rect area = {0};
+            int full_redraw = redraw;
+            if (!headless && !full_redraw) {
+                Uint64 now = audio_now;
+                if (ov && now - last >= (Uint64)smk_frame_ms(ov))
+                    include_smk_rect(&area, ov, sd->sx, sd->sy);
+                if (sd) for (int q = 0; q < sd->nov && q < 8; q++)
+                    if (xov[q] && now - xlast[q] >= (Uint64)smk_frame_ms(xov[q]))
+                        include_smk_rect(&area, xov[q], sd->ov[q].x, sd->ov[q].y);
+                for (int q = 0; q < 2; q++)
+                    if (doors[q] && (!door_last[q] || now - door_last[q] >= (Uint64)smk_frame_ms(doors[q])))
+                        include_smk_rect(&area, doors[q], q == 0 ? 0 : 404, 0);
+                if (holo && (!holo_last || now - holo_last >= (Uint64)smk_frame_ms(holo)))
+                    include_smk_rect(&area, holo, holo_x, holo_y);
+                if (!area.w || !area.h) { SDL_Delay(17); continue; }
+            }
+            redraw = 0;
+#endif
             draw_bg();
             if (ov) {   /* overlay at its own frame rate */
-                Uint64 now = SDL_GetTicks();
+                Uint64 now = audio_now;
                 if (headless || now - last >= (Uint64)smk_frame_ms(ov) || f == 0) { smk_next(ov); last = now; }
                 blit_smk(ov, sd->sx, sd->sy);
             }
             if (sd) {   /* the screen's looping clips (clan halls) */
                 int q;
-                Uint64 now = SDL_GetTicks();
+                Uint64 now = audio_now;
                 for (q = 0; q < sd->nov && q < 8; q++) {
                     if (!xov[q]) continue;
                     if (headless || now - xlast[q] >= (Uint64)smk_frame_ms(xov[q]) || f == 0) {
@@ -6830,7 +7089,7 @@ int main(int argc, char **argv)
                 blit_smk(doors[q], q == 0 ? 0 : 404, 0);
             }
             if (holo) {   /* play through the last frame before entering the room */
-                Uint64 now = SDL_GetTicks();
+                Uint64 now = audio_now;
                 if (!holo_last || now - holo_last >= (Uint64)smk_frame_ms(holo)) {
                     if (holo_frame >= smk_frames(holo) - 1 || (holo_frame = smk_next(holo)) < 0) {
                         next = holo_next;
@@ -6868,9 +7127,17 @@ int main(int argc, char **argv)
                     running = 0;
                 }
             } else {
-                SDL_UpdateTexture(tx, NULL, g_fb, W * 3);
+#ifdef MW2_CLASSIC_MAC
+                if (!full_redraw) shell_upload_region(tx, area);
+                else
+#endif
+                    SDL_UpdateTexture(tx, NULL, g_fb, W * 3);
                 SDL_RenderClear(rd); SDL_RenderTexture(rd, tx, NULL, NULL); text_layer_draw(rd); SDL_RenderPresent(rd);
+#ifdef MW2_CLASSIC_MAC
+                SDL_Delay(17);
+#else
                 SDL_Delay(10);
+#endif
             }
         }
         smk_close(ov);
@@ -6889,13 +7156,21 @@ int main(int argc, char **argv)
         if (pending_video) play_cinematic(rd, tx, pending_video, headless);   /* e.g. the registration clip */
         if (next != -1) { screen = next; clan = nclan; }
     }
+#ifdef MW2_CLASSIC_MAC
+cleanup:
+#endif
     sfx_stop_loops(g_sfx);
     sfx_set_music(g_sfx, NULL, NULL);
     sfx_destroy(g_sfx);
     for (int i = 0; i < 160; i++) free(g_snd[i].wav);
     free(g_clip_loop);
     free(g_clip_pcm);
-    gus_song_close(g_song); free(g_song_data); gus_bank_close(g_bank);
+    gus_song_close(g_song); free(g_song_data);
+#ifdef MW2_CLASSIC_MAC
+    qtmidi_close();
+#else
+    gus_bank_close(g_bank);
+#endif
 #ifndef MW2_NO_SC55
     sc55_close(g_sc55);
 #endif
@@ -6907,5 +7182,5 @@ int main(int argc, char **argv)
     if (rd) SDL_DestroyRenderer(rd);
     if (win) SDL_DestroyWindow(win);
     SDL_Quit();
-    return 0;
+    return exit_status;
 }

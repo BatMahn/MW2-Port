@@ -212,31 +212,88 @@ static const short JUMPER_TABLE[12][9] = {
     {8, 6, 0, 1, 2, 3, 4, 4, 0}, {9, 3, 0, 8, 7, 0, 0, 0, 0}, {10, 4, 7, 7, 4, 4, 0, 0, 0}, {11, 1, 3, 0, 0, 0, 0, 0, 0}};
 void ai_set_class(ai_mind *m, int unit_class, int tons) { m->cls = unit_class; m->tons1 = tons == 1; }
 
-/* the unit's own nav points in manoeuvre 12 (DOS 0x23420: four round the target; 0x233b0 drops every other one as its
- * deletions shift the table, as msim's guard_drop) - kept in ai_mind.guard */
-static void own_drop(ai_mind *m)
+/* 0x233b0 increments its index after 0x29d10 compacts the shared table.
+ * The skipped entry can belong to any unit. */
+void ai_waypoint_drop(ai_mind *m)
 {
+    ai_dos_nav *nav = m->dos_nav;
+    if (nav) {
+        for (int k = 0; k < nav->count; k++) {
+            if (nav->entry[k].owner != m) continue;
+            nav->count--;
+            memmove(nav->entry + k, nav->entry + k + 1, (size_t)(nav->count - k) * sizeof nav->entry[0]);
+            for (int j = 0; j < nav->mind_count; j++)
+                if (nav->minds[j].goal_pt > k) nav->minds[j].goal_pt--;
+        }
+        return;
+    }
     for (int k = 0; k < m->guard_n; k++) {
         m->guard_n--;
         memmove(m->guard + k, m->guard + k + 1, (size_t)(m->guard_n - k) * sizeof m->guard[0]);
         if (m->goal_pt > k) m->goal_pt--;
     }
 }
+
+static const float *waypoint_position(const ai_mind *m, int after_drop)
+{
+    const ai_dos_nav *nav = m->dos_nav;
+    if (m->goal_pt < 0) return NULL;
+    /* 0x23420 looks up the retained index after deletion, including the
+     * old contents of a slot that just fell beyond the active count. */
+    if (nav) {
+        if (m->goal_pt >= nav->capacity) return NULL;
+        return (after_drop || m->goal_pt < nav->count) ? nav->entry[m->goal_pt].point : NULL;
+    }
+    const int limit = after_drop ? (int)(sizeof m->guard / sizeof m->guard[0]) : m->guard_n;
+    return m->goal_pt < limit ? m->guard[m->goal_pt] : NULL;
+}
+
+const float *ai_waypoint_first(const ai_mind *m)
+{
+    const ai_dos_nav *nav = m->dos_nav;
+    if (!nav) return m->guard_n ? m->guard[0] : NULL;
+    for (int k = 0; k < nav->count; k++)
+        if (nav->entry[k].owner == m) return nav->entry[k].point;
+    return NULL;
+}
+
 static void own_goal(ai_mind *m, int i)
 {
-    if (m->guard_n <= 0) return;
-    m->goal_pt = (i + 1) % m->guard_n;
-    if (m->goal_pt < 0) m->goal_pt = 0;
-    m->flank_x = m->guard[m->goal_pt][0];
-    m->flank_z = m->guard[m->goal_pt][2];
+    const ai_dos_nav *nav = m->dos_nav;
+    if (nav) {
+        m->goal_pt = -1;
+        for (int step = 1; step <= nav->count; step++) {
+            int k = (i + step) % nav->count;
+            if (nav->entry[k].owner != m) continue;
+            m->goal_pt = k;
+            break;
+        }
+    } else {
+        if (!m->guard_n) return;
+        m->goal_pt = (i + 1) % m->guard_n;
+    }
+    const float *point = waypoint_position(m, 0);
+    if (point) {
+        m->flank_x = point[0];
+        m->flank_z = point[2];
+    }
 }
-static void own_add(ai_mind *m, float x, float y, float z)   /* DOS 0x29d40-class nav add (refused past the table's room) */
+
+void ai_waypoint_add(ai_mind *m, float x, float y, float z)
 {
-    if (m->guard_n >= 16) return;
-    m->guard[m->guard_n][0] = x;
-    m->guard[m->guard_n][1] = y;
-    m->guard[m->guard_n][2] = z;
-    m->guard_n++;
+    ai_dos_nav *nav = m->dos_nav;
+    float *point;
+    if (nav) {
+        if (nav->count >= nav->capacity) return;
+        nav->entry[nav->count].owner = m;
+        point = nav->entry[nav->count++].point;
+    } else {
+        if (m->guard_n >= 16) return;
+        point = m->guard[m->guard_n++];
+    }
+    point[0] = x;
+    point[1] = y;
+    point[2] = z;
 }
 /* DOS MW2.EXE 0x2d070 (from 0x2d010): the point d cm out in slot k (16-way) of a unit: (d / 0x96374[k], d / 0x96378[k])
  * (0 for a 0 divisor; d a 16-bit word, idiv) in the unit's own frame (heading h) - on a square, not a circle */
@@ -293,10 +350,10 @@ static void patrol_sweep_dos(ai_mind *m, float thr, float ticks)
 }
 static void own_square(ai_mind *m, float x, float y, float z, float radius)   /* DOS 0x23420 */
 {
-    own_add(m, x - radius, y, z);
-    own_add(m, x, y, z - radius);
-    own_add(m, x + radius, y, z);
-    own_add(m, x, y, z + radius);
+    ai_waypoint_add(m, x - radius, y, z);
+    ai_waypoint_add(m, x, y, z - radius);
+    ai_waypoint_add(m, x + radius, y, z);
+    ai_waypoint_add(m, x, y, z + radius);
     own_goal(m, -1);
 }
 
@@ -443,7 +500,7 @@ static void start_manoeuvre(ai_mind *m, const ai_view *v, int man)
             int slot = v->enemy_dist >= 4000.0f ? (ai_rand(m, 2) == 0 ? 15 : 3) : (ai_rand(m, 2) == 0 ? 12 : 4);
             float px, pz;
             slot_point(v->self_x, v->self_z, v->heading, slot, 10000.0f, &px, &pz);
-            own_add(m, px, v->world_height, pz);
+            ai_waypoint_add(m, px, v->world_height, pz);
             own_goal(m, -1);
             return;
         }
@@ -499,7 +556,7 @@ static float closing(ai_mind *m, float d, float ticks)
  * (DOS 0x233b0) and frees its slot; 7 and 12 drop their own points (DOS); the reverse / jets inputs off */
 static void end_manoeuvre(ai_mind *m, const ai_view *v)
 {
-    if (ai_dos_int && (m->man == 1 || m->man == 7 || m->man == 12)) own_drop(m);
+    if (ai_dos_int && (m->man == 1 || m->man == 7 || m->man == 12)) ai_waypoint_drop(m);
     if (m->man == 1 && m->flank_slot >= 0 && v->flank_slots) v->flank_slots[m->flank_slot]--;
     m->flank_slot = -1;
     m->prev_man = m->man;
@@ -552,13 +609,13 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R,
                  * the target (0x2d010, 0x3a98) made an own point and the goal the FIRST own point - one left over from
                  * patrol or an earlier manoeuvre before the new one; the slot's counter up again */
                 float rel = wrap180(atan2f(v->self_x - v->enemy_x, v->self_z - v->enemy_z) * 180.0f / 3.14159265f - v->enemy_heading);
-                own_drop(m);
+                ai_waypoint_drop(m);
                 if (m->flank_slot >= 0 && v->flank_slots) v->flank_slots[m->flank_slot]--;
                 if (m->flank_slot < 0) m->flank_slot = flank_pick(m, rel, v->own_flank, v->flank_slots);
                 if (v->flank_slots) v->flank_slots[m->flank_slot]++;
                 m->flank_retarget = 546.0f;
                 slot_point(v->enemy_x, v->enemy_z, v->enemy_heading, m->flank_slot * 2, 15000.0f, &m->flank_x, &m->flank_z);
-                own_add(m, m->flank_x, v->target_world_height, m->flank_z);
+                ai_waypoint_add(m, m->flank_x, v->target_world_height, m->flank_z);
                 own_goal(m, -1);
             } else if (m->flank_slot < 0) {
                 float rel = wrap180(atan2f(v->self_x - v->enemy_x, v->self_z - v->enemy_z) * 180.0f / 3.14159265f - v->enemy_heading);
@@ -731,16 +788,25 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R,
                              * compaction (0x23420), with its 30 m radius. The enemy range comes from +0x14a. */
             m->flank_retarget -= ticks;
             if (m->flank_retarget < 0) {
-                if (d > 15000.0f && m->guard_n > 0) {
-                    own_drop(m);
-                    const float *point = m->guard[m->goal_pt];
-                    own_square(m, point[0], point[1], point[2], 3000.0f);
-                    /* 0x23420 loads the first waypoint into the aim fields.
-                     * 0x2d9e9 then checks fire before 0x2d9f7 loads the steering reference. */
-                    m->dos_fire_at_waypoint = 1;
-                    memcpy(m->dos_fire_point, m->guard[m->goal_pt], sizeof m->dos_fire_point);
+                if (d > 15000.0f) {
+                    ai_waypoint_drop(m);
+                    const float *point = waypoint_position(m, 1);
+                    if (point) {
+                        own_square(m, point[0], point[1], point[2], 3000.0f);
+                        point = waypoint_position(m, 0);
+                        /* 0x2d9e9 checks fire before loading the steering reference. */
+                        if (point) {
+                            m->dos_fire_at_waypoint = 1;
+                            memcpy(m->dos_fire_point, point, sizeof m->dos_fire_point);
+                        }
+                    }
                 }
                 m->flank_retarget = 1456.0f;
+            }
+            const float *point = waypoint_position(m, 0);
+            if (point) {
+                m->flank_x = point[0];
+                m->flank_z = point[2];
             }
             *R = 3000.0f;
             *dist = -1.0f;

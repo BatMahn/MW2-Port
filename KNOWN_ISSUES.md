@@ -11,12 +11,12 @@ Open issues in the port. Technical details and evidence are in [ASSUMPTIONS.md](
 - **DOS mission parity**. The Umber Wall comparison now follows the aircraft into the hangar
   attack. Golden Spade matches its first 594 random draws and 24 debris spawns using the original
   frame schedule with audio mixing disabled. The DOS dispatcher comparison verifies overlapping
-  LRM volleys through an AI target switch. Bronze Anvil matches 2,273 consecutive draws,
-  including the convoy handoff, wreck bounces, and gunship firing timer. Its next difference
-  follows a change in the trailing gunship's circling waypoint.
-  A second Golden Spade replay matches 1,382 draws through the first PPC hit, cockpit damage,
-  Warhawk weapon selection and the detached arm bounces. A 1 cm impact-height difference makes
-  a later LRM impact fragment bounce one frame early.
+  LRM volleys through an AI target switch. Bronze Anvil matches 2,613 consecutive draws,
+  including the convoy handoffs, wreck bounces, and the trailing gunship's circling waypoint.
+  Its next difference is a weapon selection roll at tick 9359.
+  A second Golden Spade replay matches 1,529 draws, including the first PPC hit, cockpit damage,
+  Warhawk weapon selection, and the impact of the Warhawk's LRM. A later difference begins with
+  a missing Warhawk weapon sound draw at tick 5055.
   Natural warning handoffs in stock missions still need a paired capture.
   [DOS parity audit](docs/AUDIT_DOS.md)
 - **Titanium simulation**. The 8-bit and 16-bit editions use their original combat tables. All 54

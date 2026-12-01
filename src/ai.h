@@ -120,7 +120,20 @@ typedef struct {
     void *avoid_context;
 } ai_view;
 
+typedef struct ai_mind ai_mind;
+
+/* Temporary waypoints share the DOS mission's 128 navigation slots. */
+enum { AI_DOS_NAV_SLOTS = 128 };
 typedef struct {
+    ai_mind *minds;
+    int mind_count, count, capacity;
+    struct {
+        const ai_mind *owner;
+        float point[3];
+    } entry[AI_DOS_NAV_SLOTS];
+} ai_dos_nav;
+
+struct ai_mind {
     int   state, prev_state;
     int   target;            /* 1 = engaged with the enemy, 0 = none */
     int   counter;           /* engine +0x140 */
@@ -168,7 +181,7 @@ typedef struct {
     int   cls;               /* DOS: the unit class the manoeuvre record is taken by (1 mechs; ai_set_class) */
     int   tons1;             /* DOS: a 1-ton unit (an Elemental): the jumper record */
     int   jump_man;          /* DOS +0x190: set when manoeuvre 4, 5, 9 or 11 starts, cleared when any other starts (0x2cc43) */
-    int   goal_pt;           /* DOS manoeuvre 12: the own point steered for (index in guard) */
+    int   goal_pt;           /* the manoeuvre waypoint's index in the navigation table */
     int   dodge_fwd;         /* +0x17a from the DOS warning (0x2e6a6); start_manoeuvre zeroes it before case 11 reads it (left jet always) */
     float leg_srv;           /* DOS look: the leg turn servo's value c[0xf], deg/s (MW2.EXE servo +0x34, T 0.3 s = 54 ticks) */
     int   drive_slow;        /* servo +0x24's T: 0 = 36.2 ticks (0x100190d0) until a walk key flagged 0x10 runs, then 90.5 */
@@ -202,12 +215,16 @@ typedef struct {
      * makes them (0x10013f00), in table order; the patrol's goal +0x14c is the first (0x10014050(0x100)) */
     float guard[16][3];
     int   guard_n;
+    ai_dos_nav *dos_nav;
     unsigned rng;
     unsigned (*random_roll)(void *context, unsigned limit);
     void *random_context;
-} ai_mind;
+};
 
 void ai_init(ai_mind *m, int order_prog);
+void ai_waypoint_add(ai_mind *m, float x, float y, float z);
+void ai_waypoint_drop(ai_mind *m);
+const float *ai_waypoint_first(const ai_mind *m);
 /* whether one of the mind's programs lists the state (engine 0x10013d90): a command for a state it lacks fails */
 int  ai_allows(const ai_library *lib, const ai_mind *m, int state);
 /* post an event (condition code) to a mind, if it has none pending (engine 0x10014270) */

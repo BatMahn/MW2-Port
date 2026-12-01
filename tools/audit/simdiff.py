@@ -939,6 +939,33 @@ def dos_mixed_contact(rep, rnd, n):
                   (z, unit_z, world_first, skip_unit, original, list(out)))
 
 @test
+def projectile_convergence(rep, rnd, n):
+    """MW2.EXE 0x1daa0 rounds each ray displacement before adding the eye position."""
+    e = emu()
+    L = lib('msim')
+    vec = ctypes.c_int32 * 3
+    out = vec()
+    L.shim_dos_convergence_point.argtypes = [vec, vec, ctypes.c_int32, vec]
+    L.shim_dos_convergence_point.restype = None
+    ray = e.alloc(0x3c)
+    e.w32(ray + 0x34, 1)
+    cases = [((13604, 1056, -80440), (56584, -469, -33060), 24184),
+             ((0, 0, 0), (-32768, 32768, -32768), 1)]
+    cases.extend((tuple(rnd.randint(-500000, 500000) for _ in range(3)),
+                  tuple(rnd.randint(-65536, 65536) for _ in range(3)),
+                  rnd.randint(2000, 150000)) for _ in range(n))
+    for eye, direction, distance in cases:
+        for axis in range(3):
+            e.w32(ray + 4 * axis, eye[axis])
+            e.w32(ray + 0x24 + 4 * axis, direction[axis])
+        e.call(0x1daa0, eax=ray, edx=distance)
+        expected = [e.rs32(ray + 0x0c + 4 * axis) for axis in range(3)]
+        L.shim_dos_convergence_point(vec(*eye), vec(*direction), distance, out)
+        rep.check(list(out) == expected, 'eye %s direction %s range %d: DOS %s port %s' %
+                  (eye, direction, distance, expected, list(out)))
+
+
+@test
 def projectile_launch(rep, rnd, n):
     """DOS launch direction, gravity, missile spread and the model-diameter launch offset."""
     e = emu()

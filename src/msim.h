@@ -135,6 +135,7 @@ typedef struct {
     float       *twist_limit;    /* per actor: MGEO +0x14 (deg); 361 = turrets turn freely */
     int          hits, misses;   /* projectile statistics */
     ai_library   ai;             /* the AIT programs */
+    ai_dos_nav   dos_nav;
     float      (*obstacles)[4];  /* building footprints: min x, max x, min z, max z (cm) - broad phase */
     int         *obstacle_part;  /* world part index for each footprint (faces tested) */
     int         *los_terrain;    /* the terrain-sized world parts (> 300 m: hills, ice walls, mesas) - not footprints, but they

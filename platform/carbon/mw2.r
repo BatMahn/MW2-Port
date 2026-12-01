@@ -8,3 +8,14 @@ resource 'SIZE' (-1) {
     notStationeryAware, dontUseTextEditServices, reserved, reserved, reserved,
     160 * 1024 * 1024, 128 * 1024 * 1024
 };
+
+/* The shell and simulation use the same application stack. */
+#include "CodeFragments.r"
+resource 'cfrg' (0) {
+    {
+        kPowerPCCFragArch, kIsCompleteCFrag, kNoVersionNum, kNoVersionNum,
+        512 * 1024, kNoAppSubFolder,
+        kApplicationCFrag, kDataForkCFragLocator, kZeroOffset, kCFragGoesToEOF,
+        "MechWarrior2"
+    }
+};

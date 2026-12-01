@@ -12,7 +12,7 @@ the single-texture-unit fog path.
 The classic Mac build sits on the main port's source (merged into the main repository in v1.1.15, so it now tracks every release) - the game code is shared; what is the
 Mac's own is platform/carbon/ and a few `#ifdef MW2_CLASSIC_MAC` blocks (src/portcfg.c, tools/mw2shell.c,
 tools/glview.c, src/rb_gl12.c, src/hud.c, src/cdaudio.c). It builds as the legacy build does: the OpenGL 1.2
-renderer (RB=gl12), no Roland SC-55 (MW2_NO_SC55), no MT-32 emulator (mt32_none.c). On top of the main port's
+renderer (RB=gl12). It omits the Roland SC-55, MT-32 and Gravis software synthesizers. On top of the main port's
 renderer the Mac adds 16-bit textures, HUD images cut into tight power-of-two tiles (pixel-identical to the main
 port's tiling), the video-memory count (MW2_GL12_TRACE) and the Rage 128 floor; in the shell, QuickTime's
 synthesizer as a fallback menu-music device. Changes to the shared files must keep the Mac build compiling: the
@@ -31,16 +31,13 @@ The game's code is unchanged: it still includes `<SDL3/SDL.h>`, and on this buil
 | `sdl_plat_egl.c` | Linux test stand-in for `sdl_plat_carbon.c` (EGL pbuffers, no input, audio drained to a file) |
 | `gl_dyn.c` / `.h` | OpenGL loaded by name at start: OpenGLLibrary on Mac OS 9, OpenGL.framework on Mac OS X - no OpenGL SDK or import library needed |
 | `posix_mac.c`, `posix_mac_path.c`, `include/` | the game's `/` paths on the File Manager: `fopen` (funopen over a data fork), `stat`, `mkdir`, `remove`, `rename`, `realpath`, `opendir` / `readdir` |
-| `qtmidi.c`, `mt32_none.c` | the menu music: QuickTime's synthesizer; no MT-32 emulator |
+| `qtmidi.c` | the menu music through QuickTime's synthesizer |
 | `atomic8.c` | the 64-bit `__atomic` helpers GCC needs on 32-bit PowerPC for miniaudio |
 | `scancodes_mac.h` | Mac virtual key codes to SDL scancodes (SDL's own table) |
 
-**Menu music**: no MT-32 emulator on this build (`mt32_none.c`). The shell plays the Gravis UltraSound song set
-through the GUS patches when the `ultrasnd` folder is there, otherwise through **QuickTime's synthesizer**
-(`qtmidi.c`): the same XMIDI songs - their General MIDI programs - timed by `gusmid.c`'s sequencer
-(`gus_song_open_sink`) and sent to QuickTime's note allocator. `music=builtin` / `MW2_MUSIC=builtin` picks QuickTime
-even with the patches present. (`qtmidi.c` is untested; the sequencer's MIDI output was checked on Linux: every song
-balanced note-on / note-off, at most 12 notes at once.)
+**Menu music** uses QuickTime's synthesizer. The shared XMIDI sequencer in `gusmid.c` reads the General MIDI
+songs from the game database and sends note and controller events to QuickTime. Set `MW2_MUSIC=off` in `mw2.env`
+to disable menu music while keeping sound effects and mission audio.
 
 **Audio** runs on the main thread: the event pump and every present call the game's audio callbacks (the effects
 mixer, the CD music decoder) and mix them into a ring of 16-bit frames. The Sound Manager's callback - at interrupt
@@ -74,9 +71,15 @@ for 160 MB (128 MB minimum). Measured at a mission's peak, the game's own heap i
 - **Settings** live in **System Folder:Preferences:MechWarrior 2 Prefs.cfg** (on OS X, ~/Library/Preferences) - a
   SimpleText document; throw it away to get the first-run settings back. First run: fullscreen 640 x 480, the DOS
   look, no anti-aliasing. The Mac build is always fullscreen (a saved `resolution=window` is played fullscreen); the
-  shell's menus are 640 x 480 fullscreen too, and the display is only ever switched to a mode the card's video memory
+  shell's menus request 640 x 480 fullscreen and fall back to a borderless, letterboxed desktop drawable if AGL
+  cannot switch modes. The display is only ever switched to a mode the card's video memory
   allows (640 x 480, 800 x 600, 1024 x 768 with 16 MB). On Mac OS 9 the automatic desktop setting also selects
   640 x 480 for missions. Select a specific display mode in Combat Variables to use a higher resolution.
+- **Menu lettering** uses the game's palette-indexed bitmap fonts in the 640 × 480 interface, scaled with the
+  artwork and without TrueType filtering. Faction and other full-screen movies stream from folders and decode
+  their soundtrack as they play. From an ISO image the compressed file is read into memory first.
+- **Missions** run inside the Classic app. The shell releases its fullscreen drawable during the flight and restores
+  it when the simulation returns. The PowerPC fragment reserves 512 KiB for the shared application stack.
 - **The game folder** is found next to the application (or one level up), else asked for with the Choose a Folder
   dialog, and remembered. **Hold Option while launching** to choose it again.
 - **Text files** the port opens or writes (.cfg, .txt, .env, .ini, .log, .md) are made SimpleText documents (type
@@ -133,9 +136,15 @@ palette lookups; cuts large or odd-sized images (the cockpit screens, the HUD
 strips) into power-of-two tiles that fit them instead of padding them whole; keeps the HUD sprites at their own size
 instead of their Scale3x upscale (`MW2_HUD_SCALE3X=1` for it); asks for a 16-bit display when fullscreen.
 
-The DOS dithered sky and Gouraud fills share the same palette-pair texture for flat bands and both checkerboard
-phases. This cuts OpenGL state changes on G3-era cards. The shell also keeps recently drawn TrueType strings as
-textures so settings screens can reuse them across frames.
+The Classic DOS look defaults to smooth shading on a fresh install. Smooth Gouraud colour uses the GPU's
+palette-texture filtering. Dithered shading uses a checkerboard texture and polygon shade bands with a fixed
+checkerboard phase. Set `MW2_GL12_EXACT_DOS=1` for the desktop OpenGL backend's original per-span phase and
+coverage, which generate many more vertices. A fixed 4:3 resolution already matching the drawable renders
+straight to the window. The drop screen uses one background and separate small spinner textures.
+
+Set `MW2_GL12_TIMING=1` in `mw2.env` to append the OpenGL renderer, drawable format, FPS and frame timings to
+`MW2-Perf.log` beside the Classic app. The report splits time between simulation, world rendering, the HUD and
+the buffer swap.
 
 ## What has been checked, and how
 
@@ -150,8 +159,8 @@ On Linux, with the Carbon file swapped for the EGL stand-in and everything else 
 On 32-bit big-endian PowerPC (Linux under QEMU): every data loader gives the same output as x86-64; the objective
 sweep plays all 59 missions with identical logs; MP3 decoding matches native (float rounding apart).
 
-**Not yet checked: `sdl_plat_carbon.c` and `posix_mac.c` have not been compiled** (Retro68 with the Universal
-Interfaces wasn't available where they were written). Expect a round of compile fixes, then a test on hardware.
+The native Carbon files also cross-compile with Retro68's Multiversal interfaces. Fullscreen mode changes,
+folder dialogs and performance still need verification on a PowerPC Mac.
 
 ## Open items
 
@@ -164,10 +173,6 @@ Interfaces wasn't available where they were written). Expect a round of compile 
   `aglSetFullScreen` are also from memory of agl.h — check them.
 - **Joysticks**: none yet (InputSprocket).
 - **Text input**: ASCII only (pilot names); MacRoman's upper half not mapped yet.
-- **AGL constants** (`AGL_RGBA` 4, `AGL_DOUBLEBUFFER` 5, `AGL_DEPTH_SIZE` 12, `AGL_PIXEL_SIZE` 50,
-  `AGL_FULLSCREEN` 54, `AGL_NO_RECOVERY` 72, `AGL_ACCELERATED` 73, `AGL_VIDEO_MEMORY` 120, `AGL_SWAP_INTERVAL` 222) are
-  written from memory of agl.h: check them against the SDK's. Symptoms if wrong: no 16-bit fullscreen (falls back to
-  the card's own depth), or "is more than 8 MB of video memory takes" on a 16 MB card (then `MW2_VRAM_MB=16` in mw2.env).
 - The fragment names the OpenGL functions are looked up in on Mac OS 9 (`OpenGLLibrary`, `AGL`, `OpenGLUtility`):
   confirm against the Extensions folder; `gl_fn` tries each.
 

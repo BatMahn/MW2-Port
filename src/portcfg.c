@@ -15,7 +15,7 @@ void portcfg_defaults(portcfg *c)
     memset(c, 0, sizeof *c); c->mode = 0; c->aa = 4; c->vsync = 1; c->textures_ati = 1; c->speed = 0.85f;
 #ifdef MW2_CLASSIC_MAC
     /* the classic Mac build's first run: fullscreen 640 x 480, the DOS look, no anti-aliasing (a Rage 128 has none) */
-    c->mode = 2; c->w = 640; c->h = 480; c->aa = 0; c->renderer = PORTCFG_ED_DOS;
+    c->mode = 2; c->w = 640; c->h = 480; c->aa = 0; c->renderer = PORTCFG_ED_DOS; c->dos_sky_smooth = 1;
 #endif
 }
 
@@ -246,11 +246,13 @@ int portcfg_resolve(portcfg *c, const char *exe_dir, const char *hint)
         if (!c->cd[0] && is_dir(p)) snprintf(c->cd, sizeof c->cd, "%s", p);
         snprintf(p, sizeof p, "%s/music", c->game);
         if (!c->music[0] && is_dir(p)) snprintf(c->music, sizeof c->music, "%s", p);
+#ifndef MW2_CLASSIC_MAC
         snprintf(p, sizeof p, "%s/ultrasnd", c->game);
         if (!c->ultrasnd[0] && is_dir(p)) snprintf(c->ultrasnd, sizeof c->ultrasnd, "%s", p);
         snprintf(p, sizeof p, "%s/mt32", c->game);
         if (!c->mt32[0] && is_dir(p)) snprintf(c->mt32, sizeof c->mt32, "%s", p);
         if (!c->sc55[0] && find_ci(c->game, "sc55", p, sizeof p) && is_dir(p)) snprintf(c->sc55, sizeof c->sc55, "%s", p);   /* sc55/ (any case) */
+#endif
         snprintf(p, sizeof p, "%s/3d/models.prj", c->game);
         if (!c->models[0] && exists(p)) snprintf(c->models, sizeof c->models, "%s", p);
         snprintf(p, sizeof p, "%s/3d/textures.prj", c->game);

@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.27 (2026-12-01)
+
+- **Classic Mac startup.** Request fullscreen at 640 × 480 and use a letterboxed desktop drawable if AGL cannot switch modes. Update the PowerPC folder picker and OpenGL loader for Mac OS X.
+- **Classic Mac menus and missions.** Use the original-style bitmap menu fonts. Stream faction movies from extracted folders, update only the parts of the clan screen that change, and reuse Combat Variables artwork. Run training, Instant Action and campaign flights inside the app and restore the shell when they return. Menu music uses QuickTime.
+- **Classic Mac rendering.** Correct byte order for textures and colours on PowerPC, including DropShip and loading-screen art. Reduce the work needed for DOS dithered terrain, clip offscreen 3D triangles earlier, and skip the extra frame copy when the selected resolution already matches the display. Set `MW2_GL12_TIMING=1` for frame timings in `MW2-Perf.log`.
+- **DOS mission parity.** Keep temporary routes in a mission-wide waypoint table and restore formation slots when AI returns from an attack. Bronze Anvil's trailing gunship now keeps the recorded circling waypoint. Restore the original convergence rounding and half-pitch torso aiming for the Warhawk's LRM in Golden Spade, including its impact fragment's bounce timing.
+- **DOS audit.** Extend the Bronze Anvil and Golden Spade replays to 2,613 and 1,529 matching random draws, respectively. Confirm that a DOS Sable Flame DropShip can lose an outer hull section and survive until its centre hull is destroyed.
+
 ## v2.26 (2026-12-01)
 
 - **Wolf Trial Satellite View.** Keep the flat walkable apron visible along the inside of the arena walls when the apron mesh's origin lies offscreen. This covers all four Wolf Trials.

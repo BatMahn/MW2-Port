@@ -64,6 +64,7 @@ enum {
     GV_SHARP,      /* each texel a param x param block (HUD u_sharp: "sharp bilinear" as bilinear on the upscale) */
     GV_DOS,        /* DOS: the texel's palette index through shade level param (0-15) of the DOS table, as colours */
     GV_SHARP_SQRTA,
+    GV_DOSSMOOTH,  /* DOS palette row sampled by interpolated shade */
     GV_DOSPAIR,    /* the DOS table's palette (row 16) as pairs: row n = colours n, n + 1 (checkerboards by s = x + y) */
     GV_COUNT
 };
@@ -143,7 +144,7 @@ typedef struct {
 extern gl12_state G;
 extern gl12_tex *g12_tex;
 extern int g12_ntex;
-extern int g12_maxtex, g12_units, g12_lodok, g12_trace, g12_nofog;
+extern int g12_maxtex, g12_units, g12_lodok, g12_trace, g12_nofog, g12_exact_spans;
 
 /* rb_gl12.c */
 gl12_tex *gl12_T(rb_tex t);

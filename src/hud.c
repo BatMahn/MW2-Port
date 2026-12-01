@@ -449,17 +449,27 @@ void hud_draw_rect_tex(hud *h, const hud_sprite *s, float x, float y, float w, f
     quad_px(h, sx_(h, x), sy_(h, y), sx_(h, x + w), sy_(h, y + hgt), 0, 0, 1, 1);
 }
 /* a sprite from an RGBA image (w x hgt, rows top down), not redrawn by palette changes */
-int hud_sprite_rgba(hud_sprite *out, const uint8_t *rgba, int w, int hgt)
+static int sprite_image(hud_sprite *out, const void *rgba, int w, int hgt, int words)
 {
     memset(out, 0, sizeof *out);
     if (!rgba || w <= 0 || hgt <= 0) return -1;
     out->tex = rb_tex_new();
-    rb_tex_image(out->tex, w, hgt, rgba, 0);
+    if (words) rb_tex_image_abgr(out->tex, w, hgt, rgba, 0);
+    else rb_tex_image(out->tex, w, hgt, rgba, 0);
     rb_tex_filter(out->tex, RB_NEAREST, RB_NEAREST);
     rb_tex_wrap(out->tex, RB_CLAMP_TO_EDGE, RB_CLAMP_TO_EDGE);
     out->w = w; out->h = hgt;
     return 0;
 }
+int hud_sprite_rgba(hud_sprite *out, const uint8_t *rgba, int w, int hgt)
+{
+    return sprite_image(out, rgba, w, hgt, 0);
+}
+int hud_sprite_abgr(hud_sprite *out, const uint32_t *pixels, int w, int hgt)
+{
+    return sprite_image(out, pixels, w, hgt, 1);
+}
+
 
 void hud_draw_stretch_top(hud *h, const hud_sprite *s, float height_px) { hud_draw_stretch_row(h, s, height_px, 0); }
 

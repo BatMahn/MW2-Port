@@ -737,6 +737,24 @@ static int dos_gouraud_spans(const wv *v0, int lev)
     return 1;
 }
 
+/* The Classic smooth path lets GL interpolate the palette lookup. All
+ * vertices have w=1 here, so the shade stays linear in screen space. */
+static void smooth_palette_poly(const gl12_key *key, const sv *poly, int n, float cap)
+{
+    gl12_vtx verts[3] = {0};
+    for (int j = 1; j + 1 < n; j++) {
+        const sv *tri[3] = {&poly[0], &poly[j], &poly[j + 1]};
+        for (int c = 0; c < 3; c++) {
+            const sv *v = tri[c];
+            verts[c].p[0] = v->x; verts[c].p[1] = v->y; verts[c].p[2] = v->z; verts[c].p[3] = 1;
+            verts[c].c[0] = verts[c].c[1] = verts[c].c[2] = verts[c].c[3] = 1;
+            verts[c].t0[0] = ((cap >= 0 ? cap : v->s) + 0.5f) / 256.0f;
+            verts[c].t0[3] = 1;
+        }
+        gl12_batch(key, verts, 3);
+    }
+}
+
 /* the DOS Gouraud fill of a triangle (world.frag dos_gouraud): the shade c = v + u (L + 1) / 16 at each corner,
  * screen-linear; near-clipped in clip space, then cut along its iso-lines in screen space */
 static void dos_gouraud_tri(const wv *v[3], int lev)
@@ -775,9 +793,18 @@ static void dos_gouraud_tri(const wv *v[3], int lev)
         for (i = 0; i < 3; i++) { float c = v[i]->uv[1] + v[i]->uv[0] * g; if (c > cmax) cmax = c; }
         for (i = 0; i < n; i++) s[i].s += 0.25f;
         na = clip_s(s, n, a, cmax, 0);
-        if (na >= 3) blend_fill(&key, a, na);
         nb = clip_s(s, n, b, cmax, 1);
-        if (nb >= 3) { float col[4]; dos_colour(floorf(cmax), col); emit_poly(&key, b, nb, col, 0); }
+        if (!g12_exact_spans && g_pal_ok) {
+            smooth_palette_poly(&g_pkey, a, na, -1);
+            smooth_palette_poly(&g_pkey, b, nb, floorf(cmax));
+        } else {
+            if (na >= 3) blend_fill(&key, a, na);
+            if (nb >= 3) { float col[4]; dos_colour(floorf(cmax), col); emit_poly(&key, b, nb, col, 0); }
+        }
+        return;
+    }
+    if (!g12_exact_spans) {
+        dither_fill(&key, s, n, 0, 1, 1 << 20);
         return;
     }
     {   /* the checker's phase: pixel k of the DOS span (from its left end x0) on DOS row r of the polygon (from its top
@@ -853,7 +880,11 @@ static void dos_flat(const wv *v[3], int idx)
     if (g_pal_ok) {
         const float tt = ((float)(idx < 0 ? 0 : idx > 255 ? 255 : idx) + 0.5f) / 256.0f;
         static const float wh[4] = {1, 1, 1, 1};
-        for (i = 0; i < 3; i++) { out_vtx(&o[i], v[i], wh); o[i].t0[0] = 0.25f; o[i].t0[1] = tt; }
+        for (i = 0; i < 3; i++) {
+            out_vtx(&o[i], v[i], wh);
+            o[i].t0[0] = g_pkey.var == GV_DOSSMOOTH ? tt : 0.25f;
+            o[i].t0[1] = g_pkey.var == GV_DOSSMOOTH ? 0.0f : tt;
+        }
         gl12_batch(&g_pkey, o, 3);
         return;
     }
@@ -872,6 +903,17 @@ static void world_tri(const wv *v0, const wv *v1, const wv *v2)
     float col[3][4];
     int i, c;
     gl12_key k = g_k;
+#ifdef MW2_CLASSIC_MAC
+    /* Reject invisible triangles before CPU lighting and texture setup. The
+     * exact DOS span path works on the entire fan and needs its first corner. */
+    if ((!g12_exact_spans || F->u_dos == 0) && D->u_wire[3] <= 0.0f) {
+        for (int axis = 0; axis < 3; axis++) {
+            const float a = v0->clip[axis], b = v1->clip[axis], c = v2->clip[axis];
+            if ((a > v0->clip[3] && b > v1->clip[3] && c > v2->clip[3]) ||
+                (a < -v0->clip[3] && b < -v1->clip[3] && c < -v2->clip[3])) return;
+        }
+    }
+#endif
     if (D->u_wire[3] > 0.0f) {   /* the wireframe: the inside black, the polygon's own edges in the layer's colour */
         static const float black[4] = {0, 0, 0, 1};
         int wc = (fl->emask >> 3) & 7;
@@ -956,7 +998,7 @@ static void world_tri(const wv *v0, const wv *v1, const wv *v2)
         /* DOS 0x38e38-0x38e87: apply the damage nibble after light and fog have selected a level. */
         if (fl->dnib) lev = (float)glr_dos_damage_level((int)lev, fl->dnib, F->u_dsign);
         if (kind == 1) { dos_flat(v, (int)(base + lev)); return; }
-        if (kind == 3) { if (G.F.u_dos_smooth || !dos_gouraud_spans(v0, (int)lev)) dos_gouraud_tri(v, (int)lev); return; }
+        if (kind == 3) { if (G.F.u_dos_smooth || !g12_exact_spans || !dos_gouraud_spans(v0, (int)lev)) dos_gouraud_tri(v, (int)lev); return; }
         {
             static const float wh[4] = {1, 1, 1, 1};
             if (!g_tex_ok) return;
@@ -1069,7 +1111,8 @@ void gl12_world_draw(int first, int count)
     g_nsb = b ? bytes / 4 : 0;
     {   /* the DOS palette-pair texture (the DOS table on unit 1) */
         int tw = 0, th = 0;
-        g_pal_ok = G.prog == RB_PROG_WORLD_DOS && (G.F.u_dos != 0 || G.D.u_horizon)
+        g_pal_ok = ((!g12_exact_spans && G.D.u_horizon) ||
+                    (G.prog == RB_PROG_WORLD_DOS && (G.F.u_dos != 0 || G.D.u_horizon)))
             && gl12_tex_texels(G.tex[1], &tw, &th) && tw == 256 && th >= 17;
     }
     if (G.D.u_horizon) { horizon(); return; }
@@ -1084,7 +1127,8 @@ void gl12_world_draw(int first, int count)
         g_k.tex = white; g_tex_ok = 1;
     }
     key_init(&g_pkey);
-    g_pkey.tex = G.tex[1]; g_pkey.var = GV_DOSPAIR;
+    g_pkey.tex = G.tex[1];
+    g_pkey.var = !g12_exact_spans && G.F.u_dos_smooth ? GV_DOSSMOOTH : GV_DOSPAIR;
     for (i = 0; i < count; i++) vertex_stage(G.D.u_first + i, i, &vs[i], &fog);
     g_vs = vs; g_vfirst = G.D.u_first; g_vcount = count; g_lastpoly = -1;
     g_nlines = g_nedges = 0;
