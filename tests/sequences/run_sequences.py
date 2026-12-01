@@ -9155,7 +9155,7 @@ def cockpit_pan_and_tilt_follow_elapsed_time(c):
 
 @sequence
 def wolf_trial_walls_on_satellite_map(c):
-    """Two arena walls cross the map even when both object origins are outside it."""
+    """The two arena walls and their walkable apron cross the map with their origins offscreen."""
     for mission in ('JENNSCN1', 'AMY_SCN1', 'KIM_SCN1', 'IRENSCN1'):
         run = c.run('_' + mission, secs=1.2, nostart=True, dos_look=True, mission=mission, size='640x480',
                     keys=[(0.25, 'f3')], env={'MW2_START': '77000,-72000'})
@@ -9166,6 +9166,30 @@ def wolf_trial_walls_on_satellite_map(c):
         horizontal = count_px(run.shots['final'], wall, (50/640, 307/480, 300/640, 322/480))
         c(run.last['satmap'] == 1 and vertical > 400 and horizontal > 600,
           mission + ' shows both walls', str((vertical, horizontal)))
+
+        def apron(r, g, b):
+            return (r == 0) & (g == 0) & (b == 0)
+
+        east = count_px(run.shots['final'], apron, (331/640, 90/480, 345/640, 260/480))
+        south = count_px(run.shots['final'], apron, (60/640, 302/480, 280/640, 308/480))
+        outside = count_px(run.shots['final'], apron, (365/640, 95/480, 405/640, 255/480))
+        c(east > 2200 and south > 1200 and outside < 100,
+          mission + ' draws the apron along the inside of the walls', str((east, south, outside)))
+
+
+@sequence
+def falcon_trial_reverse_from_corner(c):
+    """Reverse away after hitting the centre of a steep Falcon Trial wall corner."""
+    for name, start, heading in (('head_on', '-30500,-1044', 270), ('oblique', '-30600,500', 252)):
+        run = c.run('_' + name, secs=13, nostart=True, dos_look=True, mission='CINDSCN1',
+                    keys=[(0.1, '0'), (6, 'backspace')], dump='/0.25',
+                    env={'MW2_START': start, 'MW2_START_HEADING': heading,
+                         'MW2_DEBUG_INVULN': '1', 'SDL_AUDIODRIVER': 'none'})
+        contact = run.at(6.0)
+        c(contact['x'] < -35000, 'the mech reaches the corner at full throttle', str(contact['x']))
+        c(run.last['x'] - contact['x'] > 1500 and run.last['kmh'] < -10,
+          'reverse backs the mech at least 15 m clear of the corner',
+          str((contact['x'], run.last['x'], run.last['kmh'])))
 
 
 @sequence
