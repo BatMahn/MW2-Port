@@ -9180,10 +9180,15 @@ def wolf_trial_walls_on_satellite_map(c):
 @sequence
 def falcon_trial_reverse_from_corner(c):
     """Reverse away after hitting the centre of a steep Falcon Trial wall corner."""
-    for name, start, heading in (('head_on', '-30500,-1044', 270), ('oblique', '-30600,500', 252)):
-        run = c.run('_' + name, secs=13, nostart=True, dos_look=True, mission='CINDSCN1',
+    cases = (
+        ('head_on', 'CINDSCN1', '-30500,-1044', 270, 30),
+        ('oblique', 'CINDSCN1', '-30600,500', 252, 30),
+        ('mary_high_refresh', 'MARYSCN1', '-30500,-1044', 270, 60),
+    )
+    for name, mission, start, heading, fps in cases:
+        run = c.run('_' + name, secs=13, nostart=True, dos_look=True, mission=mission,
                     keys=[(0.1, '0'), (6, 'backspace')], dump='/0.25',
-                    env={'MW2_START': start, 'MW2_START_HEADING': heading,
+                    env={'MW2_START': start, 'MW2_START_HEADING': heading, 'MW2_TEST_FPS': fps,
                          'MW2_DEBUG_INVULN': '1', 'SDL_AUDIODRIVER': 'none'})
         contact = run.at(6.0)
         c(contact['x'] < -35000, 'the mech reaches the corner at full throttle', str(contact['x']))

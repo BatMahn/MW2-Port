@@ -7976,7 +7976,7 @@ int main(int argc, char **argv)
                      * Let the drive steer it out while the usual collision and vertical motion still apply. */
                     if (g_sim_ok && airborne && !jet && g_throttle_eff != 0.0f &&
                         (g_pl_wall_normal[0] != 0.0f || g_pl_wall_normal[1] != 0.0f) &&
-                        ground_gap <= g_sim.player_centre_h / 3.0f &&
+                        ground_gap <= g_sim.player_centre_h &&
                         fabsf(g_pl_speed) + fabsf(g_pl_across) < 182.0f) {
                         float heading = g_pl.heading * 3.14159265f / 180.0f;
                         float away = g_pl_wall_normal[0] * sinf(heading) + g_pl_wall_normal[1] * cosf(heading);
