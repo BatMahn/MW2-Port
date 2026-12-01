@@ -174,14 +174,22 @@ found 35 mismatches in v1.1.48 and none in v1.1.49. The geometry test records cr
   second, which matches the dumps (port at the same tick: helicopter -6096, -15297, disc 814, 752 from it; DOS 796,
   718). The 3D looks keep the float step.
 
-## Differences kept
+## Later executable comparisons
 
-- **Invulnerable player and BlowAmmo:** MW2.EXE's shutdown-above-100 branch (0x25130) calls BlowAmmo even for an
-  invulnerable player. The destruction it leads to (0x25340) then does nothing for that player. The port skips the
-  branch for an invulnerable player, so a critical hit on an ammunition bin can't happen in that cheat mode either.
-- **Sky-object draw order.** MW2.EXE draws the sky-object tree before the scene, so the scene always covers it. The
-  port draws it with the scene in the depth buffer. A building beyond a dome strut would cover the strut in DOS and
-  not in the port. No such view was found in the comparisons.
+- The shutdown-above-100 branch (0x25130) allows ammunition to cook off for an invulnerable player. The destruction
+  guard at 0x25340 protects the player from the terminal result. Eighteen differential cases compare the critical
+  hit, ammunition and sound.
+- The DOS renderer draws the sky-object tree before the terrain and scene, following 0x105bd and 0x105f0.
+  A separate depth pass preserves depth relationships within the tree and lets the scene cover it.
+- All ten configured Instant Action scenarios match the original executable's random draws through tick 10993.
+  Cheddar matches all 896 draws after correcting the face selection for zero-distance contacts and the repeated
+  rebound when the second movement attempt hits another mech. In Colby, the terrain quadtree's integer midpoint
+  keeps a boundary coordinate in the correct child and restores the original footstep timing (888 draws).
+  Ricotta matches all 711 draws including the rebounds from scenery. The sequence test compares the corresponding
+  positions and animation step.
+- In DOS mode, manual weapon selection begins when the reactor is online. The test presses the weapon selector
+  twice during startup and once after the mech comes online.
+
 ## Render comparison
 
 Sixteen missions were run to about 9 seconds in both, in the cockpit view at 640 x 480: AQUA, BLON, BROW, CYAN, GOLD,
@@ -199,11 +207,12 @@ GREE, IREN, JACK, JENN, KIM_, MARO, PINK, PLUM, SABL, TAUP and YELL.
   - JACK: DOS can't start it in this install (it needs en01star.bwd).
   - The first capture batch left out the F-key views. The follow-up below uses `usescancodes=false` on the Xvfb display.
   - External and free-eye views: they have no key in the BattlePack's GAMEKEY.MAP.
-- **Open:** In a matched PINKSCN1 cockpit capture at rest, DOS draws "0 kph" in blue and the port draws it in green.
-  A private DOSBox trace recorded three zero velocity components and a drive servo of -1 at 0x32106.
-  The terrain query at 0x1d7d2 returned height zero without finding a polygon and reused the previous collision
-  normal, which an axis-aligned box query set at 0x1edbd. That fed the slope correction at 0x2750f on startup.
-  The port preserves the servo's signed residual. Reproducing the prior query's normal on the terrain fallback remains open.
+- **Fixed:** PINKSCN1 can draw "0 kph" in blue while the mech is stationary. The terrain
+  query at 0x1d7d2 can return height zero from an empty leaf and reuse the last collision
+  normal, including a box face set at 0x1edbd. The slope correction at 0x2750f adds a signed
+  residual to the drive servo while the three world velocity components remain zero.
+  The port reproduces the original zero, −1, −2, −3 and −4 corrections on the same
+  recorded frames. A cockpit sequence checks the blue text after the startup fade.
 
 v1.1.42 added TEAL (Blade Splint): the start view and a drive to the first crossroads match DOSBox, its fire cards
 included (FIR1_2 by the road at the start, FIR1_1 at the crossroads). A reported stray flame at a later crossroads
@@ -220,10 +229,14 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   level when the cockpit tilts. F8 points straight down from the unit's centre (0x30ad7–0x30b57).
 - The DOS insets use zoom 2 over their own viewport width (0x28810), and their haze band uses the full frame width.
   F9 uses the missile's whole-centimetre model position (0x50c1e and 0x50c52). Live missile flight and return to the
-  idle display were checked. The missile's own visible fin edges still differ from DOSBox.
+  idle display were checked. The weapon camera clips the missile fins in quarter centimetres (0x3de4e) and draws
+  the original inclusive spans (0x59e77). A 640 × 480 replay with the stock Timber Wolf checks the resulting fin pixels.
 - The selected Falcon Nova's target view now uses the DOS angle table, integer projection and solid palette pixels.
   In the captured wireframe crop, the overlap divided by the union of the original and port blue pixels rose from
   34% to 92%. This is a matched pose comparison, and some hidden-edge coverage still differs.
+- The target display also uses the original face rejection, depth ordering, inclusive flat spans and 32-bit line
+  fractions. A separate paired Falcon Firemoth capture at 640 × 480 matches 826 of 827 original blue wireframe pixels
+  with zero extra pixels.
 
 ### Drive, audio and missile follow-up
 
@@ -723,8 +736,12 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   (0x233b0 and 0x29d10). Returning to formation after an attack also adds the temporary
   formation slot (0x235e0). On tick 8147 the trailing gunship retains the recorded circling
   waypoint after the route rebuild, and on tick 8173 its torso stays outside the 10° fire cone.
-  The longer replay now matches 2,613 consecutive draws. The next difference is an extra
-  weapon selection draw at tick 9359.
+  DOS 0x2dbce preserves the last steering commands between probes when an obstacle is still
+  remembered. This keeps the tank outside the firing cone at tick 9359. The extended replay
+  matches all 3,632 draws through tick 14747 (81 seconds), including the player's destruction
+  and the toe bounce on tick 10989. DOS detaches the arms from the current representation
+  (0x2589d), then switches to model 1 for the rest of the wreck (0x2569b). The detachment
+  visits newer children and older siblings before their parent (0x2b640).
 - **Remaining pose comparisons.** The stationary Golden Spade replay matches the first 24 pooled
   fragments through tick 3422, including two reused body slots. In a second capture, DOS detaches
   the active cockpit arm mesh (0x1e850). Rotating its local collision sphere gives the recorded four
@@ -758,12 +775,156 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   DOS rounds the displacement from the eye to the convergence point (0x1daa0) and applies half
   the aim pitch to the ’Mech's torso (0x27710). Both changes restore the Warhawk's LRM launch
   position and velocity at tick 3861. Its impact fragment bounces on the recorded tick 4633.
-  The replay matches 1,529 consecutive draws, with the next difference at a Warhawk weapon sound
-  on tick 5055 (0x52579). Both engines enter the footstep key on that update. Stationary captures
-  of PINKSCN1, CYANSCN1 and UMBESCN1
-  match their recorded random draws across roughly 38 seconds each. In Aquiline Fire, the
-  second attacker is 1.35 m from its recorded position when the original plays a footstep on
-  tick 3821. The port plays it on tick 3843.
+  DOS checks every held trigger when the last pulse leaves a repeating weapon (0x52595).
+  At the end of the repeat wait it checks the selected slot and group triggers (0x523d9).
+  This restores the Warhawk's pulse volley at ticks 5055 and 5071. Wreck effects run after the
+  splash damage pass, and their small explosion roll starts on the destruction frame (0x28267).
+  The two shots at tick 5246 hit detached parts. DOS adds the detached spheres to the shot list
+  after their first body update (0x2b500). Each takes 16 damage points before breaking on the
+  next hit that brings its health below zero (0x2b900). The other Warhawk clears throttle upon
+  entering idle and coasts to the recorded position at tick 5841. This keeps it outside the
+  structure explosion. The effect pass charges projectiles' impact chunks for their creation
+  frame and frees expired chunk slots before the wreck controllers run (0x51ccd and 0x51684).
+  This restores the rebound on tick 6104. The full 49-second replay matches all 2,935 draws
+  through tick 8919.
+  Stationary PINKSCN1, CYANSCN1 and UMBESCN1 captures match their recorded draws for roughly
+  38 seconds each. The Aquiline Fire replay uses the boot interval already recorded in the
+  DOS clock. Its second attacker reaches the recorded position at tick 3821 and enters the
+  same footstep key. The port now moves the active collision pose before checking projectiles
+  and avoidance. This restores the recorded avoidance turn at tick 5280. DOS uses the last
+  object in the projectile's POLY record, so the machine-gun tracer launches at the muzzle
+  and reaches the player on tick 6325. The DOS sphere test's carry check restores both left-arm
+  impacts at ticks 6420 and 6432. The longer variable-cadence Aquiline Fire replay matches its
+  first 825 draws, with a sound pitch draw at tick 6804 still to resolve. In Silver Staff, the patroller starts
+  sweeping to the native side (0x24779) and holds the recorded aim when switching from patrol to
+  attack. Its replay matches 327 draws.
+- **Opening replay coverage.** At 640 by 480, the port matches the tick, table index, raw draw
+  and bound in 48 of 49 stationary DOS replay openings through tick 3108 (17.1 seconds). The
+  v2.27 baseline matched 36. Of 48 completed extended captures, 43 match through tick 6984
+  (38.4 seconds) and four match shorter captures. At v2.27 the same set had 26 full matches
+  and four shorter matches. Bone Machine intentionally retains the requested turret and reserve
+  guards and differs from its capture. A retry of native `MAR2SCN1` yielded a matching capture
+  through tick 3830, where the DOS run hits invalid memory accesses. In Scorching Sand the Jenners now apply the descent jet before
+  writing the navigation inputs (0x2251b and 0x2dac0). The paired executable test covers both
+  velocity thresholds, the altitude ceiling, and the held jet input. DOS terrain-height queries
+  divide the signed plane offset before subtracting it from the vertex height (0x3a3aa). This
+  restores the footsteps at tick 5673 and all 490 draws in Scorching Sand. In Aquiline Fire,
+  fixed-point bearing and the arm-pitch convergence calculation (0x275eb) restore the near-edge
+  pulse impact at tick 6167 and all 942 draws on this schedule. DOS updates AI
+  landings on the first frame, before the startup rolls. Walkable-face touchdowns use incoming
+  speed and ground sparks have a 10% sound chance (0x51585). The second Wolf Trial
+  now plays opposing jump-jet cues on the controller update (0x27c15). The gait pauses on the
+  same input before the next movement update (0x27c4e), restoring the footstep on tick 6091.
+  NPC collisions are silent in DOS (0x2722e). Removing the two added clangs restores the projectile
+  impact and the remaining rolls. The second Wolf Trial matches all 809 draws in this capture.
+  On the longer schedule, the same trial exhausts the second Jenner's jet tank at tick 10043.
+  Movement uses the previous input and fuel level (0x26d01). The controller spends the
+  current frame's fuel before playing the jet cue (0x27be8). Separating the two updates
+  also restores the landing cue at tick 10347. All 1,442 draws match through tick 10993.
+  DOS also rounds opposing jet-steering input to 16.16 before multiplying by 180 (0x27ca9).
+  In Scorching Sand this restores the Jenner collision. The DOS torso matrix (0x3b522, mode 1)
+  applies pitch around the parent's X axis after setting torso yaw. It restores the pulse
+  that strikes the player's right arm at tick 8466. All 881 draws match through tick 10993.
+  The first Jade Falcon and Wolf training missions now match all 92 draws through 60 seconds.
+  DOS clears the gait request from the shutdown branch (0x2809c), leaving the current key to
+  finish while the instructor coasts. This restores the first stopping cue at tick 9473.
+- **Longer stationary replays.** Common 60-second captures match in 36 scenarios.
+  Recovered schedules match to 60 seconds in HEIDSCN1, JENNSCN1, IRENSCN1 and MAROSCN1.
+  Some captures end before 60 seconds. Bronze Anvil matches all 2,847 draws on the
+  common schedule. Its Gauss carrier keeps driving the detached mount's pitch before
+  the debris update adds spin (0x276a9 and 0x2bb48). This restores the bounce at tick
+  10993. The earlier variable-cadence Bronze Anvil capture reached 81 seconds.
+  Golden Spade matches all 2,758 draws
+  through tick 8922 on the common schedule.
+  Aquiline Fire's native aim ray misses the Tombstone model in its selected scenery
+  representation. The port now traces that representation for convergence and pitches the
+  cockpit arms toward the convergence point. The detached arm inherits the live skeleton's
+  rotation countdown and lands at tick 7022. The debris pass keeps a moving chunk after its
+  effect expires (0x51742). Its body can still bounce and the next effect on that object
+  can reuse its motion slot (0x2b310). This restores the bounce at tick 8751. Formation
+  steering takes its waypoint from the leader's last placed pose (0x2b0b0). This restores
+  the follower's stopping step at tick 9359. All 1,799 draws match through tick 10993.
+  In Iren, an ammo bin plays its direct cue and starts its damaging effect
+  before stripping the location (0x25bd9 and 0x25c37). The player then takes instrument
+  damage and the critical loop checks its continuation (0x26553). All 1,931 draws match
+  through tick 9910 on the first schedule and all 2,463 through tick 10993 on the recovered one.
+- **Driven player replays.** The DOS keyboard leg input advances once per simulation update
+  using that update's tick count (0x486e0). The first successive demands for a 14-tick update
+  are 16.4%, 49.2% and full turn. With paired input updates, Cadet Training, the second Wolf
+  Trial and Pyre Light reach the recorded horizontal positions at all four checkpoints through
+  tick 4400, including a held turn, a firing interval and a stop. This checks the movement path.
+  The MASC check now uses the mission clock and shared DOS random table (0x27f35), following
+  the player's weapon update. The controller's gait cue uses the throttle that just advanced
+  (0x1f4fd), while the animation task uses the previous request. The native MASC test run
+  loaded Firemoth equipment with `MADDANIM`, as confirmed by the full animation key table.
+  With the same equipment and animation in the port, all 35 draws agree through tick 4837.
+  Loading the numeric Firemoth skeleton as well gives a full Firemoth replay. The controller
+  applies the 50% increase to the signed drive demand before the next movement pass
+  (0x28006). All 323 sampled positions match, including the landing at tick 5198.
+  The same route matches all 78 draws with digital audio inactive and all 188 with the
+  Sound Blaster driver active. Ambient tasks use the emitter's placed position from before
+  the scene graph moves it (0x40e2a). The dropship loop plays its last update at tick 1694.
+- **Silver Staff targeting.** A unit already engaging its attacker keeps its target
+  (0x21b97). An unassigned star mate gives up a sighting response to the unit under attack
+  (0x21bba), and the sighting check uses the range of the target it can actually report
+  (0x2238b). Switching targets finishes the old manoeuvre (0x22b05) before choosing a new
+  one. All 1,179 draws match through tick 10993.
+- **Plum Wine flank jets.** The controller checks the movement waypoint against the
+  torso arc (0x2e335). It checks after avoidance and skips the request once the mech
+  finishes turning toward the enemy (0x2d350). This releases the jets on tick 8219.
+  All 840 draws match through tick 10993.
+- **Taupe terrain contact.** DOS keeps the fixed-point face normal built by 0x3a4b9
+  and projects the first repair vehicle's collision onto the integer contact. The
+  reflected motion uses that shortened ray (0x1dbd0 and 0x1fee6). This reproduces the
+  turn away from the steep face. The DOS loader queues the THNG nodes from all
+  models (0x4edbb). The repair vehicle contributes no nodes, but its controller
+  still takes two from the queue (0x4e540), so the controllers after it drive nodes
+  in the next model. Restoring those bindings and the fixed-point aim ray places
+  both missile impacts at their recorded coordinates at tick 10366. All 1,575 draws
+  match through tick 10993.
+- **DOS debriefing records.** Paired ejections in Pyre Light and Cadet Training report the
+  failure at 15 seconds. `MW2MSN.CFG` now records the resolution time and leaves it at −1
+  on an early exit. In the successful Cadet Training replay, the same throttle preset and
+  autopilot route clear Alpha, Beta, Gamma and Delta. The port matches both DOS debrief
+  files byte for byte, including the 137-second result, authored objective spacing, and
+  deployment totals in `MW2CAR.CFG`. DOS career counters separate mech and vehicle kills,
+  and count the removed player mech in the allied total for ejection and destruction.
+  The driven second Wolf Trial also matches both files byte for byte, including the
+  47-second result and weapon statistics from both sides. Its 815 matching draws include
+  a live missile launch warning and the direct cockpit shot sound (0x287f0), which
+  uses the same pitch draw as positional shots.
+  In the fourth Cadet Training combat replay, the instructor resumes its interrupted
+  navigation order when its attacker dies. Detached parts join the collision list
+  immediately (0x2b500). The remaining pulse hits the wreck at the original point.
+  The next area-damage call counts the hit in the career record (0x509a1 and 0x26351).
+  Both files match byte for byte at the 19-second failure. The instructor's
+  return order resolves the star's return point (0x172a0). The DOS simulation
+  stops before the exit fade, leaving all 1,058 draws matched through the
+  simulation's last update.
+- **Aquiline Fire's simultaneous pulse hits.** The DOS animation lists run the newest tracks
+  first. The rotating torso and weapon tracks share the normalization countdowns even
+  when the controller overwrites their displayed orientation (0x1e0b0 and 0x27710).
+  With that order preserved, the Gargoyle's sights and both pulse launch vectors match
+  exactly. Both shots hit their original locations at tick 6804, and the full variable-cadence
+  reference matches all 861 draws through tick 6995.
+- **Instant Action attack weaving.** The DOS controller runs a second obstacle check after
+  setting its base steering and throttle (0x2c362). An unobstructed forward probe can
+  leave an obstacle remembered from the previous scan. The second check then keeps the
+  newly written steering without the 450-unit weave bias until the next scan. This
+  restores the approach routes in Jill and Mary and both pulses that hit Mary's dome.
+  The alternate 60-second replays match all 360 and 432 random draws, respectively.
+- **Arkham Bridge pursuit.** DOS chooses the first eligible structure in mission order. The
+  Stormcrow clears its reverse command during startup (0x28141) and probes for obstacles while
+  the manoeuvre's reverse input is clear (0x2d94e). The moving target's path uses 16.16
+  interpolation and whole-centimetre servo steps (0x1bed3 and 0x49b80). Reverse movement reads
+  the gait sampled by the previous controller update (0x26a5c). NPC movement checks the camera's
+  selected scenery representation. The Stormcrow follows the native path past an offscreen
+  building at tick 4647. The 38-second capture matches all 1,095 draws. Later, the broken
+  wreck panels take their placement vertices in the parent's frame (0x50423). A destroyed
+  building stops contributing its cached collision box during the update that destroys it.
+  The segment through a flat pavement uses its authored height for collision (0x1ea20),
+  so the pursuer remains at ground level and its later shot hits the recorded point. All
+  2,018 draws match through tick 10993.
 - **Live AI warning timing.** The full DOS weapon dispatch loop at `0x52080` matches the port
   when an AI changes targets and starts a second LRM volley while its first is still active.
   Each release retains its slot's original homing reference, and the second warning uses the

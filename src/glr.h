@@ -60,6 +60,7 @@ typedef struct {
     float dos_lpos[3], dos_amb, dos_fogdist;
     int   dos_dir;
     float dos_band;          /* DOS haze band above the horizon (HRZM +4: pixels at 320 wide), 0 = none */
+    int   dos_near;          /* weapon camera's fixed-point near plane, in quarter centimetres */
     int   dos_sky_smooth;    /* the port's dos_shading=smooth: the Gouraud polygons' and the haze band's colours blended, not
                               * stepped and dithered (0 = original) */
     int   pvr_veil;          /* PowerVR fog: the 40 % white, fogged plane at y 55555.55 over the sky (0x1005ED90) */
@@ -217,7 +218,9 @@ typedef struct {
     int shift[2], cx, cy;
 } glr_dos_target_camera;
 void glr_dos_target_setup(glr_dos_target_camera *camera, const float eye[3], float yaw, int w, int h);
-int glr_dos_target_project(const glr_dos_target_camera *camera, const float p[3], int *x, int *y);
+int glr_dos_target_project(const glr_dos_target_camera *camera, const float p[3], int *x, int *y, int *depth);
+void glr_dos_normal_corners(const wtb_object *object, const wtb_poly *poly, int *a, int *b, int *c);
+void glr_dos_depth_sort(int *ids, int *keys, int first, int last);
 
 /* MW2.EXE's sine / cosine (0x3a838 / 0x3a8a8: 16.16 degrees -> 2.29) and arctangent (0x3a9e5: the angle of (b, a),
  * 16.16 degrees) */

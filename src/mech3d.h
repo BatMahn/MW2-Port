@@ -50,6 +50,7 @@ typedef struct {
     int       dmg_nib;       /* a mech location's damage nibble 0-15 (type word 0x100: object +0 bits 4-7), set by the caller (glr_set_damage_shade) */
     int       wire_dmg;      /* image enhancement: a mech location's damage colour, 0 unset, 1 blue, 2 red, 3 yellow, 4 colour 8 (dark red, a wreck) */
     int       shadow;        /* a flat shadow piece on the ground: drawn as a translucent darkening */
+    int       ground_draw_lift; /* depth-buffer offset added to the loaded pose, in centimetres */
     int       coll;          /* world objects: OBJ collision type (0 box, 1 XZ box, 4 none, 5 terrain...); -1 none */
     /* (unused since the shots' test became sphere-only: kept for the struct's users) */
     float    *hull;
@@ -91,11 +92,14 @@ typedef struct {
     int          anim_rate;      /* TSK duration: ticks per key (x1.5 / x1 / x0.75 by gait, engine 0x1000e600) */
     int32_t      origin[3];      /* added to every posed part (placement in a world) */
     float        heading;        /* yaw of the whole mech, degrees */
+    int          dos_thng_count; /* valid THNG entries in record order */
+    int          dos_thng_node[2];
     int          twist_node;     /* torso node (carries the *_HEAD part), -1 if none */
     float        twist;          /* torso twist relative to the legs, degrees */
     float        tilt;           /* torso pitch, degrees, + down (the engine's: the player's is half the servo's, 0x10019310) */
     int          pitch_node;     /* the record's second THNG node (the engine's pitch object: arms, a turret's guns), -1 none */
     float        pitch;          /* its local pitch, degrees, + down (0x10019310: the aim's pitch less the torso's half) */
+    float        pitch_pos[3];   /* the last posed world position of the pitch joint */
     const void  *pose_anim;      /* the last mech3d_pose arguments (an anim_set *), for a level of detail posed alike */
     float        pose_t;
     const struct anim_player *pose_dos;   /* live animation state shared with the other LODs */
@@ -291,6 +295,8 @@ typedef struct {
     float    ai_range[3];    /* GPS ranges, cm: [0] code -4, [1] code -1, [2] code -2 */
     unsigned obj_class;      /* GPS +0x18: the class the objective nodes attach the unit by (0x1003f38b / 0x1003ff60) */
     unsigned unit_flags;     /* GPS +0x1a: the object's flag word +0x14 bits 0x400 / 0x800 / 0x1000 (targeting, 0x1001d050) */
+    int      dos_control_model; /* actor whose THNG nodes this controller moves */
+    int      dos_return_target; /* navigation target for AI rule reference 0x2100 */
     int      unit_class;     /* the skeleton record's GP chunk +2 (engine 0x1003e740: the class table 0x1024c330, 0x20 per
                                 entry): 1 mechs, 2 hovercraft, 4 tanks, 5 aircraft, 8 dropships - all driven by the mech
                                 controller / locomotion (0x1001a180 / 0x10019310); 3 turrets (0x10021a50 / 0x100219e0: fixed

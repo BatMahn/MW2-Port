@@ -85,6 +85,7 @@ typedef struct {
     int   skill;             /* GPS fire interval base */
     int   dos_clock;         /* current DOS mission tick */
     int   enemy_is_player;   /* the enemy is the player (0x100231a0: other targets need rand(3) == 0) */
+    int   dos_first_thing;   /* DOS thing slot 0 shares the player slot in the fire gate. */
     float self_x, self_z, enemy_x, enemy_z, enemy_heading;
     int  *flank_slots;       /* attackers per 45-degree slot around the enemy (engine target +0x1a2) */
     int   can_jump;          /* has jump jets and fuel (engine 0x10020a30) */
@@ -106,6 +107,7 @@ typedef struct {
     float c7_nearest;        /* distance to the nearest enemy (the in-range test 0x10012b40), cm */
     int   navref_ok;         /* the assigned nav +0x16a (ref 0x2101): 0 = none (0x1000, excluded by 0x10013c40) */
     float navref_dist, navref_bearing, navref_radius;
+    int   dos_return_target;
     int   unit_led;          /* the group's leader is not the player (0x10018f90 != 0) */
     int   leader_ok;         /* ref 0x2201: my leader (another unit) */
     float leader_dist;
@@ -117,6 +119,7 @@ typedef struct {
     int   out_of_weapons;    /* 0x10020880: no weapon with ammunition / working */
     int   moving;            /* controller +0x88 != 0 (0x1001ea40's out-of-weapons test) */
     int (*dos_avoid)(void *context, float goal_bearing);
+    const int *dos_avoid_side; /* current wall-follow side, which the probe can update */
     void *avoid_context;
 } ai_view;
 
@@ -174,6 +177,8 @@ struct ai_mind {
     float twist, pitch;      /* current (lagged) torso twist relative to the legs / aim pitch, degrees */
     float twist_demand, pitch_demand;   /* the AI's inputs this step (0x100231a0: twist demand = param_2) */
     int   reverse;           /* input +0x2f (manoeuvres 8 / 10): drive backwards at half speed (0x1001ff70 / 0x1001fc00) */
+    int   dos_reverse_drive; /* reverse gait accepted by the controller before this frame's animation */
+    int32_t dos_formation_origin[3], dos_formation_heading;
     int   jet_side;          /* manoeuvre 11: lateral jets (input +0x1e) */
     float speed;             /* actual ground speed, cm/s (signed; the velocity c[0x3d..0x3f], see msim_drive_step) */
     float thr_servo;         /* current throttle c[0x13] as a fraction of full (servo +0x44, T 36.2 ticks) */
@@ -232,7 +237,7 @@ void ai_post(ai_mind *m, int cond);
 /* the target of a guided launch reacts (engine 0x10020ac0): shooter_level = the shooter's pilot level (player 1).
  * side_free(ctx, side) reports whether a 50 m sidestep that way (-1 left, +1 right) is clear. */
 void ai_set_class(ai_mind *m, int unit_class, int tons);   /* DOS: the manoeuvre record by class (MW2.EXE 0x2c880) */
-void ai_dos_attack_exit(ai_mind *m);
+void ai_dos_attack_exit(ai_mind *m, int *flank_slots);
 void ai_dos_missile_react(ai_mind *m, const ai_view *v, int in_view, float shooter_rel,
                           int (*side_free)(void *ctx, int side), void *ctx);
 void ai_missile_warning(ai_mind *m, const ai_view *v, int shooter_level, int in_view, float shooter_rel,

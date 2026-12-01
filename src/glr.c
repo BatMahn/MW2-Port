@@ -13,7 +13,7 @@
 
 #define FLOATS_PER_VERTEX 13 /* pos3 normal3 uv2 color3 texsel1 edge1 */
 
-enum { GLR_WORLD, GLR_ACTORS, GLR_TERRAIN, GLR_LAYERS };
+enum { GLR_WORLD, GLR_ACTORS, GLR_TERRAIN, GLR_SKY, GLR_LAYERS };
 /* batches: 0..255 the surface slots, +0 untextured, +1 shadows, +2 unlit plain colours, then GLR_B0 + n the bank-0
  * bitmaps (colour type 3 billboards); textures: tex[0..255] surfaces, tex[256 + n] bank 0 */
 #define GLR_B0      (GLR_SLOTS + 3)
@@ -74,7 +74,8 @@ struct glr {
     texture *const *bank0;                  /* glr_set_bank0 (the caller's array) */
     glr_layer layer[GLR_LAYERS];
     int separate_terrain;
-    float terrain_min[3], terrain_max[3];
+    int sky_root;
+    float layer_min[GLR_LAYERS][3], layer_max[GLR_LAYERS][3];
     rb_tex env_tex[2];                     /* 0 ground, 1 sky */
     rb_tex ground_flat;                    /* 1x1: the ground texture's average colour (terrain textures off) */
     rb_tex sky_flat;                       /* 1x1: the sky texture's average colour (Textured Sky off) */
@@ -375,11 +376,11 @@ static void part_sphere(const mech3d_part *part, float out[4])
 /* A part of the sky object's tree: the scene shape of kind 0x90 and the objects under it (MW2.EXE / engine SecondRender:
  * DetachObjTreeShapes, then the frame draws that tree with the far plane at 0x7fffffff and only the frustum test) - the
  * Marooned dome, its struts and windows are drawn at any distance */
-static int sky_tree(const mech3d *m, int pi)
+static int sky_tree_root(const mech3d *m)
 {
-    int sky;
-    for (sky = 0; sky < m->part_count && (m->parts[sky].objtype & 0xf0) != 0x90; sky++) {}
-    return mech3d_part_in_tree(m, pi, sky);
+    for (int i = 0; i < m->part_count; i++)
+        if ((m->parts[i].objtype & 0xf0) == 0x90) return i;
+    return -1;
 }
 
 /* A Titanium colour kind 1 polygon's palette shade (mercsw 0x1001b5e4 -> 0x1002f5e3, the 16-bit build's DOS-style
@@ -439,7 +440,7 @@ static int ti_shade_level(const glr *r, const wtb_object *o, const wtb_poly *q, 
  * down, P0 / P1 skipped) whose cross product's bit length (0x3a4b9's return: the top bit of |x| | |y| | |z|) is the
  * first strictly largest, stopping at one above 16. The normal is -cross(P1 - P0, C - P1) (0x3a4b9). A mountain's
  * non-planar quads (PROVMTN2) light by it, not by corners 0-2 */
-static void dos_normal_corners(const wtb_object *o, const wtb_poly *q, int *a, int *b, int *c)
+void glr_dos_normal_corners(const wtb_object *o, const wtb_poly *q, int *a, int *b, int *c)
 {
     int n = q->n, k, best = -1, len = 0, i;
     *a = q->idx[0]; *b = q->idx[1]; *c = q->idx[2];
@@ -475,6 +476,12 @@ static int terrain_part(const mech3d_part *part)
     return (part->objtype & 0x800) || part->coll == 5 || (part->objtype & 0xf0) == 0x90;
 }
 
+static int scene_layer(const glr *r, const mech3d_part *part, int sky)
+{
+    if (r->dos && sky) return GLR_SKY;
+    return r->separate_terrain && terrain_part(part) ? GLR_TERRAIN : GLR_WORLD;
+}
+
 static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256][3],
                      texture *const slots[GLR_SLOTS], int camo, int clan, int bounds)
 {
@@ -499,7 +506,8 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
         const mech3d_part *part = &m->parts[pi];
         const wtb_model *pm = r->ti_slots && part->ti_model ? part->ti_model : &part->model;
         const wtb_object *o;
-        if (li != GLR_ACTORS && r->separate_terrain && (li == GLR_TERRAIN) != terrain_part(part)) continue;
+        const int sky = li != GLR_ACTORS && mech3d_part_in_tree(m, pi, r->sky_root);
+        if (li != GLR_ACTORS && li != scene_layer(r, part, sky)) continue;
         if (pm->object_count <= 0) continue;   /* (a Titanium object with no model) */
         o = &pm->objects[r->dos && li != GLR_ACTORS && pm == &part->model ? part->dos_draw_object : 0];
         for (k = 0; k < o->poly_count; k++)
@@ -547,7 +555,8 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
             else if (part->objtype & 0x100) { int cn = (part->objtype & 0xf0) >> 4; wire_code = cn < 1 ? 1 : cn < 12 ? 3 : 2; }
             else if (part->wire_hi) wire_code = 1;
             const int shield = mech3d_is_force_shield(part);
-            if (li != GLR_ACTORS && r->separate_terrain && (li == GLR_TERRAIN) != terrain_part(part)) continue;
+            const int sky = li != GLR_ACTORS && mech3d_part_in_tree(m, pi, r->sky_root);
+            if (li != GLR_ACTORS && li != scene_layer(r, part, sky)) continue;
             if (part->hidden || part->moving || part->facing || !o) continue;   /* moving: a path-carried world part, facing: a fire /
                                                                                  * smoke card - both drawn on the actor layer */
             const int damage = part->dmg_nib > 0 && part->dmg_nib < 16 ? part->dmg_nib : 0;
@@ -558,7 +567,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
              * bit 0x800) -> class 2; other objects (type 0 rocks, buildings) keep their textures */
             int notex_cls = (li == 1 && part->objtype == 0) || (part->objtype & 0x300) || (part->objtype & 0xf0) == 0x50 ? 1
                           : (part->objtype & 0x800) ? 2 : 0;
-            if (pass == 1) { part_sphere(part, psph); if (li != GLR_ACTORS && sky_tree(m, pi)) psph[3] = 0; if (mw2_development_env("MW2_DEBUG_SPH")) fprintf(stderr, "sph li%d %s %x %d %.0f %.0f %.0f %.0f\n", li, part->model_name, part->objtype, part->parent_obj, (double)psph[0], (double)psph[1], (double)psph[2], (double)psph[3]); }   /* tests */
+            if (pass == 1) { part_sphere(part, psph); if (sky) psph[3] = 0; if (mw2_development_env("MW2_DEBUG_SPH")) fprintf(stderr, "sph li%d %s %x %d %.0f %.0f %.0f %.0f\n", li, part->model_name, part->objtype, part->parent_obj, (double)psph[0], (double)psph[1], (double)psph[2], (double)psph[3]); }   /* tests */
             for (k = 0; k < o->poly_count; k++) {
                 const wtb_poly *q = &o->polys[k];
                 wtb_poly wall_corner;
@@ -770,7 +779,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                 v0 = &o->verts[q->idx[0]]; v1 = &o->verts[q->idx[1]]; v2 = &o->verts[q->idx[2]];
                 if (r->dos && !model->extended && q->n > 3) {   /* DOS: the normal's corners (dos_normal_corners) */
                     int na, nb, nc;
-                    dos_normal_corners(o, q, &na, &nb, &nc);
+                    glr_dos_normal_corners(o, q, &na, &nb, &nc);
                     v0 = &o->verts[na]; v1 = &o->verts[nb]; v2 = &o->verts[nc];
                 }
                 e1[0] = (float)(v1->x - v0->x); e1[1] = (float)(v1->y - v0->y); e1[2] = (float)(v1->z - v0->z);
@@ -1080,16 +1089,20 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
         L->batch_first[b] = (int)(pos[b] + (b < GLR_SLOTS ? acount[b] : 0) - count[b]);
         if (b < GLR_SLOTS) L->batch_acount[b] = (int)acount[b];
     }
-    if (li == GLR_TERRAIN) {
-        memcpy(r->terrain_min, mn, sizeof mn);
-        memcpy(r->terrain_max, mx, sizeof mx);
+    if (li == GLR_TERRAIN || li == GLR_SKY) {
+        memcpy(r->layer_min[li], mn, sizeof mn);
+        memcpy(r->layer_max[li], mx, sizeof mx);
     }
-    if (bounds && (n > 0 || r->layer[GLR_TERRAIN].vertex_count > 0)) {
-        if (r->layer[GLR_TERRAIN].vertex_count > 0)
+    if (bounds) {
+        for (int bg = GLR_TERRAIN; bg <= GLR_SKY; bg++) {
+            if (!r->layer[bg].vertex_count) continue;
             for (a = 0; a < 3; a++) {
-                mn[a] = fminf(mn[a], r->terrain_min[a]);
-                mx[a] = fmaxf(mx[a], r->terrain_max[a]);
+                mn[a] = fminf(mn[a], r->layer_min[bg][a]);
+                mx[a] = fmaxf(mx[a], r->layer_max[bg][a]);
             }
+        }
+    }
+    if (bounds && (n > 0 || r->layer[GLR_TERRAIN].vertex_count > 0 || r->layer[GLR_SKY].vertex_count > 0)) {
         for (a = 0; a < 3; a++) r->center[a] = (mn[a] + mx[a]) / 2;
         r->radius = 0.5f * sqrtf((mx[0] - mn[0]) * (mx[0] - mn[0]) + (mx[1] - mn[1]) * (mx[1] - mn[1]) +
                                  (mx[2] - mn[2]) * (mx[2] - mn[2]));
@@ -1298,7 +1311,13 @@ static void ti_colours(glr *r, int li, const glr_view *v, const float view[16], 
 int glr_set_mech(glr *r, const mech3d *m, const uint8_t palette[256][3],
                  texture *const slots[GLR_SLOTS], int camo, int clan)
 {
+    const mech3d empty = {0};
     const int had_terrain = r->separate_terrain;
+    r->sky_root = sky_tree_root(m);
+    if ((r->dos && r->sky_root >= 0) || r->layer[GLR_SKY].vertex_count) {
+        const mech3d *sky = r->dos && r->sky_root >= 0 ? m : &empty;
+        if (set_layer(r, GLR_SKY, sky, palette, slots, camo, clan, 0) != 0) return -1;
+    }
     r->separate_terrain = 0;
     for (int i = 0; i < m->part_count; i++) {
         if (!mech3d_is_force_shield(&m->parts[i])) continue;
@@ -1306,7 +1325,6 @@ int glr_set_mech(glr *r, const mech3d *m, const uint8_t palette[256][3],
         break;
     }
     if (r->separate_terrain || had_terrain) {
-        const mech3d empty = {0};
         if (set_layer(r, GLR_TERRAIN, r->separate_terrain ? m : &empty, palette, slots, camo, clan, 0) != 0) return -1;
     }
     return set_layer(r, GLR_WORLD, m, palette, slots, camo, clan, 1);
@@ -1728,7 +1746,7 @@ void glr_dos_target_setup(glr_dos_target_camera *c, const float eye[3], float ya
     dos_scale_rows(c->rows, 0x20000, (uint32_t)(c->cx > 0 ? c->cx : 1), c->shift);
 }
 
-int glr_dos_target_project(const glr_dos_target_camera *c, const float p[3], int *x, int *y)
+int glr_dos_target_project(const glr_dos_target_camera *c, const float p[3], int *x, int *y, int *depth)
 {
     int64_t d[3], v[3];
     for (int i = 0; i < 3; i++) d[i] = (int64_t)floor((double)p[i] + 0.5) - c->eye[i];
@@ -1736,6 +1754,7 @@ int glr_dos_target_project(const glr_dos_target_camera *c, const float p[3], int
         int64_t dot = c->rows[i][0] * d[0] + c->rows[i][1] * d[1] + c->rows[i][2] * d[2];
         v[i] = (dot >> 27) + ((dot >> 26) & 1);
     }
+    *depth = (int)v[2];
     if (v[2] <= 0) return 0;
     *x = c->cx + dos_pq64(v[0], c->shift[0], v[2]);
     *y = c->cy - dos_pq64(v[1], c->shift[1], v[2]);
@@ -1771,7 +1790,7 @@ int glr_dos_project(const glr *r, const float p[3], int *sx, int *sy, int *sz)
     *sy = (r->dos_vh - 1) - (dos_pq64(c[1], r->dos_sh[1], z) + cy);
     return !beh && *sx >= 0 && *sx <= r->dos_vw - 1 && *sy >= 0 && *sy <= r->dos_vh - 1;
 }
-static void dos_qsort(int *id, int *key, int lo, int hi)   /* 0x3cea0, element by element */
+void glr_dos_depth_sort(int *id, int *key, int lo, int hi)   /* 0x3cea0, element by element */
 {
     while (hi > lo) {
         int i = lo, j = hi + 1, pv = key[lo], t;
@@ -1785,10 +1804,10 @@ static void dos_qsort(int *id, int *key, int lo, int hi)   /* 0x3cea0, element b
         t = id[lo]; id[lo] = id[j]; id[j] = t;
         t = key[lo]; key[lo] = key[j]; key[j] = t;
         if (j - lo < hi - j) {
-            if (lo < j - 1) dos_qsort(id, key, lo, j - 1);
+            if (lo < j - 1) glr_dos_depth_sort(id, key, lo, j - 1);
             lo = j + 1;
         } else {
-            if (j + 1 < hi) dos_qsort(id, key, j + 1, hi);
+            if (j + 1 < hi) glr_dos_depth_sort(id, key, j + 1, hi);
             hi = j - 1;
         }
     }
@@ -1842,7 +1861,7 @@ static void dos_pit_ranks(const glr *r, const int64_t R[3][3], const float eye_g
         }
         if ((cnt > 2 || nv < 3) && oand == 0) { id[nl] = o; key[nl] = kmax; nl++; }
     }
-    if (nl > 1) dos_qsort(id, key, 0, nl - 1);
+    if (nl > 1) glr_dos_depth_sort(id, key, 0, nl - 1);
     for (k = 0; k < nl; k++) ranks[id[k]] = k;
 }
 
@@ -1944,7 +1963,7 @@ static void tex_cache_decide(glr *r, const glr_view *v, const float view[16], co
                     n++;
                 }
             }
-            dos_qsort(queue, key, 0, n - 1);
+            glr_dos_depth_sort(queue, key, 0, n - 1);
             for (int i = 0; i < n; i++) {
                 int pick = candidate[queue[i]];
                 if (pick >= 0 && tied[pick / 2]) { alpha[pick / 2] = (int8_t)(pick % 2); tied[pick / 2] = 0; }
@@ -2059,6 +2078,7 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
     float proj[16], view[16], mvp[16], eye[3], L[3], ll, dist;
     float yaw = v->yaw * 3.14159265f / 180.0f, pitch = v->pitch * 3.14159265f / 180.0f;
     float ly = v->look_yaw * 3.14159265f / 180.0f;
+    float near_plane;
     int s;
     int minf = v->bilinear ? RB_LINEAR_MIPMAP_LINEAR : RB_NEAREST, magf = v->bilinear ? RB_LINEAR : RB_NEAREST;
     int eminf, emagf;
@@ -2088,7 +2108,9 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
         r->center[2] = eye[2] - flat * cosf(ly) * 1000.0f;
         dist = 1200.0f; /* near plane = dist * 0.05 = 60 cm: the cockpit shell right at the eye isn't drawn (ASSUMED) */
     }
-    perspective(proj, v->vfov, (float)w / (float)(h > 0 ? h : 1), dist * (v->use_target ? 0.01f : 0.05f),
+    near_plane = dist * (v->use_target ? 0.01f : 0.05f);
+    if (r->dos && v->dos_near > 0) near_plane = (float)v->dos_near * 0.25f;
+    perspective(proj, v->vfov, (float)w / (float)(h > 0 ? h : 1), near_plane,
                 (r->env_has[0] ? 2.0e6f : dist * 4.0f + r->radius * 2));
     if (v->ortho_w > 0) {   /* x, y scaled to the width, depth over 0..2e6 */
         float hw = v->ortho_w * 0.5f, hh = hw * (float)h / (float)(w > 0 ? w : 1), zn = 1.0f, zf = 2.0e6f;
@@ -2365,6 +2387,7 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
     r->F.u_far = v->ortho_w > 0 ? 0.0f : v->far_cull;   /* the world and actor layers carry their spheres */
     U2(r->F.u_vp, (float)w, (float)h);                     /* the billboards' screen squares */
     U2(r->F.u_vpo, (float)x0, (float)y0);                  /* (and the DOS Gouraud fill's polygon) */
+    r->F.u_dos_near = v->dos_near;
     r->F.u_pfade = r->dos ? 0.0f : r->pfade;
     r->F.u_notex = (v->notex_actors ? 1 : 0) | (v->notex_world ? 2 : 0);
     if (r->pfade > 0 && !r->dos) rb_texture(2, r->ptab_tex);
@@ -2424,7 +2447,7 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
     int ablend = v->alpha_blend && !r->dos && !r->ti_slots && !v->wire, adefer[GLR_LAYERS];
     for (int li = 0; li < GLR_LAYERS; li++) adefer[li] = ablend && alpha_deferred(&r->layer[li]);
 
-    static const int layer_order[] = {GLR_TERRAIN, GLR_WORLD, GLR_ACTORS};
+    static const int layer_order[] = {GLR_SKY, GLR_TERRAIN, GLR_WORLD, GLR_ACTORS};
     for (int layer_index = 0; layer_index < GLR_LAYERS; layer_index++) {
     const int li = layer_order[layer_index];
     const glr_layer *L = &r->layer[li];
@@ -2559,6 +2582,8 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
         rb_depth_write(1);
         rb_blend(RB_BLEND_OFF);
     }
+    /* DOS composites the detached sky tree behind the entire scene. */
+    if (li == GLR_SKY) rb_clear((const float[4]){0}, 0, 1);
     }
     if (ablend) alpha_pass(r, v, view, eye, adefer, minf, magf);
     r->F.u_dos = 0;
@@ -2629,7 +2654,8 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
             r->F.u_far = v->ortho_w > 0 ? 0.0f : v->far_cull;
         }
     }
-    const int outline_count = r->kl_n[GLR_WORLD] + r->kl_n[GLR_ACTORS] + r->kl_n[GLR_TERRAIN];
+    int outline_count = 0;
+    for (int li = 0; li < GLR_LAYERS; li++) outline_count += r->kl_n[li];
     if (outline_count > 0 && !v->solo && !v->wire) {
         /* the colour kind 2 outlines (r->kl): each edge a ribbon facing the camera, about 1 px wide at its depth, unlit
          * in its palette colour, depth-tested with the scene */

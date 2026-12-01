@@ -47,6 +47,7 @@ int mw2_mac_vram_mb(void);   /* platform/carbon: the card's video memory (MB, 0 
 
 #include "common3d.h"
 #include "datapath.h"
+#include "dos_matrix.h"
 #include "inputmap.h"
 #include "inputmap_defaults.h"
 #include "msim.h"
@@ -286,7 +287,10 @@ static anim_player g_pl_ap;            /* the player's walk animation key player
 static int       g_pl_ap_ok;
 static int       g_feet_to_torso;
 static int       g_pl_reset_legs;
-static int       g_masc_key;        /* the player's walk key now playing has flag 0x10 (MASC applies in the DOS look) */   /* the DOS look's leg turn servo zeroed (a new mission) */
+static float     g_thr_srv, g_spd_srv;   /* current throttle c[0x13] and drive speed c[0xb] */
+static int       g_masc;            /* MASC engaged (engine DAT_1024c554) */
+static int       g_dos_masc_drive;        /* the player's walk key now playing has flag 0x10 (MASC applies in the DOS look) */
+static int32_t   g_dos_masc_check;
 static float     g_twist_dem, g_pitch_dem;   /* the torso demands c[2] / c[6] (the sinks'); g_pl.twist / g_pitch are the servos' values c[3] / c[7] */
 static float     g_twist_srv = 1e9f, g_pitch_srv = 1e9f;   /* the servos' values as the servo step last left them */
 static hud      *g_hud;
@@ -441,6 +445,7 @@ static hud_sprite g_hs_paused;   /* SHP PAUSED (+6 / K): resource 0x61 + the res
  * line whose priority is <= its own; each lasts its own number of ticks */
 static struct { char text[96]; int32_t until; int pri; } g_msg_line[2];
 static float     g_msg_t;   /* > 0 while any line shows (tests and the display-damage reset clear it) */
+static void hud_message_v(const char *m, int voice);
 static void hud_message_ex(const char *m, int ticks, int pri)
 {
     int k, pick = -1;
@@ -909,13 +914,22 @@ static int   g_reset_object_sounds;
 static int   g_snd_frame_ticks = 6;
 static void snd_listener(float L[3], float *yaw)
 {
+    if (msim_dos_int && g_sim_ok && !g_sim.dos_listener_ready) {
+        /* The first DOS movement pass still hears from the zeroed camera. */
+        L[0] = L[1] = L[2] = *yaw = 0;
+        return;
+    }
     if (g_snd_ok) { memcpy(L, g_snd_eye, sizeof g_snd_eye); *yaw = g_snd_yaw; return; }
     /* before the first camera (the start-up's first frame): the cockpit eye, as the camera will be */
     if (g_sim.player_eye_ok) memcpy(L, g_sim.player_eye, sizeof g_snd_eye);
     else { L[0] = (float)g_pl.origin[0]; L[1] = g_sim.player_unit.y; L[2] = (float)g_pl.origin[2]; }
     *yaw = g_pl.heading + g_pl.twist;
 }
-static int snd_cockpit(void) { return g_snd_ok ? g_snd_pit : view_in_cockpit(); }   /* DAT_1024e678 as the sounds see it */
+static int snd_cockpit(void)
+{
+    if (msim_dos_int && g_sim_ok && !g_sim.dos_listener_ready) return 0;
+    return g_snd_ok ? g_snd_pit : view_in_cockpit();
+}
 /* DOS 0x2ab60: recover the horizontal distance from the larger axis, then divide by cos(elevation).
  * Both divisions truncate. Targeting and positional audio use the same calculation. */
 static int64_t dos_spatial_range(int x, int y, int z, int32_t yaw)
@@ -1001,14 +1015,48 @@ static void player_gait_sound(int req, const float pos[3])
     if (sound > 0 && !g_sim.player_unit.destroyed) snd_at(sound, pos, 1, snd_cockpit());
 }
 
+static int player_gait_request(float throttle, int *gait)
+{
+    const float fraction = fabsf(throttle);
+    if (fraction <= 1.0f / 32.0f) { *gait = 0; return -1; }
+    *gait = fraction < 0.25f ? 1 : fraction < 0.75f ? 2 : 3;
+    const int seq = *gait == 3 ? 1 : 0;
+    if (g_pl_ap.cur == 2 && *gait > 2) *gait = 2;
+    return g_reverse ? 2 : seq;
+}
+
 static void dos_player_gait_sound(void)
 {
-    /* 0x1f4f0 runs after the player's weapon dispatch and before animation tasks. */
+    /* The player controller runs after weapon dispatch. Its drive demand takes effect on the next move. */
     if (g_pl_ap.dos_footstep) {
         g_pl_ap.dos_footstep = 0;
         player_footstep(g_dos_gait_pos);
     }
-    player_gait_sound(g_sim.dos_player_anim_seq, g_dos_gait_pos);
+    int gait;
+    /* The animation pass reads the previous request. The controller's cue
+     * uses the throttle servo that movement just advanced (0x1f4fd). */
+    player_gait_sound(player_gait_request(g_thr_srv, &gait), g_dos_gait_pos);
+    const int stride = g_pl_ap.key >= 0 && g_pl_ap.key < g_pl_anim.key_count && (g_pl_anim.key_flags[g_pl_ap.key] & 0x10);
+    g_dos_masc_drive = g_masc && stride && !g_pl_jet_fire;
+
+    /* DOS 0x27f35 uses the mission clock and the shared random table. An
+     * invulnerable or powered-down player still consumes the scheduled draw. */
+    const int32_t now = msim_dos_frame_ticks(0, g_sim.now);
+    combat_unit *unit = &g_sim.player_unit;
+    if (g_dos_masc_drive && now - g_dos_masc_check > 182) {
+        g_dos_masc_check = now;
+        if (unit->dos_roll(unit->dos_roll_context, 60) == 12 && !unit->invulnerable && !unit->offline && !unit->shutdown) {
+            g_masc = 0;
+            g_dos_masc_drive = 0;
+            if (g_sfx) sfx_play(g_sfx, 0xc9, SFX_V64, 0.0f);
+            hud_message_v("MASC malfunction.", 0);
+            if (!unit->no_heat) {
+                const float add = unit->heat * 0.25f;
+                unit->heat += add;
+                unit->heat_mark += add;
+            }
+        }
+    }
 }
 
 /* an effect starts (msim on_effect): pool, then its sound at its position (engine table 0x1025b168) */
@@ -1024,7 +1072,7 @@ static void on_effect(void *u, int type, const float pos[3])
         if (g_sim.fx_rot_ok) memcpy(g_fxw.e[fi].rot, g_sim.fx_rot, sizeof g_fxw.e[fi].rot);
     }
     if (mw2_development_env("MW2_FX_TRACE")) fprintf(stderr, "fx %.1fs type %x at %.0f,%.0f,%.0f\n", g_sim.now / 1000.0, type, pos[0], pos[1], pos[2]);
-    snd = fx_sound(type);
+    snd = msim_effect_sound(&g_sim, type);
     /* 0x10045d00 end: halved in the cockpit view (camera mode 0, 0x1002df50) unless the type carries flag 0x4000 - a hit
      * on the player still alive (0x10045557) */
     /* (0x10045fca: the vector camera - position, the pan mirrored; DOSBox YELLSCN1, LRMs fired straight ahead with the
@@ -1121,10 +1169,20 @@ static void obj_sounds(void)
         if (s[i].task >= 4096 || s[i].runs == seen[s[i].task]) continue;   /* no run since the last one */
         first = seen[s[i].task] == 0 && s[i].runs == 1;
         seen[s[i].task] = s[i].runs;
-        if (first) continue;   /* 0x10032cd8: the first run only clears +0x18 */
+        /* DOS clears the startup flag during scene setup before this pass. */
+        if (first && !msim_dos_int) continue;
         snd_listener(L, &yaw);
         dx = L[0] - s[i].pos[0]; dy = L[1] - s[i].pos[1]; dz = L[2] - s[i].pos[2];
-        d = sqrtf(dx * dx + dy * dy + dz * dz);
+        if (msim_dos_int) {
+            const int x = (int)lrintf(dx), y = (int)lrintf(dy), z = (int)lrintf(dz);
+            const int32_t bearing = glr_dos_atan2(x, z);
+            const int raw_pan = 64 + (glr_dos_sin((int32_t)lrintf(yaw * 65536.0f) - bearing) >> 23);
+            d = (float)dos_spatial_range(x, y, z, bearing);
+            pan = sfx_pan(raw_pan < 15 ? 15 : raw_pan > 111 ? 111 : raw_pan);
+        } else {
+            d = sqrtf(dx * dx + dy * dy + dz * dz);
+            pan = sfx_pos_pan(dx, dz, yaw);
+        }
         m = (int)(d / 100.0f); vol = m >= 500 ? 0 : 100 - m * m * 100 / 250000;
         for (k = 0; k < 8; k++) if (ch[k].pcm && ch[k].task == s[i].task) c = k;
         if (d > (float)s[i].range || vol <= 0) {
@@ -1149,7 +1207,6 @@ static void obj_sounds(void)
         } else if (msim_dos_int) {
             rate = msim_dos_sound_pitch(&g_sim);
         }
-        pan = sfx_pos_pan(dx, dz, yaw);
         sfx_pcm_level(g_sfx, ch[c].pcm, (float)vol / 100.0f * 0.8f * 0.25f, pan);
         sfx_pcm_rate(g_sfx, ch[c].pcm, rate);
         if (mw2_development_env("MW2_SFX_LOG")) fprintf(stderr, "LOOPLOG %.3f task %d %s run %d vol %d rate %d\n", sfx_log_time, s[i].task, s[i].name, s[i].runs, vol, rate);   /* TEST ONLY */
@@ -1172,7 +1229,6 @@ static float g_fade_level = 1.0f;   /* the opening palette fade: 0 black .. 1 do
 static int   g_voice_off;   /* the VOICE slider at 0: the outcome is shown as text instead (0x10031440) */
 static int   g_radio_qn;    /* radio lines waiting (the msim end sequence waits for none, DAT_1024f6bc) */
 static int   g_radio_waiting;   /* mission radio lines queued, not yet playing (the voice queue lets them go first) */
-static int   g_masc;   /* MASC engaged (engine DAT_1024c554) */
 /* mission radio messages (mtbl node start / finish SNDS names): on the voice channel, one at a time - a message that
  * arrives while another plays waits for it */
 static void on_radio(void *user, const char *name)
@@ -1500,7 +1556,6 @@ static int proj_slot_w(int w)
     }
 }
 /* message + Betty's voice line (message table 0x1024f144: text, voice SNDS index) */
-static void hud_message_v(const char *m, int voice);
 /* ---- the original resolutions (render=320x200 / 640x480 / 1024x768): an off-screen frame, then shown in blocks */
 /* g_lr_fbo[0]: the frame (colour and depth), [1]: the 320 x 200 frame (colour) - render targets of the backend */
 static rb_tex g_lr_fbo[2];
@@ -3190,12 +3245,12 @@ static void group_next(void)   /* NEXT_WEAPON_GROUP, 0x1005ed6b: the first weapo
     for (k = 1; k < 3; k++) if (group_select((g0 + k) % 3)) return;
 }
 static float     g_throttle_eff;
-static float     g_thr_srv, g_spd_srv;   /* the player's current throttle c[0x13] (fraction of full) and drive speed c[0xb] (cm/s): msim_drive_step */
 static int       g_drive_slow;           /* a walk key flagged 0x10 has run: the drive servo's T is 90.5 ticks (msim_drive_step) */
 static float     g_twist_limit = 90.0f;   /* MGEO +0x14 (16.16 deg): 90 most mechs, 15 Kit Fox/Nova, 361 turrets */
 
 static int   g_auto_on, g_auto_fire, g_auto_cockpit, g_auto_jet;
 static float g_auto_secs, g_auto_throttle, g_auto_twist, g_auto_elapsed;
+#ifndef MW2_RELEASE
 /* MW2_PERF=1 (a diagnostic for slow machines): every 2 s the frame rate and where the frame's time went - before the
  * world draw (events, simulation), the world draw's CPU, the rest (HUD, cockpit), the buffer swap (on most drivers the
  * wait for the GPU); MW2_PERF=2 also waits for the GPU after the world draw (its GPU time then shows in "world") */
@@ -3209,7 +3264,7 @@ static void perf_frame_start(void)
 {
     if (g_perf < 0) {
 #ifdef MW2_CLASSIC_MAC
-        const char *option = getenv("MW2_GL12_TIMING");
+        const char *option = mw2_development_env("MW2_GL12_TIMING");
         g_perf = option ? atoi(option) : 0;
         if (g_perf > 0) {
             char path[1100];
@@ -3256,6 +3311,11 @@ static void perf_report(int w, int h)
         memset(g_perf_sum, 0, sizeof g_perf_sum); g_perf_max = 0; g_perf_n = 0; g_perf_t0 = now;
     }
 }
+#else
+#define perf_frame_start() ((void)0)
+#define perf_mark(k) ((void)0)
+#define perf_report(w, h) ((void)0)
+#endif
 
 static float g_auto_dt = 1.0f / 30.0f;   /* the autopilot's frame time (TEST ONLY: MW2_TEST_FPS=N runs 1/N s frames) */
 static char  g_auto_out[256];
@@ -3560,7 +3620,7 @@ static uint32_t wire_pixel(const float color[4])
     return pixel;
 }
 
-/* The DOS VFX line (0x53821), clipped in its original major-axis steps so its error phase stays the same. */
+/* The DOS VFX line (0x53821), carrying a truncated 32-bit fraction from the original first endpoint. */
 static void wire_raster_line(int w, int h, int x0, int y0, int x1, int y1, uint32_t color)
 {
     int dx = abs(x1 - x0), dy = abs(y1 - y0), steep = dy > dx;
@@ -3571,11 +3631,12 @@ static void wire_raster_line(int w, int h, int x0, int y0, int x1, int y1, uint3
     int other_direction = (steep ? x1 >= x0 : y1 >= y0) ? 1 : -1;
     int first = direction > 0 ? -start : start - (limit - 1);
     int last = direction > 0 ? (limit - 1) - start : start;
+    const uint64_t fraction = major ? ((uint64_t)minor << 32) / (uint64_t)major : 0;
     if (first < 0) first = 0;
     if (last > major) last = major;
     for (int step = first; step <= last; step++) {
         int a = start + direction * step;
-        int b = other + other_direction * (major ? (int)(((int64_t)step * minor + (major - 1) / 2) / major) : 0);
+        int b = other + other_direction * (int)((0x80000000u + (uint64_t)step * fraction) >> 32);
         if (b >= 0 && b < other_limit) {
             int x = steep ? b : a, y = steep ? a : b;
             g_wire_pixels[(size_t)y * (size_t)w + (size_t)x] = color;
@@ -3583,32 +3644,42 @@ static void wire_raster_line(int w, int h, int x0, int y0, int x1, int y1, uint3
     }
 }
 
-/* Opaque face interiors hide the edges of farther faces. Use the same triangle fan as hud_poly. */
-static void wire_raster_triangle(int w, int h, const int x[3], const int y[3], uint32_t color)
+/* The DOS flat fill steps each edge in 16.16 and covers both span endpoints. */
+static void wire_raster_face(int w, int h, const int *x, const int *y, int n, uint32_t color)
 {
     int first = y[0], last = y[0];
-    for (int i = 1; i < 3; i++) {
+    for (int i = 1; i < n; i++) {
         if (y[i] < first) first = y[i];
         if (y[i] > last) last = y[i];
     }
     if (first < 0) first = 0;
-    if (last > h) last = h;
-    for (int row = first; row < last; row++) {
-        double screen_y = (double)row + 0.5, left = (double)w, right = -1.0;
-        for (int i = 0; i < 3; i++) {
-            int j = (i + 1) % 3;
-            if ((screen_y < y[i]) == (screen_y < y[j])) continue;
-            double intersection = x[i] + (screen_y - y[i]) * (x[j] - x[i]) / (y[j] - y[i]);
-            if (intersection < left) left = intersection;
-            if (intersection > right) right = intersection;
+    if (last >= h) last = h - 1;
+    for (int row = first; row <= last; row++) {
+        int left = w, right = -1;
+        for (int i = 0; i < n; i++) {
+            int a = i, b = (i + 1) % n;
+            if (y[a] > y[b]) { int temp = a; a = b; b = temp; }
+            if (row < y[a] || row > y[b]) continue;
+            if (y[a] == y[b]) {
+                if (x[a] < left) left = x[a];
+                if (x[b] < left) left = x[b];
+                if (x[a] > right) right = x[a];
+                if (x[b] > right) right = x[b];
+            } else {
+                const int64_t step = ((int64_t)x[b] - x[a]) * 65536 / (y[b] - y[a]);
+                const int at = (int)(((int64_t)x[a] * 65536 + step * (row - y[a]) + 32768) >> 16);
+                if (at < left) left = at;
+                if (at > right) right = at;
+            }
         }
-        int x0 = (int)fmax(ceil(left - 0.5), 0.0);
-        int x1 = (int)fmin(floor(right - 0.5), (double)(w - 1));
-        for (int col = x0; col <= x1; col++) g_wire_pixels[(size_t)row * (size_t)w + (size_t)col] = color;
+        if (left < 0) left = 0;
+        if (right >= w) right = w - 1;
+        for (int col = left; col <= right; col++) g_wire_pixels[(size_t)row * (size_t)w + (size_t)col] = color;
     }
 }
 
-static int draw_dos_target_pixels(const wire_poly *polys, int count, float bx, float by, float bw, float bh, const float col[4])
+static int draw_dos_target_pixels(const wire_poly *polys, const int *order, int count,
+                                  float bx, float by, float bw, float bh, const float col[4])
 {
     float ux = hud_px_x(g_hud, 1), uy = hud_px_y(g_hud, 1);
     int w = (int)lrintf(bw / ux), h = (int)lrintf(bh / uy);
@@ -3624,19 +3695,18 @@ static int draw_dos_target_pixels(const wire_poly *polys, int count, float bx, f
     uint32_t bg = wire_pixel(HP(0));
     const uint32_t colors[3] = {wire_pixel(col), wire_pixel(HP(3)), wire_pixel(HP(11))};
     for (int i = 0; i < count; i++) {
-        const wire_poly *p = &polys[i];
+        const wire_poly *p = &polys[order[i]];
         int x[WTB_MAX_POLY_VERTS], y[WTB_MAX_POLY_VERTS];
         for (int j = 0; j < p->n; j++) {
             /* Keep even off-screen vertices representable during the clipped line calculation. */
             x[j] = (int)lrintf(fmaxf(-0x1p29f, fminf(0x1p29f, (p->xy[j * 2] - bx) / ux)));
             y[j] = (int)lrintf(fmaxf(-0x1p29f, fminf(0x1p29f, (p->xy[j * 2 + 1] - by) / uy)));
         }
-        for (int j = 1; j + 1 < p->n; j++)
-            wire_raster_triangle(w, h, (const int[3]){x[0], x[j], x[j + 1]}, (const int[3]){y[0], y[j], y[j + 1]}, bg);
+        if (p->n >= 3) wire_raster_face(w, h, x, y, p->n, bg);
         if (p->lvl == 3) continue;
         for (int j = 0; j < p->n; j++) {
             int next = (j + 1) % p->n;
-            wire_raster_line(w, h, x[j], y[j], x[next], y[next], colors[p->lvl]);
+            wire_raster_line(w, h, x[next], y[next], x[j], y[j], colors[p->lvl]);
         }
     }
     if (!g_wire_image.tex) {
@@ -3651,10 +3721,31 @@ static int wire_poly_cmp(const void *a, const void *b)
     float da = ((const wire_poly *)a)->d, db = ((const wire_poly *)b)->d;
     return da < db ? 1 : da > db ? -1 : 0;
 }
+
+/* 0x3e1de tests the original face normal at its first vertex. */
+static int wire_dos_front_face(const wtb_object *obj, const wtb_poly *poly, const float posed[][3])
+{
+    int corners[3], indices[3] = {0};
+    glr_dos_normal_corners(obj, poly, &corners[0], &corners[1], &corners[2]);
+    for (int k = 0; k < 3; k++)
+        for (int i = 0; i < poly->n; i++)
+            if (poly->idx[i] == corners[k]) { indices[k] = i; break; }
+    const float *a = posed[indices[0]], *b = posed[indices[1]], *c = posed[indices[2]];
+    double e1[3], e2[3], dot = 0.0;
+    for (int i = 0; i < 3; i++) { e1[i] = b[i] - a[i]; e2[i] = c[i] - a[i]; }
+    for (int i = 0; i < 3; i++) {
+        int j = (i + 1) % 3, k = (i + 2) % 3;
+        dot += (e1[j] * e2[k] - e1[k] * e2[j]) * (posed[0][i] - g_wire_eye[i]);
+    }
+    return dot > 0.0;
+}
+
 static void draw_target_view(const mech3d *m, int part_lo, int part_hi, float bx, float by, float bw, float bh, const float col[4])
 {
     static wire_poly *P;
     static int cap;
+    static int *dos_index;
+    static int dos_cap;
     int np = 0, pi, q, a, i;
     const int dos = g_tex_kind == 3;
     const float *bg = HP(0);
@@ -3675,6 +3766,8 @@ static void draw_target_view(const mech3d *m, int part_lo, int part_hi, float bx
             const wtb_poly *pg = &o->polys[q];
             wire_poly *w;
             float dsum = 0, farthest = 0;
+            float posed[WTB_MAX_POLY_VERTS][3];
+            int depth_max = 0;
             if (pg->n < 2) continue;
             if (np == cap) { wire_poly *g2 = realloc(P, (size_t)(cap ? cap * 2 : 1024) * sizeof *g2); if (!g2) break; P = g2; cap = cap ? cap * 2 : 1024; }
             w = &P[np];
@@ -3699,8 +3792,10 @@ static void draw_target_view(const mech3d *m, int part_lo, int part_hi, float bx
                 dsum += dep;
                 if (dep > farthest) farthest = dep;
                 if (dos) {
-                    int ix, iy;
-                    if (glr_dos_target_project(&dos_camera, (const float[3]){x, y, z}, &ix, &iy)) {
+                    int ix, iy, depth;
+                    posed[a][0] = x; posed[a][1] = y; posed[a][2] = z;
+                    if (glr_dos_target_project(&dos_camera, posed[a], &ix, &iy, &depth)) {
+                        if (depth > depth_max) depth_max = depth;
                         w->xy[a * 2] = bx + (float)ix * ux;
                         w->xy[a * 2 + 1] = by + (float)iy * uy;
                         continue;
@@ -3709,12 +3804,22 @@ static void draw_target_view(const mech3d *m, int part_lo, int part_hi, float bx
                 w->xy[a * 2] = bx + bw * 0.5f + bw * (g_wire_r[0] * dx + g_wire_r[1] * dz) / dep;   /* focal = 2 x half the width */
                 w->xy[a * 2 + 1] = by + bh * 0.5f - bw * dy / dep;
             }
-            w->d = dos ? farthest : dsum / (float)w->n;
+            if (dos && w->n >= 3 && !wire_dos_front_face(o, pg, posed)) continue;
+            w->d = dos ? (depth_max > 0 ? (float)depth_max : 4.0f * farthest) : dsum / (float)w->n;
             np++;
         }
     }
+    if (dos && dos_cap < np) {
+        int *grown = realloc(dos_index, 2 * (size_t)np * sizeof *grown);
+        if (grown) { dos_index = grown; dos_cap = np; }
+    }
+    if (dos && np > 0 && dos_cap >= np) {
+        int *depths = dos_index + dos_cap;
+        for (int j = 0; j < np; j++) { dos_index[j] = j; depths[j] = (int)P[j].d; }
+        glr_dos_depth_sort(dos_index, depths, 0, np - 1);
+        if (draw_dos_target_pixels(P, dos_index, np, bx, by, bw, bh, col)) return;
+    }
     qsort(P, (size_t)np, sizeof *P, wire_poly_cmp);
-    if (dos && draw_dos_target_pixels(P, np, bx, by, bw, bh, col)) return;
     hud_clip(g_hud, bx, by, bw, bh);
     for (i = 0; i < np; i++) {
         float seg[4 * WTB_MAX_POLY_VERTS], c[4];
@@ -5157,7 +5262,8 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
             g_pl.origin[0] = (int32_t)g_sim.player[0]; g_pl.origin[2] = (int32_t)g_sim.player[2];
             g_pl.heading = g_sim.player_heading;
             g_tgt_sel = g_tgt_thing = g_nav_sel = -1;
-            g_throttle = 0; g_reverse = 0; g_pl_speed = 0; g_jet_vx = g_jet_vz = 0; g_pl_free = 0; g_pl_jet_fire = 0; g_pl_anim_held = 0; g_pl_free_h = 1e9f; g_pl_frac[0] = g_pl_frac[1] = 0; g_pl_wall_normal[0] = g_pl_wall_normal[1] = 0; g_pl_across = 0; g_pl_contact = -2; g_pl_contact_acc = 0; g_pl_contact_hold = 0; g_thr_srv = 0; g_spd_srv = 0; g_pl_reset_legs = 1; g_drive_slow = 0; g_pl_t = 0; g_pl_ap_ok = 0; g_pitch = 0; g_pl.twist = 0; g_masc = 0; g_masc_key = 0; g_twist_dem = g_pitch_dem = 0; g_tgt_any = 0;
+            g_throttle = 0; g_reverse = 0; g_pl_speed = 0; g_jet_vx = g_jet_vz = 0; g_pl_free = 0; g_pl_jet_fire = 0; g_pl_anim_held = 0; g_pl_free_h = 1e9f; g_pl_frac[0] = g_pl_frac[1] = 0; g_pl_wall_normal[0] = g_pl_wall_normal[1] = 0; g_pl_across = 0; g_pl_contact = -2; g_pl_contact_acc = 0; g_pl_contact_hold = 0; g_thr_srv = 0; g_spd_srv = 0; g_pl_reset_legs = 1; g_drive_slow = 0; g_pl_t = 0; g_pl_ap_ok = 0; g_pitch = 0; g_pl.twist = 0; g_masc = 0; g_dos_masc_drive = 0; g_twist_dem = g_pitch_dem = 0; g_tgt_any = 0;
+            g_dos_masc_check = 0;
             g_pow_last = -1;   /* the start-up animation from the mission's tick 0 */
             g_sel_weapon = g_sim_ok && g_sim.player_unit.weapon_count > 0 ? weapon_next(&g_sim.player_unit, -1, 0, 0) : 0;   /* the panel's first (top left) */
             if (mw2_development_env("MW2_WEAPON_ORDER") && g_sim_ok) {   /* tests: the selector's order, with each weapon's panel window */
@@ -5685,7 +5791,8 @@ static int pl_move(float dt, float top)
     float throttle = fabsf(g_throttle_eff);
     if (msim_dos_int) throttle *= g_sim.player_unit.speed_gain;
     msim_drive_step(&g_thr_srv, &g_spd_srv, &g_pl_speed, throttle, g_pl_ap.cur == 2 ? -0.5f : 1.0f, top,
-                    !(g_sim_ok && (g_sim.player_unit.shutdown || g_sim.player_unit.immobile)), g_drive_slow, msim_dos_int ? (float)g_pl_motion_ticks : dt * 182.0f);
+                    !(g_sim_ok && (g_sim.player_unit.shutdown || g_sim.player_unit.immobile)), g_drive_slow, g_dos_masc_drive,
+                    msim_dos_int ? (float)g_pl_motion_ticks : dt * 182.0f);
     if (g_pl_free) g_pl_speed = speed0;   /* airborne / jetting: the servos run, the velocity is held (0x10019310) */
     {   /* locomotion on the terrain (engine 0x10019310): steep or out-of-window steps refused */
         /* the move is the frame's mean velocity x dt - the engine's (v + a dt / 2) dt (0x10019310 local_40) */
@@ -6849,8 +6956,10 @@ static void classic_flight_reset(void)
     g_eye_pan = g_eye_tilt = 0;
     g_zoom = g_cam_zoom = g_drop_level = 1.0f;
     g_frame_no = 0;
+#ifndef MW2_RELEASE
     g_perf = -1; g_perf_n = 0; g_perf_t0 = g_perf_max = 0;
     memset(g_perf_sum, 0, sizeof g_perf_sum);
+#endif
     g_vport = g_satmap = g_radar_big = g_hud_off = g_dmg_off = g_tgtdisp_off = 0;
     g_radar_mode = g_tgtdisp = 1;
     g_radar_ri[0] = g_radar_ri[1] = g_radar_ri[2] = 2;
@@ -7688,6 +7797,8 @@ int main(int argc, char **argv)
                 int32_t target_ms = (int32_t)((tick * 1000 + 181) / 182);
                 if (target_ms <= g_sim.now) break;
                 frame_ms = target_ms - g_sim.now;
+                /* The recorded DOS clock already includes the original boot interval. */
+                if (!g_sim.now) g_sim.dos_boot_ticks = 0;
                 g_auto_dt = view_dt = dt = frame_ms / 1000.0f;
                 test_frame_ticks = end;
             }
@@ -7781,15 +7892,15 @@ int main(int argc, char **argv)
                 /* the DOS look (MW2.EXE 0x27f0e..0x28006): MASC's x 1.5 and its malfunction roll only while the walk key now
                  * playing carries flag 0x10 (object +0x80 bit 1, set / cleared per key by the animation task) and the jets are
                  * not firing - so not standing, nor between strides (the GBL port's comparison, GBL 0x28298; MW2.EXE the same) */
-                int masc_now = g_masc && (!msim_dos_int || (g_masc_key && !g_pl_jet_fire));
+                int masc_now = !msim_dos_int && g_masc;
                 float top = g_pl_walk * (g_sim_ok && !msim_dos_int ? g_sim.player_unit.speed_gain : 1.0f) * (masc_now ? 1.5f : 1.0f), kmh, turn;
-                if (masc_now && g_sim_ok) {
+                if (!msim_dos_int && masc_now && g_sim_ok) {
                     /* engine 0x1001a180: MASC raises the target speed by half; while it runs and the mech moves forward,
                      * every 0xb5 ticks rand() % 60 == 12 is a malfunction (not for an invulnerable player, only while up -
                      * 0x1001a98f) - "MASC malfunction.", sound 0xc9, MASC off, and the heat (+0x98) rises by a quarter */
                     static float masc_t;
                     masc_t += dt * 182.0f;
-                    if ((msim_dos_int ? masc_t > 182.0f : (g_pl_speed > 1.0f && masc_t >= 181.0f))) {   /* DOS 0x27f40: > 0xb6 */
+                    if (g_pl_speed > 1.0f && masc_t >= 181.0f) {
                         masc_t = 0;
                         if (rand() % 60 == 12 && !g_sim.player_unit.invulnerable && !g_sim.player_unit.shutdown) {
                             g_masc = 0; if (g_sfx) sfx_play(g_sfx, 0xc9, SFX_V64, 0.0f);   /* 0x1001a9de: (0xc9, 0x64, 0x40, 5, 0x50) */ hud_message_v("MASC malfunction.", 0);
@@ -8081,7 +8192,14 @@ int main(int argc, char **argv)
                 }
                 {   /* keyboard turning builds up (legs_pan_delta's key ramp, see key_ramp) and stops on release */
                     static key_ramp_t rl;
-                    key_ramp(&rl, H("legs_pan_plus"), H("legs_pan_minus"), 7, 1, dt);
+                    const int plus = H("legs_pan_plus"), minus = H("legs_pan_minus");
+                    if (msim_dos_int) {
+                        /* DOS 0x486e0 applies a single ramp step per simulation update. */
+                        const float step = dos_ticks * (384.0f / 65536.0f);
+                        if (g_pl_reset_legs || (!plus && !minus)) rl.val = 0.0f;
+                        if (dos_ticks > 0 && plus) rl.val = fminf(1.0f, 2.0f * (fmaxf(0.0f, rl.val) + step));
+                        if (dos_ticks > 0 && minus) rl.val = fmaxf(-1.0f, 2.0f * (fminf(0.0f, rl.val) - step));
+                    } else key_ramp(&rl, plus, minus, 7, 1, dt);
                     g_pl.heading += turn * rl.val * dt;
                     if (rl.val != 0) g_pl_legs_turn = 1;
                 }
@@ -8194,9 +8312,8 @@ int main(int argc, char **argv)
                      * 0x1000e600); sequence 0 walk, 1 run at gait 3, 2 reverse (gait at most 2). At or under it: stop (-1,
                      * gait 0) - the stride runs on to its end key and the feet come together in the standing pose at the
                      * plain key time; it had frozen mid-stride whenever the ground speed fell under 1 cm/s */
-                    float frac = fabsf(msim_dos_int ? dos_gait_throttle : g_thr_srv);
                     int r0 = g_pl.anim_rate > 0 ? g_pl.anim_rate : 70;
-                    int gait = 0, seq = -1, ev;
+                    int gait, ev;
                     if (!g_pl_ap_ok) {
                         anim_player_init(&g_pl_ap, r0);
                         if (msim_dos_int) {
@@ -8207,12 +8324,7 @@ int main(int argc, char **argv)
                         g_pl_gait_sound_state = -2;
                         g_pl_foot_sound = -1;
                     }
-                    if (frac > 1.0f / 32.0f) {
-                        gait = frac < 0.25f ? 1 : frac < 0.75f ? 2 : 3;
-                        seq = gait == 3 ? 1 : 0;
-                        if (g_pl_ap.cur == 2 && gait > 2) gait = 2;
-                        if (g_reverse) seq = 2;   /* the reverse flag (input +0x2f) asks for the reverse walk (0x1000b3a0) */
-                    }
+                    const int seq = player_gait_request(msim_dos_int ? dos_gait_throttle : g_thr_srv, &gait);
                     /* the walk keys hold in the air (user report 2026-10-20): the physics 0x10019310 clears object +0x80 bit 0
                      * whenever the feet end the frame more than the centre height c[0x33] (MGEO int[0]) over the ground
                      * (0x10019df2; DOS 0x26990 the same), and the controller 0x1001a180 whenever the jets fire with fuel
@@ -8246,7 +8358,7 @@ int main(int argc, char **argv)
                  * SetObjRotation(torso, pitch, twist, 0)) - the eye and the cockpit frame ride on it, so the frame
                  * stays put in the view, which takes the same half */
                 g_pl.tilt = -0.5f * g_pitch;
-                g_pl.pitch = -0.5f * g_pitch;   /* the pitch object: the aim's whole pitch less the torso's half */
+                g_pl.pitch = msim_dos_int && g_sim_ok && g_sim.pl_mech_ok ? g_sim.pl_mech.pitch : -0.5f * g_pitch;
                 mech3d_pose(&g_pl, &g_pl_anim, g_pl_t);   /* g_pl_t: the absolute key time (anim_player) */
                 if (g_plpit_ok) {
                     memcpy(g_plpit.origin, g_pl.origin, sizeof g_pl.origin);
@@ -8305,7 +8417,11 @@ int main(int argc, char **argv)
             if (g_sim_ok && g_pl_ok && g_pilot) {
                 float d;
                 /* jump jets (hold J): engine physics in combat_jets */
-                g_sim.player_unit.ground = msim_ground(&g_sim, (float)g_pl.origin[0], (float)g_pl.origin[2], g_sim.player_unit.y + g_sim.player_centre_h);   /* 0x10010080 at the centre */
+                g_sim.player_unit.ground = msim_dos_int && !controls_paused && !g_sim.player_unit.destroyed
+                    ? msim_dos_drive_ground(&g_sim, (float)g_pl.origin[0], (float)g_pl.origin[2],
+                                            g_sim.player_unit.y + g_sim.player_centre_h, g_sim.player_unit.y + g_pl_dy_done,
+                                            g_pl_motion_heading, g_pl_motion_ticks, &g_spd_srv)
+                    : msim_ground(&g_sim, (float)g_pl.origin[0], (float)g_pl.origin[2], g_sim.player_unit.y + g_sim.player_centre_h);
                 if (!controls_paused) {
                     const bool *ks = test_ks();   /* TEST hook: + MW2_HOLD */
                     int jet = (H("jumpjet_enabled") || (g_auto_on && g_auto_jet)) && !(g_sim_ok && ((g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP")) || g_sim.player_unit.shutdown));
@@ -8373,14 +8489,11 @@ int main(int argc, char **argv)
                     }
                     if (!g_sim.player_unit.destroyed) {
                         float y3 = g_sim.player_unit.y + g_pl_dy_done;
-                        combat_motion impact = {g_pl_dy_done, g_pl_vy3, dos_ticks};
+                        combat_motion impact = {g_pl_dy_done, g_pl_land3 ? g_pl_lift.vy : g_pl_vy3, dos_ticks, g_pl_land3};
                         combat_jets_motion(&g_sim.player_unit, jet, dt, &g_sim.rng,
                                            msim_dos_int ? (g_pl_imp3 ? &impact : &g_pl_lift) : NULL);
-                        if (msim_dos_int) {
-                            if (g_pl_land3 && g_sim.player_unit.y > g_sim.player_unit.ground)
-                                combat_land(&g_sim.player_unit, g_pl_vy3, &g_sim.rng);
-                        } else if (g_pl_imp3 && g_pl_land3) combat_land(&g_sim.player_unit, g_pl_vy3, &g_sim.rng);   /* harmless: landed (0x10019c4e) */
-                        else if (g_pl_imp3) {   /* a move refused in 3D (pl_move): where the impact left it, the reflected vertical velocity */
+                        if (!msim_dos_int && g_pl_imp3 && g_pl_land3) combat_land(&g_sim.player_unit, g_pl_vy3, &g_sim.rng);   /* harmless: landed (0x10019c4e) */
+                        else if (!msim_dos_int && g_pl_imp3) {   /* a move refused in 3D (pl_move): where the impact left it, the reflected vertical velocity */
                             g_sim.player_unit.y = y3; g_sim.player_unit.vy = g_pl_vy3; g_sim.player_unit.landed_vy = 0;
                             if (g_sim.player_unit.y <= g_sim.player_unit.ground) combat_land(&g_sim.player_unit, g_pl_vy3, &g_sim.rng);
                         }
@@ -8469,6 +8582,7 @@ int main(int argc, char **argv)
                      * FIRE_WEAPON_GROUP (;) held: the current group */
                     const bool *ks = test_ks();   /* TEST hook: + MW2_HOLD */
                     uint32_t mask = 0;
+                    int group_trigger = 0;
                     int all = !controls_paused && g_auto_on && g_auto_fire;
                     g_im_dev.mouse_buttons = SDL_GetMouseState(NULL, NULL);
                     {   /* INPUT.MAP controls that act once per press, from any device: on the press (rising edge) */
@@ -8479,6 +8593,12 @@ int main(int argc, char **argv)
                         int q, n2 = g_actor_count;
                         for (q = 0; q < (int)(sizeof PRESS / sizeof PRESS[0]); q++) {
                             int now_on = H(PRESS[q]);
+                            /* The DOS weapon controller ignores a new selection during power-up. */
+                            if (q == 0 && msim_dos_int && g_sim.now < g_sim.player_online_at &&
+                                !mw2_development_env("MW2_NO_STARTUP")) {
+                                was[q] = now_on;
+                                continue;
+                            }
                             if (!controls_paused && now_on && !was[q] && !g_sim.ending && (q < 3 || targeting_online())) {
                                 switch (q) {
                                 case 0: if (g_sim.player_unit.weapon_count > 0) g_sel_weapon = weapon_next(&g_sim.player_unit, g_sel_weapon, 0, 0);   /* panel order (0x10044030) */
@@ -8523,7 +8643,10 @@ int main(int argc, char **argv)
                     else if (H("weapon_fire") || (!g_im_mouse && (g_im_dev.mouse_buttons & SDL_BUTTON_MASK(SDL_BUTTON_LEFT)))) {
                         /* group fire (Win95 0x1005dfc5): the trigger becomes FIRE_WEAPON_GROUP - the SELECTED weapon's group
                          * (0x1005f3c8 steps through it from the selection) */
-                        if (g_group_fire) { if (sel_group() >= 0) mask |= g_groups[sel_group()]; }
+                        if (g_group_fire) {
+                            group_trigger = 1;
+                            if (sel_group() >= 0) mask |= g_groups[sel_group()];
+                        }
                         else if (g_sel_weapon >= 0 && g_sel_weapon < g_sim.player_unit.weapon_count) {
                             const combat_unit *pu2 = &g_sim.player_unit;
                             const combat_weapon *cw2 = &pu2->weapons[g_sel_weapon];
@@ -8546,13 +8669,18 @@ int main(int argc, char **argv)
                         }
                         g_fire_was = 0;
                     }
-                    if (!controls_paused && g_im_ok && im_action_held(&g_im, "FIRE_WEAPON_GROUP", ks) && sel_group() >= 0)
-                        mask |= g_groups[sel_group()];   /* +0x27 -> 0x1005f3c8 */
+                    if (!controls_paused && g_im_ok && im_action_held(&g_im, "FIRE_WEAPON_GROUP", ks)) {
+                        group_trigger = 1;
+                        if (sel_group() >= 0) mask |= g_groups[sel_group()];   /* +0x27 -> 0x1005f3c8 */
+                    }
                     if (!controls_paused) {   /* weapon_fire_group_1..3 (+0x28..+0x2a): a weapon of that group is selected (0x1005eec3), then the
                          * group fires; an empty group fires nothing */
                         static const char *const FG[3] = {"weapon_fire_group_1", "weapon_fire_group_2", "weapon_fire_group_3"};
                         int fg;
-                        for (fg = 0; fg < 3; fg++) if (H(FG[fg]) && group_select(fg)) mask |= g_groups[fg];
+                        for (fg = 0; fg < 3; fg++) if (H(FG[fg])) {
+                            group_trigger = 1;
+                            if (group_select(fg)) mask |= g_groups[fg];
+                        }
                     }
                     g_cur_group = sel_group() < 0 ? 0 : sel_group();   /* (the state dump's "curgrp") */
                     uint32_t held = mask;
@@ -8563,6 +8691,7 @@ int main(int argc, char **argv)
                         if (!targeting_online() || controls_paused) {
                             u->fire_pending = 0;
                             held = 0;
+                            group_trigger = 0;
                         } else u->fire_pending |= held & ~sampled;
                         sampled = held;
                         mask = held | u->fire_pending;
@@ -8572,8 +8701,10 @@ int main(int argc, char **argv)
                     if (g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP")) { g_sim.player_fire_mask = 0; g_sim.player_attacks = 0; }   /* starting up */
                     {   /* the triggers held now (combat.c fires on their press); autopilot fire tests press every other frame */
                         static int auto_tog;
-                        if (!msim_dos_int || frame_ms > 0)
+                        if (!msim_dos_int || frame_ms > 0) {
                             g_sim.player_unit.fire_held = !g_sim.player_attacks ? 0 : all ? ((auto_tog ^= 1) ? 0xFFFFFFFFu : 0) : held;
+                            g_sim.player_unit.dos_group_trigger = group_trigger;
+                        }
                     }
                 }
                 g_sim.player_sel_w = g_sel_weapon;
@@ -8627,10 +8758,9 @@ int main(int argc, char **argv)
                 const int dos_pose_updated = g_sim.dos_player_anim && !g_mm_depth && !g_paused && frame_ms > 0;
                 if (dos_pose_updated) {
                     g_pl_t = g_pl_ap.t;
+                    g_pl.pitch = g_sim.pl_mech.pitch;
                     player_anim_trace();
                     if (g_sim.dos_player_anim_event & ANIM_EV_SLOW) g_drive_slow = 1;
-                    g_masc_key = g_pl_ap.key >= 0 && g_pl_ap.key < g_pl_anim.key_count &&
-                                 (g_pl_anim.key_flags[g_pl_ap.key] & 0x10);
                 }
                 if (dos_pose_updated || g_camode == 1) {
                     /* Render the mech and its orbit anchor from the same
@@ -8639,6 +8769,7 @@ int main(int argc, char **argv)
                     if (g_plpit_ok) {
                         memcpy(g_plpit.origin, g_pl.origin, sizeof g_pl.origin);
                         g_plpit.heading = g_pl.heading;
+                        g_plpit.pitch = g_pl.pitch;
                         mech3d_pose(&g_plpit, mw2_development_env("MW2_PIT_NOANIM") ? NULL : &g_pl_anim, g_pl_t);
                     }
                 }
@@ -8855,9 +8986,14 @@ int main(int argc, char **argv)
                     pp.pos[0] = (int32_t)sh->x; pp.pos[1] = (int32_t)sh->y; pp.pos[2] = (int32_t)sh->z;
                     pp.has_rot = 1;            /* R = Ryaw * Rpitch (model +z forward; a climbing shot's nose up - the
                                                 * pitch had been applied the wrong way round) */
-                    pp.rot[0] = cy;  pp.rot[1] = -sy * sp; pp.rot[2] = sy * cp;
-                    pp.rot[3] = 0;   pp.rot[4] = cp;       pp.rot[5] = sp;
-                    pp.rot[6] = -sy; pp.rot[7] = -cy * sp; pp.rot[8] = cy * cp;
+                    if (msim_dos_int && (ps == 3 || ps == 6)) {
+                        const dos_matrix pose = dos_matrix_rotation(sh->dos_pitch, sh->dos_yaw, 0);
+                        for (int q = 0; q < 9; q++) pp.rot[q] = pose.r[q] / 536870912.0f;
+                    } else {
+                        pp.rot[0] = cy;  pp.rot[1] = -sy * sp; pp.rot[2] = sy * cp;
+                        pp.rot[3] = 0;   pp.rot[4] = cp;       pp.rot[5] = sp;
+                        pp.rot[6] = -sy; pp.rot[7] = -cy * sp; pp.rot[8] = cy * cp;
+                    }
                     {   /* the pool object's OBJ scale (MW2_SHT1: lasers 3, 3, 12; missiles 1, 1, 2; bullet 1) */
                         int q;
                         for (q = 0; q < 3; q++) { pp.rot[q * 3 + 0] *= projs[ps][0]; pp.rot[q * 3 + 1] *= projs[ps][1]; pp.rot[q * 3 + 2] *= projs[ps][2]; }
@@ -8887,6 +9023,7 @@ int main(int argc, char **argv)
                 }
                 for (k = 0; all.parts && g_proj_ok && k < g_sim.debris_count; k++) {   /* debris: tumbling chunks */
                     const msim_debris *d = &g_sim.debris[k];
+                    if (d->dos_chunk && !d->until) continue;
                     mech3d_part pp;
                     if (d->kind == 3) {
                         if (!g_sim.world || d->part >= g_sim.world->part_count) continue;
@@ -9717,8 +9854,9 @@ int main(int argc, char **argv)
                 vv.look_yaw = atan2f(ms->vx, ms->vz) * 180.0f / 3.14159265f;
                 vv.look_pitch = 0.0f;
                 vv.eye[0] = ms->x; vv.eye[1] = ms->y; vv.eye[2] = ms->z;
-                if (g_tex_kind == 3) {   /* 0x50c1e / 0x50c52: the view uses the same whole-cm position as the model. */
+                if (g_tex_kind == 3) {   /* 0x50c52 uses the model's position and 0x50c72 the new flight direction. */
                     for (int axis = 0; axis < 3; axis++) vv.eye[axis] = truncf(vv.eye[axis]);
+                    if (msim_dos_int) vv.look_yaw = dos_atan2(ms->dos_vel[0], ms->dos_vel[2]) / 65536.0f;
                 }
             } else if (g_vport == 1) {
                 if (g_tex_kind == 3) {   /* MW2.EXE 0x30c30: the eye position, level along the legs' rear bearing. */
@@ -9736,6 +9874,7 @@ int main(int argc, char **argv)
             if (g_tex_kind == 3 && pw > 0 && ph > 0) {
                 vv.vfov = 2.0f * atanf((float)ph / (2.0f * (float)pw)) * 180.0f / 3.14159265f;   /* 0x28810: zoom 2 over the inset. */
                 vv.dos_band *= (float)w / (float)pw;
+                if (wcam >= 0) vv.dos_near = 4 * (pw / 2 + 1);   /* 0x3ef30: zoom 2, then 0x3ece0 converts to quarter cm. */
             }
             if (g_pit_first >= 0 && g_frame_layer.parts && g_pit_first < g_frame_layer.part_count) {
                 mech3d nopit = g_frame_layer;
@@ -11129,7 +11268,9 @@ int main(int argc, char **argv)
     }
     if (g_world) write_results();   /* left early: the shell still gets a result */
 cleanup:
+#ifndef MW2_RELEASE
     if (g_perf_file) { fclose(g_perf_file); g_perf_file = NULL; }
+#endif
     music_stop();
 #ifdef MW2_CLASSIC_MAC
     classic_flight_cleanup();
@@ -11181,6 +11322,9 @@ static void on_shot(void *u, int weapon, int owner, int first, float x, float z)
          * R 0.395, LRMs (RT / LT) 0.40 / 0.40 */
         if (VIEW_IN_COCKPIT) {
             int lc = g_sim.shot_loc;
+            /* The direct cockpit path uses the same DOS rate draw as a
+             * positional shot (0x287f0 -> 0x40c90). */
+            if (msim_dos_int) msim_dos_sound_pitch(&g_sim);
             sfx_play(g_sfx, snd, SFX_VOL(0x32), sfx_pan(lc == 2 || lc == 5 ? 0x4f : lc == 4 || lc == 6 ? 0x2f : 0x40));
         } else { float p3[3]; snd_player_pos(p3); snd_at(snd, p3, 1, snd_cockpit()); }
     }

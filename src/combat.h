@@ -80,7 +80,7 @@ typedef struct {
 /* an ammo bin (engine 0x16-byte record, 0x10041410): the ammo item id, the weapon it feeds, rounds left */
 typedef struct { uint32_t id; int weapon, rounds; } combat_bin;
 
-typedef struct {
+typedef struct combat_unit {
     char          loadout[16];
     float         armor[MEK_LOC_COUNT], rear[MEK_LOC_COUNT], internal[MEK_LOC_COUNT];   /* floats, as the engine keeps them */
     int           armor_max[MEK_LOC_COUNT], rear_max[MEK_LOC_COUNT];   /* starting values (HUD damage levels) */
@@ -108,6 +108,7 @@ typedef struct {
     int           human;          /* a human pilot: edge-triggered fire, no range check (0x100437a0) */
     uint32_t      fire_held, fire_prev, fire_edge;   /* human: weapons whose trigger is held now / last tick / newly pressed */
     uint32_t      fire_pending;    /* presses sampled between simulation updates */
+    int           dos_group_trigger;  /* any of the DOS controller's group fire inputs is held */
     int           shutdown_pending;  /* engine flag 4: sequence started above 80, shuts down 1086 ticks later */
     int           alarm_latch;       /* engine flag 0x1000: the sequence's alarm was given; cleared at or below 65 with no
                                       * sequence pending (0x10016268; DOS 0x10d bit 0x10, 0x2530a) */
@@ -126,6 +127,7 @@ typedef struct {
     float         seq_ticks;         /* ticks since the sequence / shutdown began (engine c[0x23]) */
     unsigned      rng;
     unsigned    (*dos_roll)(void *context, unsigned limit);
+    void        (*dos_ammo_boom)(void *context, struct combat_unit *unit, int loc);
     void         *dos_roll_context;
     int           ammo_blown;        /* set when an overheat ammo explosion happened (for messages) */
     int           ammo_boom_loc;     /* the location (1-8) of the last bin explosion, 0 none: msim puts explosion 7 there
@@ -294,9 +296,11 @@ void combat_override(combat_unit *u);
 int  combat_jets(combat_unit *u, int jetting, float dt, unsigned *rng);
 /* the vertical displacement (cm) combat_jets would make this frame - for the 3D move test (engine 0x10019310 ->
  * 0x1000b5e0); nothing is changed */
-typedef struct { float dy, vy; int ticks; } combat_motion;
+typedef struct { float dy, vy; int ticks, landed; } combat_motion;
 float combat_jets_dy(const combat_unit *u, int jetting, float dt);
 int combat_jets_motion(combat_unit *u, int jetting, float dt, unsigned *rng, const combat_motion *motion);
+int combat_dos_jets(combat_unit *u, int jetting, int ticks);
+void combat_apply_dos_motion(combat_unit *u, unsigned *rng, const combat_motion *motion);
 /* would combat_jets fire the jets this step (input held, jets fitted and working, fuel left after the step's burn)? */
 int   combat_jets_firing(const combat_unit *u, int jetting, float dt);
 /* a touch-down at vertical speed vy (cm/tick) as combat_jets lands: fall damage beyond 16.154 cm/tick (Collision Damage on),

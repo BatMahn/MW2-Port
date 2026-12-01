@@ -1,6 +1,7 @@
 /* shim_msim.c - the port's msim.c with its statics reachable, for tools/audit/simdiff.py */
 #include "../../src/msim.c"
 void shim_set_dos(int on) { msim_dos_int = on; }
+float shim_dos_jet_turn(float command, int firing) { return dos_jet_turn(command, firing); }
 
 int shim_projected_face(const float *vertices, int count, int a, int b, float x, float y)
 {
@@ -35,7 +36,7 @@ void shim_dos_drive_frame(int32_t current, int32_t target, int32_t speed, int32_
     const double scale = 65536.0 / 182.0;
     float throttle = current / 1024.0f, drive = (float)(speed / scale), velocity = 0;
     msim_drive_step(&throttle, &drive, &velocity, target / 1024.0f, reverse ? -0.5f : 1.0f,
-                    (float)(factor * 1024.0 / scale), 1, slow, (float)ticks);
+                    (float)(factor * 1024.0 / scale), 1, slow, 0, (float)ticks);
     out[0] = (int32_t)lroundf(throttle * 1024.0f);
     out[1] = (int32_t)lround(drive * scale);
 }
@@ -62,7 +63,7 @@ unsigned shim_dos_startup(int distance, unsigned *index)
     dos_random_init(&s);
     s.dos_random_index = *index;
     unsigned delay = startup_ticks(&s);
-    startup_sound(&s, 0xf7, pos);
+    unit_sound(&s, 0xf7, pos);
     *index = s.dos_random_index;
     return delay;
 }
@@ -414,7 +415,7 @@ void shim_dos_probe_points(const int32_t origin[3], float heading, int step, int
 }
 
 void shim_dos_contact_math(const int32_t start[3], const int32_t delta[3], const int32_t sphere[4],
-                          const int32_t bounds[6], int32_t out[9])
+                          const int32_t bounds[6], int32_t out[12])
 {
     float o[3], d[3], sph[4], box[6];
     for (int i = 0; i < 3; i++) {
@@ -427,10 +428,32 @@ void shim_dos_contact_math(const int32_t start[3], const int32_t delta[3], const
     out[0] = ray.length;
     for (int i = 0; i < 3; i++) out[i + 1] = ray.dir[i];
     out[4] = dos_shot_sphere(&ray, sph, 1);
-    out[5] = dos_shot_box(&ray, box);
+    memset(out + 9, 0, 3 * sizeof *out);
+    out[5] = dos_shot_box(&ray, box, out + 9);
     float effect_at[3];
     dos_impact_effect(d, o, effect_at);
     for (int i = 0; i < 3; i++) out[i + 6] = (int32_t)effect_at[i];
+}
+
+int shim_dos_terrain_child(const int32_t limits[4], int quadrant, int32_t result[4])
+{
+    terrain_t terrain = {0};
+    cobj_t object = {0};
+    int root = qt_new(&terrain);
+    if (root < 0) return 0;
+    terrain.qn[root].r[0] = (float)limits[0];
+    terrain.qn[root].r[1] = (float)limits[1];
+    terrain.qn[root].r[4] = (float)limits[2];
+    terrain.qn[root].r[5] = (float)limits[3];
+    int child = qt_child(&terrain, &object, root, quadrant);
+    if (child >= 0) {
+        result[0] = (int32_t)terrain.qn[child].r[0];
+        result[1] = (int32_t)terrain.qn[child].r[1];
+        result[2] = (int32_t)terrain.qn[child].r[4];
+        result[3] = (int32_t)terrain.qn[child].r[5];
+    }
+    free(terrain.qn);
+    return child >= 0;
 }
 
 void shim_player_scenery_shots(int out[4])
@@ -458,7 +481,7 @@ void shim_player_scenery_shots(int out[4])
         msim_camera_lods(s, &view);
         int unit = -2, group = 0, part = -1;
         float contact[3], distance;
-        out[i * 2] = dos_shot_contact(s, -1, origin, delta, &unit, &group, &part, contact) && part == 0
+        out[i * 2] = dos_shot_contact(s, -1, origin, delta, &unit, &group, &part, NULL, contact) && part == 0
                      ? (int)contact[2] : -1;
         out[i * 2 + 1] = dos_aim_contact(s, -1, origin, direction, &unit, &part, &distance) && part == 0
                          ? (int)distance : -1;
@@ -520,7 +543,7 @@ int shim_dos_projectile_obstruction(int first, int second, int newest)
     const float from[3] = {0, 200, 0}, dv[3] = {0, 0, 2400};
     float contact[3];
     int part = -1, unit = -2, group = 0;
-    dos_shot_contact(s, -1, from, dv, &unit, &group, &part, contact);
+    dos_shot_contact(s, -1, from, dv, &unit, &group, &part, NULL, contact);
     free(s);
     return part;
 }
@@ -552,7 +575,7 @@ void shim_dos_mixed_contact(int terrain_z, int unit_z, int world_first, int skip
     const float from[3] = {0, 200, 0}, dv[3] = {0, 0, 2400};
     float contact[3] = {0};
     int unit = -2, group = 0, part = -1;
-    int hit = dos_shot_contact(s, skip_unit ? -1 : 3, from, dv, &unit, &group, &part, contact);
+    int hit = dos_shot_contact(s, skip_unit ? -1 : 3, from, dv, &unit, &group, &part, NULL, contact);
     out[0] = hit && part >= 0 ? 1 : hit ? 2 : 0;
     out[1] = unit == -1 ? group : 0;
     out[2] = (int32_t)contact[1];
@@ -569,7 +592,7 @@ int shim_dos_projectile_terrain(int barrier)
     cobj_t object = {.type = 5, .box = {-300, 300, 0, 800, 300, 600},
                      .sph = {0, 400, 450, 530}, .root = 0};
     qnode_t node = {.r = {-300, 300, 0, 800, 300, 600}, .np = 1};
-    cpoly_t face = {.n = 4, .nrm = {0, 0, -1},
+    cpoly_t face = {.n = 4, .nrm = {0, 0, -1}, .dos_nrm = {0, 0, -(1 << 29)},
                     .v = {{-300, 0, 300}, {-300, 800, 300}, {300, 800, 300}, {300, 0, 300}}};
     terrain_t terrain = {.co = &object, .nco = 1, .ccell = &cell, .stamp = &stamp,
                          .qn = &node, .cp = &face, .qidx = &idx,
@@ -783,11 +806,20 @@ int32_t shim_dos_shot_face(const float *v, int n, const float *nrm, const float 
 {
     cpoly_t face = {.n = n};
     memcpy(face.nrm, nrm, sizeof face.nrm);
+    for (int axis = 0; axis < 3; axis++) face.dos_nrm[axis] = (int32_t)llround((double)nrm[axis] * 536870912.0);
     memcpy(face.v, v, (size_t)n * sizeof face.v[0]);
     float dv[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
     dos_shot_segment segment = dos_shot_segment_make(p0, dv, long_step);
-    int32_t normal_y;
-    return dos_shot_face(&segment, &face, out, &normal_y);
+    int32_t normal[3];
+    return dos_shot_face(&segment, &face, out, normal);
+}
+
+int shim_dos_cross_normal(const int32_t *vertices, int32_t normal[3])
+{
+    const wtb_vertex a = {.x = vertices[0], .y = vertices[1], .z = vertices[2]};
+    const wtb_vertex b = {.x = vertices[3], .y = vertices[4], .z = vertices[5]};
+    const wtb_vertex c = {.x = vertices[6], .y = vertices[7], .z = vertices[8]};
+    return dos_cross_normal(&a, &b, &c, normal);
 }
 
 void shim_dos_gaussian(int32_t *out, int count)
@@ -804,7 +836,7 @@ void shim_dos_debris_launch(unsigned index, int32_t gravity, int32_t *out)
     dos_random_init(&s);
     s.dos_gaussian_index = index;
     s.planet.gravity_g = (float)gravity / 65536.0f;
-    debris_start_motion(&s, &d, 0, NULL);
+    debris_start_motion(&s, &d, 0, NULL, -1);
     memcpy(out, d.dos_velocity, sizeof d.dos_velocity);
     memcpy(out + 3, d.dos_spin, sizeof d.dos_spin);
     out[6] = (int32_t)s.dos_gaussian_index;
@@ -814,7 +846,7 @@ int shim_dos_detached_pose(const int32_t origin[3], int32_t out[5])
 {
     msim s = {0};
     world_actor actor = {0};
-    mech3d_part limb = {.node = 1, .group = 5, .model = {.object_count = 1}};
+    mech3d_part limb = {.node = 1, .group = 5, .objl = 1, .model = {.object_count = 1}};
     mech3d *mech = &actor.mech;
     s.actors = &actor;
     s.planet.gravity_g = 1.0f;

@@ -71,6 +71,7 @@ typedef struct {
     int       target_id;
     int       other_table, other_node;
     char      text[64];
+    uint8_t   text_padding;         /* authored trailing spaces retained in DOS mission results */
 } mtbl_node;
 
 typedef struct {

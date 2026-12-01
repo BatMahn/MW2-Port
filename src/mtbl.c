@@ -55,7 +55,12 @@ int mtbl_decode(const uint8_t *c, size_t len, mtbl_table *t)
         cstr(n->target, sizeof n->target, L + 0x16, 9);
         n->other_table = rd16s(L + 0x1f);
         n->other_node = rd16s(L + 0x21);
-        if ((size_t)(L - c) + 0x23 + 60 <= len) cstr(n->text, sizeof n->text, L + 0x23, 60);
+        if ((size_t)(L - c) + 0x23 + 60 <= len) {
+            const uint8_t *raw = L + 0x23;
+            cstr(n->text, sizeof n->text, raw, 60);
+            size_t end = strlen(n->text);
+            while (end + n->text_padding < 60 && raw[end + n->text_padding] == ' ') n->text_padding++;
+        }
     }
     return 0;
 }

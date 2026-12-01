@@ -2,6 +2,14 @@
 #include "../../src/ai.c"
 void shim_set_dos(int on) { ai_dos_int = on; }
 float shim_nav_turn(float err) { return ai_nav_turn(err); }
+int32_t shim_dos_asin(int32_t v) { return dos_asin(v); }
+
+int shim_dos_descent_jets(int height, int velocity, int installed, int fuel, int held)
+{
+    const ai_view view = {.world_height = (float)height, .vertical_speed = velocity / 65536.0f,
+                          .jets_installed = installed, .jet_fuel = (float)fuel};
+    return descent_jets(&view, held);
+}
 
 struct ammo_rolls { unsigned values[2]; int used; };
 
@@ -11,14 +19,16 @@ static unsigned ammo_roll(void *user, unsigned limit)
     return r->values[r->used++ % 2] % limit;
 }
 
-int shim_dos_fire_deadline(int now, int ticks, int deadline, int roll)
+int shim_dos_fire_deadline(int now, int ticks, int deadline, int target, int *draws)
 {
-    struct ammo_rolls rolls = {{(unsigned)roll, 0}, 0};
+    struct ammo_rolls rolls = {{1, 1}, 0};
     ai_mind m = {.progs = {-1, -1, -1}, .state = AI_TARGET, .man = -1, .dos_next_fire = deadline,
                  .random_roll = ammo_roll, .random_context = &rolls};
-    const ai_view view = {.has_enemy = 1, .enemy_is_player = 1, .enemy_dist = 14000,
+    const ai_view view = {.has_enemy = 1, .enemy_is_player = target == 0x200,
+                          .dos_first_thing = target == 0x400, .enemy_dist = 14000,
                           .dos_clock = now, .skill = 1};
     ai_step(NULL, &m, &view, (float)ticks / 182.0f, ticks);
+    *draws = rolls.used;
     return m.dos_next_fire;
 }
 
@@ -311,12 +321,13 @@ int shim_choose(int cls, int tons, int prev, int contact, int reverse, int jump_
 }
 unsigned shim_rand(unsigned seed, unsigned n) { ai_mind m; ai_init(&m, 0); m.rng = seed; return ai_rand(&m, n); }
 /* the DOS patrol sweep over a run of frames: per frame its ticks and the throttle input (of the last tick); the torso after each */
-void shim_patrol_seq(int n, const float *ticks, const float *thr, float *torso_out, int dir0, float torso0, float rem0)
+void shim_patrol_seq(int n, const float *ticks, const float *thr, float *torso_out,
+                     int dir0, float torso0, float rem0, float limit)
 {
     ai_mind m; int k;
     ai_init(&m, 0);
     m.sweep_dir = dir0; m.torso = torso0; m.sweep_ticks = rem0;
-    for (k = 0; k < n; k++) { patrol_sweep_dos(&m, thr[k], ticks[k]); torso_out[k] = m.torso; }
+    for (k = 0; k < n; k++) { patrol_sweep_dos(&m, thr[k], ticks[k], limit); torso_out[k] = m.torso; }
 }
 /* manoeuvre 1's slot pick for a bearing rel off the target's facing, rand fed by seed, the counters */
 int shim_flank_pick(float rel, unsigned seed, const int *own, const int *tgt)

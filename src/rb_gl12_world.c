@@ -63,14 +63,25 @@ static void dos_d(const float w[3], float d[3])
     d[0] = dos_rnd(w[0]) - dos_rnd(e[0]); d[1] = dos_rnd(w[1]) - dos_rnd(e[1]); d[2] = dos_rnd(-w[2]) - dos_rnd(-e[2]);
 }
 static float dos_camz(const float w[3]) { float d[3]; dos_d(w, d); return dos_rnd(dot3(G.F.u_dos_rz, d)); }
-static void dos_scr(const float w[3], int o[2])
+static void dos_camera_point(const float w[3], int p[3])
 {
     float d[3];
-    int xc, yc, zc, cx = (int)G.F.u_vp[0] / 2, cy = (int)G.F.u_vp[1] / 2;
     dos_d(w, d);
-    xc = (int)dos_rnd(dot3(G.F.u_dos_rx, d)); yc = (int)dos_rnd(dot3(G.F.u_dos_ry, d)); zc = (int)dos_rnd(dot3(G.F.u_dos_rz, d));
-    if (zc < 1) zc = 1;
-    o[0] = cx + dos_pq(xc, G.F.u_dos_ps[0], zc); o[1] = cy - dos_pq(yc, G.F.u_dos_ps[1], zc);
+    p[0] = (int)dos_rnd(dot3(G.F.u_dos_rx, d));
+    p[1] = (int)dos_rnd(dot3(G.F.u_dos_ry, d));
+    p[2] = (int)dos_rnd(dot3(G.F.u_dos_rz, d));
+}
+static void dos_screen_point(const int p[3], int o[2])
+{
+    const int z = p[2] > 0 ? p[2] : 1;
+    o[0] = (int)G.F.u_vp[0] / 2 + dos_pq(p[0], G.F.u_dos_ps[0], z);
+    o[1] = (int)G.F.u_vp[1] / 2 - dos_pq(p[1], G.F.u_dos_ps[1], z);
+}
+static void dos_scr(const float w[3], int o[2])
+{
+    int p[3];
+    dos_camera_point(w, p);
+    dos_screen_point(p, o);
 }
 static int dos_ebits(int b) { return ((int)(dos_vf(b, 12) + 0.5f) % 32) / 3; }
 
@@ -622,35 +633,70 @@ static void pal_poly(const gl12_key *key, const sv *p, int n, int lo, int checke
  * vertices projected as 0x3dfb7, its two chains walked row by row (dos_gchain), each row's span from the left chain's
  * x >> 16 to the right's inclusive, the shade stepped per pixel pair, the dither's 0x7fff on the pixels with k + r even.
  * Each row's span goes out as runs of one index - the even pixels' and the odd pixels' through the two checkerboard
- * stipples - at the polygon's depth plane. 0: not done (near-clipped, or no buffer: the caller's iso-line fill) */
+ * stipples at the polygon's depth plane. Returns zero for the caller's iso-line fill when no span data is available. */
 static int dos_gouraud_spans(const wv *v0, int lev)
 {
     const float g = ((float)lev + 1.0f) / 16.0f;
-    const int s0 = v0->texsel - 1, vpo_x = (int)G.F.u_vpo[0], vpo_y = (int)G.F.u_vpo[1], vph = (int)G.F.u_vp[1];
+    const int vpo_x = (int)G.F.u_vpo[0], vpo_y = (int)G.F.u_vpo[1], vph = (int)G.F.u_vp[1];
+    const int near = G.F.u_dos_near, inset = near > 0;
+    const int s0 = (inset ? abs(v0->texsel) : v0->texsel) - 1;
     const int xmin = G.vp[0], xmax = xmin + G.vp[2];
     const int ybase = vph - 1 + vpo_y;
     const int ymin = ybase - (G.vp[1] + G.vp[3] - 1);
     const int ymax = ybase - G.vp[1];
-    int V[20][2], CF[20], I[20], m = 0, t, top = 0, ybot, y, i;
+    int V[20][2], CF[20], depth[20], I[18], cam[18][4];
+    int n = 0, m = 0, t, top = 0, ybot, y, i, clipped = 0;
     float pa = 0, pb = 0, pc = 0;   /* NDC z = pa x + pb y + pc */
     if (s0 < 0 || !g_sb || !g_pal_ok) return 0;
     if (s0 == g_lastpoly) return 1;   /* (drawn with its first triangle) */
     for (t = 0; t < 16; t++) {
         int b = s0 + 3 * t, c, c0 = t == 0 ? 0 : 1, last = (dos_ebits(b) & 2) != 0;
-        for (c = c0; c < (last ? 3 : 2) && m < 18; c++) {
+        for (c = c0; c < (last ? 3 : 2) && n < 18; c++) {
             float w3[3], q4[4], cl[4];
             dos_vpos(b + c, w3);
-            q4[0] = w3[0]; q4[1] = w3[1]; q4[2] = w3[2]; q4[3] = 1.0f;
-            mat4v(G.F.u_mvp, q4, cl);
-            if (cl[2] + cl[3] < 0.0f || cl[3] <= 0.0f) return 0;   /* near-clipped */
-            dos_scr(w3, V[m]);
-            CF[m] = (int)floorf((dos_vf(b + c, 7) + dos_vf(b + c, 6) * g) * 65536.0f + 0.5f);
-            I[m] = b + c;
-            m++;
+            dos_camera_point(w3, cam[n]);
+            cam[n][3] = (int)floorf((dos_vf(b + c, 7) + dos_vf(b + c, 6) * g) * 65536.0f + 0.5f);
+            if (inset) {
+                if (cam[n][2] < near) clipped = 1;
+            } else {
+                q4[0] = w3[0]; q4[1] = w3[1]; q4[2] = w3[2]; q4[3] = 1.0f;
+                mat4v(G.F.u_mvp, q4, cl);
+                if (cl[2] + cl[3] < 0.0f || cl[3] <= 0.0f) return 0;
+                dos_screen_point(cam[n], V[n]);
+                CF[n] = cam[n][3];
+            }
+            I[n] = b + c;
+            n++;
         }
         if (last) break;
     }
-    if (m < 3) return 0;
+    /* 0x3e1de walks the edges in source order and 0x3de4e interpolates from the nearer endpoint. */
+    if (!inset) m = n;
+    for (i = 0; inset && i <= n && n >= 3; i++) {
+        const int *a = cam[(i + n - 1) % n], *b = cam[i % n];
+        const int a_behind = inset && a[2] < near, b_behind = inset && b[2] < near;
+        if (i > 0 && a_behind != b_behind) {
+            const int *lo = a_behind ? a : b, *hi = a_behind ? b : a;
+            const int span = hi[2] - lo[2], step = near - lo[2];
+            int point[3] = {0, 0, near};
+            if (m >= 20) return 0;
+            for (int axis = 0; axis < 2; axis++)
+                point[axis] = lo[axis] + (int)(((int64_t)hi[axis] - lo[axis]) * step / span);
+            dos_screen_point(point, V[m]);
+            depth[m] = near;
+            CF[m++] = lo[3] + (int)(((int64_t)hi[3] - lo[3]) * step / span);
+        }
+        if (i < n && !b_behind) {
+            if (m >= 20) return 0;
+            dos_screen_point(b, V[m]);
+            depth[m] = b[2];
+            CF[m++] = b[3];
+        }
+    }
+    if (m < 3) {
+        g_lastpoly = s0;
+        return 1;
+    }
     ybot = V[0][1];
     for (i = 1; i < m; i++) {
         if (V[i][1] <= V[top][1]) top = i;
@@ -663,10 +709,22 @@ static int dos_gouraud_spans(const wv *v0, int lev)
     {   /* the depth plane from the vertex stage's corners (the cockpit's ranks included) */
         float X[20], Y[20], Z[20], best = 0;
         int n = 0, a, b, c;
-        for (i = 0; i < m; i++) {
-            int k = I[i] - g_vfirst;
-            if (k < 0 || k >= g_vcount || g_vs[k].clip[3] <= 0.0f) continue;
-            X[n] = g_vs[k].clip[0] / g_vs[k].clip[3]; Y[n] = g_vs[k].clip[1] / g_vs[k].clip[3]; Z[n] = g_vs[k].clip[2] / g_vs[k].clip[3]; n++;
+        if (clipped) {
+            for (i = 0; i < m; i++) {
+                X[n] = 2.0f * ((float)V[i][0] + 0.5f) / G.F.u_vp[0] - 1.0f;
+                Y[n] = 1.0f - 2.0f * ((float)V[i][1] + 0.5f) / G.F.u_vp[1];
+                Z[n] = 1.0f - 2.0f * (float)near / (float)depth[i];
+                n++;
+            }
+        } else {
+            for (i = 0; i < m; i++) {
+                int k = I[i] - g_vfirst;
+                if (k < 0 || k >= g_vcount || g_vs[k].clip[3] <= 0.0f) continue;
+                X[n] = g_vs[k].clip[0] / g_vs[k].clip[3];
+                Y[n] = g_vs[k].clip[1] / g_vs[k].clip[3];
+                Z[n] = g_vs[k].clip[2] / g_vs[k].clip[3];
+                n++;
+            }
         }
         if (n == 0) return 0;
         pc = Z[0];
@@ -727,7 +785,11 @@ static int dos_gouraud_spans(const wv *v0, int lev)
                     const float xb = ((float)(span_x + kend + 1) - (float)xmin) / (float)G.vp[2] * 2.0f - 1.0f;
                     sv q[4];
                     q[0].x = xa; q[0].y = y0n; q[1].x = xb; q[1].y = y0n; q[2].x = xb; q[2].y = y1n; q[3].x = xa; q[3].y = y1n;
-                    for (i = 0; i < 4; i++) { q[i].z = pa * q[i].x + pb * q[i].y + pc; q[i].s = 0; }
+                    for (i = 0; i < 4; i++) {
+                        q[i].z = pa * q[i].x + pb * q[i].y + pc;
+                        if (clipped) q[i].z = fmaxf(-1.0f, fminf(1.0f, q[i].z));
+                        q[i].s = 0;
+                    }
                     pal_poly(&g_pkey, q, 4, lo, hi != lo, phase);
                 }
                 j = j1;
