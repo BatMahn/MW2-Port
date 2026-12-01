@@ -31,7 +31,7 @@ layout(std140, set = UBO_SET, binding = 0) uniform WorldFrame {
     vec3  u_hz_u;      int   u_dsign;
     vec3  u_hz_f;      float u_hz_band;
     vec2  u_hz_x;      ivec2 u_tilt;
-    int   u_hz_smooth; int   u_ati;
+    int   u_hz_smooth; int   u_ati; int u_dos_near;
     vec4  u_tilv[2];   // xyz (was vec3[2])
     vec4  u_tilc[2];
     vec4  u_tidp[8];
@@ -69,11 +69,27 @@ int dos_idiv(int n, int d) { int q = abs(n) / abs(d); return (n < 0) != (d < 0) 
 float dos_rnd(float v) { return floor(v + 0.5); }
 int dos_pq(int c, int s, int z) { int q; if (abs(c) < (1 << (30 - s))) q = dos_idiv(c << s, z); else q = int(trunc(float(c) * exp2(float(s)) / float(z))); return (q + 2) >> 2; }
 float dos_camz(vec3 w) { vec3 d = vec3(dos_rnd(w.x) - dos_rnd(u_dos_eye.x), dos_rnd(w.y) - dos_rnd(u_dos_eye.y), dos_rnd(-w.z) - dos_rnd(-u_dos_eye.z)); return dos_rnd(dot(u_dos_rz, d)); }
-ivec2 dos_scr(vec3 w) {
+ivec3 dos_camera_point(vec3 w) {
   vec3 d = vec3(dos_rnd(w.x) - dos_rnd(u_dos_eye.x), dos_rnd(w.y) - dos_rnd(u_dos_eye.y), dos_rnd(-w.z) - dos_rnd(-u_dos_eye.z));
-  int xc = int(dos_rnd(dot(u_dos_rx, d))), yc = int(dos_rnd(dot(u_dos_ry, d))), zc = max(int(dos_rnd(dot(u_dos_rz, d))), 1);
+  return ivec3(dos_rnd(dot(u_dos_rx, d)), dos_rnd(dot(u_dos_ry, d)), dos_rnd(dot(u_dos_rz, d)));
+}
+ivec2 dos_screen_point(ivec3 q) {
+  int z = max(q.z, 1);
   ivec2 c = ivec2(u_vp) / 2;
-  return ivec2(c.x + dos_pq(xc, u_dos_ps.x, zc), c.y - dos_pq(yc, u_dos_ps.y, zc));
+  return ivec2(c.x + dos_pq(q.x, u_dos_ps.x, z), c.y - dos_pq(q.y, u_dos_ps.y, z));
+}
+ivec2 dos_scr(vec3 w) { return dos_screen_point(dos_camera_point(w)); }
+int dos_plane_lerp(int lo, int hi, int step, int span) {
+  int delta = hi - lo;
+  if (step == 0) return lo;
+  if (abs(delta) <= 2147483647 / step) return lo + delta * step / span;
+  return lo + int(trunc(float(delta) * float(step) / float(span)));
+}
+ivec3 dos_clip_point(ivec3 a, ivec3 b, int near) {
+  // 0x3de4e starts the integer interpolation at the nearer endpoint.
+  ivec3 lo = a.z < b.z ? a : b, hi = a.z < b.z ? b : a;
+  int step = near - lo.z, span = hi.z - lo.z;
+  return ivec3(dos_plane_lerp(lo.x, hi.x, step, span), dos_plane_lerp(lo.y, hi.y, step, span), near);
 }
 // the layer's vertex k, float f (0-12: pos 3, normal 3, uv 2, colour 3, texsel, edge)
 float dos_vf(int k, int f) { return u_dos_vtx[k * 13 + f]; }

@@ -22,6 +22,39 @@ layout(location = 7) in vec4 a_tic;
 #define VARY out
 V_LOCATIONS
 
+#if DOS_LOOK
+vec4 dos_inset_span_position(vec2 screen[20], float depth[20], int n, int vertex) {
+  vec2 low = screen[0], high = screen[0];
+  int farthest = 0, third = 0;
+  float length2 = 0.0, area = 0.0;
+  for (int i = 1; i < n; i++) {
+    low = min(low, screen[i]); high = max(high, screen[i]);
+    vec2 d = screen[i] - screen[0];
+    float d2 = dot(d, d);
+    if (d2 > length2) { length2 = d2; farthest = i; }
+  }
+  vec2 axis = screen[farthest] - screen[0];
+  for (int i = 1; i < n; i++) {
+    vec2 d = screen[i] - screen[0];
+    float a = axis.x * d.y - axis.y * d.x;
+    if (abs(a) > abs(area)) { area = a; third = i; }
+  }
+  vec2 plane = length2 > 0.0 ? axis * (depth[farthest] - depth[0]) / length2 : vec2(0.0);
+  if (abs(area) > 0.5) {
+    vec2 d = screen[third] - screen[0];
+    plane += vec2(-axis.y, axis.x) * (depth[third] - depth[0] - dot(plane, d)) / area;
+  }
+  vec2 half_view = 0.5 * u_vp;
+  low = max(low - 2.0, -half_view); high = min(high + 2.0, half_view);
+  if (any(greaterThanEqual(low, high))) return vec4(2.0, 2.0, 2.0, 1.0);
+  vec2 p = low;
+  if (vertex == 1) p.x += 2.0 * (high.x - low.x);
+  if (vertex == 2) p.y += 2.0 * (high.y - low.y);
+  float z = clamp(depth[0] + dot(plane, p - screen[0]), -0.999999, 0.999999);
+  return vec4(p / half_view, z, 1.0);
+}
+#endif
+
 void main() {
   int vertex_id = u_first + gl_VertexIndex;
   int e = int(a_edge + 0.5), pit = e / 65536;
@@ -68,24 +101,52 @@ void main() {
   // vertex's inclusive (0xa178c = ybot - ytop, 0x5a337 / 0x5a33d), each chain from its vertex's x + 0.5 (0x5a01f) - about
   // half a pixel more on the right and below than GL's centre rule. So the polygon (its fan, every triangle) is drawn
   // 2 px larger on screen - each vertex pushed out along its two edges' outward normals (miter, at most 8 px) - and the
-  // fragment keeps exactly the DOS span's pixels (dos_gouraud); polygons crossing the near plane are left as they are
+  // fragment keeps exactly the DOS span's pixels (dos_gouraud).
 #if DOS_LOOK
   bool native_pit = u_dos == 2 && pit > 0 && int(a_color.r + 0.5) == 3;
-  if (u_dos != 0 && !native_pit && int(a_color.r + 0.5) == 3 && a_texsel > 0.5 && e < 256) {
-    int s = int(a_texsel + 0.5) - 1, rel = vertex_id - s, t = rel / 3, cn = rel - 3 * t;
+  int inset_near = u_dos != 0 && u_dos_smooth == 0 ? u_dos_near : 0;
+  float span_selector = inset_near > 0 ? abs(a_texsel) : a_texsel;
+  if (u_dos != 0 && !native_pit && int(a_color.r + 0.5) == 3 && span_selector > 0.5 && e < 256) {
+    int s = int(span_selector + 0.5) - 1, rel = vertex_id - s, t = rel / 3, cn = rel - 3 * t;
     vec2 Q[18]; int n = 0; bool ok = true; vec2 h = 0.5 * u_vp;
+    ivec3 cam[18];
     for (int k = 0; k < 16; k++) {
       int b = s + 3 * k;
       for (int c = (k == 0 ? 0 : 1); c < 3; c++) {
         if (c == 2 && ((int(dos_vf(b, 12) + 0.5) % 32 / 3) & 2) == 0) break;
-        vec4 wp = vec4(dos_vpos(b + c), 1.0), q = u_mvp * wp;
-        if (q.z + q.w < 0.0 || q.w <= 0.0) ok = false; else { ivec2 sp = dos_scr(wp.xyz); Q[n] = vec2(float(sp.x) + 0.5, u_vp.y - float(sp.y) - 0.5) - h; }
+        vec4 wp = vec4(dos_vpos(b + c), 1.0);
+        ivec3 pcam = dos_camera_point(wp.xyz);
+        cam[n] = pcam;
+        vec4 q = u_mvp * wp;
+        bool behind = inset_near > 0 ? pcam.z < inset_near : q.z + q.w < 0.0 || q.w <= 0.0;
+        if (behind) ok = false;
+        else { ivec2 sp = dos_screen_point(pcam); Q[n] = vec2(float(sp.x) + 0.5, u_vp.y - float(sp.y) - 0.5) - h; }
         n++;
       }
       if (((int(dos_vf(b, 12) + 0.5) % 32 / 3) & 2) != 0) break;
     }
     int j = cn == 0 ? 0 : t + cn;
-    if (ok && n >= 3 && j < n && gl_Position.w > 0.0) {
+    if (!ok && inset_near > 0) {
+      // One covering triangle lets the fragment stage paint inclusive DOS spans
+      // even when the clipped polygon projects to a line.
+      vec2 screen[20]; float depth[20]; int m = 0;
+      if (t == 0) for (int i = 0; i <= n && m < 19; i++) {
+        ivec3 a = cam[(i + n - 1) % n], b = cam[i % n];
+        bool a_behind = a.z < inset_near, b_behind = b.z < inset_near;
+        if (i > 0 && a_behind != b_behind) {
+          ivec2 sp = dos_screen_point(dos_clip_point(a, b, inset_near));
+          screen[m] = vec2(float(sp.x) + 0.5, u_vp.y - float(sp.y) - 0.5) - h;
+          depth[m++] = -1.0;
+        }
+        if (i < n && !b_behind) {
+          ivec2 sp = dos_screen_point(b);
+          screen[m] = vec2(float(sp.x) + 0.5, u_vp.y - float(sp.y) - 0.5) - h;
+          depth[m++] = 1.0 - 2.0 * float(inset_near) / float(b.z);
+        }
+      }
+      if (m >= 3) gl_Position = dos_inset_span_position(screen, depth, m, cn);
+      else gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    } else if (ok && n >= 3 && j < n && gl_Position.w > 0.0) {
       float area = 0.0;
       for (int i = 0; i < n; i++) { vec2 a = Q[i], b = Q[(i + 1) % n]; area += a.x * b.y - a.y * b.x; }
       vec2 A = Q[(j + n - 1) % n], B = Q[j], C = Q[(j + 1) % n], e1 = B - A, e2 = C - B;
@@ -142,6 +203,8 @@ void main() {
     // The cockpit can straddle the near plane. Use perspective interpolation
     // so the shades at the new clipped corners stay inside the polygon's ramp.
     v_texsel = 0;
+  } else if (inset_near > 0 && int(a_color.r + 0.5) == 3) {
+    v_texsel = abs(v_texsel);
   } else if (u_dos != 0 && int(a_color.r + 0.5) == 3 && v_texsel < 0) {
     // Clipping can extrapolate screen-linear shades outside the palette.
     // At high native resolutions use perspective interpolation for that triangle.

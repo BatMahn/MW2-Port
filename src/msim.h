@@ -29,14 +29,17 @@ typedef struct {
     const mech3d_part *dos_limb; /* kind 2: shape in the representation active when it detached */
     float   p[3], v[3];      /* cm, cm/tick */
     float   ang[3], spin[3]; /* degrees, degrees/tick */
-    int32_t until;           /* ticks */
+    int32_t until;           /* visible until this tick; 0 for a hidden DOS chunk */
     int     moving;
     int     dos_chunk;       /* pooled chunk index + 1, or zero for unpooled debris */
     int     dos_body;        /* index in the shared physics pool */
     unsigned dos_rot_left;
     int32_t dos_rot[9];
+    int32_t dos_mount_pitch;
+    int     dos_mount_pitch_pending;
     int32_t dos_velocity[3], dos_spin[3], dos_bottom;
     int32_t dos_centre[3];   /* sphere centre relative to the model origin */
+    float   dos_hit_points;  /* detached part durability (DOS 0x2b5ca) */
 } msim_debris;
 
 typedef struct {
@@ -61,6 +64,7 @@ typedef struct {
 typedef struct {
     float x, y, z, vx, vy, vz;   /* cm, cm per tick */
     int32_t dos_vel[3];          /* DOS flight retains the 16.16 components between frames */
+    int32_t dos_pitch, dos_yaw; /* Last DOS model rotation in 16.16 degrees. */
     int dos_slot;                /* index in the DOS mission's projectile pool */
     float ax, ay, az;            /* acceleration, cm/tick^2 (+0x14..+0x1c): at launch (0, -drop flag x planet gravity, 0);
                                   * a guided missile's is replaced by the guidance each tick, gravity and all (0x10045910) */
@@ -104,6 +108,8 @@ typedef struct {
     unsigned     dos_random_index;
     int          dos_boot_ticks;  /* startup time before the first supplied simulation frame */
     int          dos_frame_ticks;
+    int          dos_chunk_age_on_spawn; /* elapsed ticks charged in the upcoming effect pass */
+    int          dos_listener_ready;  /* DOS assigns the first camera after moving the units. */
     int32_t      dos_gaussian[128];
     unsigned     dos_gaussian_index;
     msim_shot    shots[MSIM_MAX_SHOTS];
@@ -213,6 +219,7 @@ typedef struct {
     void        *log_user;
     int          player_vertical; /* 1: msim_step stands the player on the terrain (headless tools) */
     uint8_t      career[80];   /* MW2CAR.CFG counters */
+    int          dos_impact_owner; /* last impact source until a unit takes damage */
     int          music_track;
     int          chunky;       /* Combat Variables CHUNKY EXPLOSIONS (MW2SND.CFG +0x24): debris chunks; 0 = none (ASSUMED meaning) */
     int          collision_damage, difficulty;   /* Combat Variables (MW2DIF.CFG) */  /* the mission's CD track (MUSI -> MUS "trackNN" = "NN 0"), 0 = none */
@@ -269,6 +276,7 @@ typedef struct {
      * +0 flags, +8 hit points; damage 0x10046c20; destroyed: explosion 0x10045c30, swap 0x10046a90) */
     struct msim_building { int intact, destroyed, hp, type, inspected, side, flags; char name[23], sub[23]; float mn[3], mx[3]; } *bld;   /* side: alliance (AFFL team, 0x10019060; 2 none); flags: GT +20 (thing record +0) */
     int          bld_count;
+    int          dos_thing0_part; /* world part for the first GT record, -1 if absent */
     int          world_dirty;    /* a building changed: the front end re-uploads the world mesh */
     struct world3d_paths *paths; /* path tasks (PTBL): world parts flagged `moving`, placed every step (NULL: none) */
     char         scene[17];
@@ -373,6 +381,7 @@ void msim_step(msim *s, int32_t dt_ms);
 /* DOS 0x40bc0: obtain the positional sample's volume, pan and delay and account for its pitch draw. */
 int msim_dos_sound_at(msim *s, int32_t x, int32_t y, int32_t z, int32_t listener,
                       int half, int account_pitch, int *pan, int *delay);
+int msim_effect_sound(msim *s, int type);
 int msim_dos_sound_pitch(msim *s);
 /* STARTUP_MECH on a shut-down player (engine 0x1001b011: state 3 -> 0 when flag 4 is clear or overridden, "Powering
  * up..."): the mech is up again and the start-up runs - online 0x43e + rand(0x16a) ticks later (0x1001ab71). Returns 0
@@ -505,6 +514,9 @@ float msim_leg_demand(float input, float spd, int player, float gain, int airbor
 void msim_wreck_step(msim *s, int actor, int32_t origin[3], float vx, float vz, float dt, int dos_ticks);
 /* DOS ground approach, directional thrust, and whole-centimetre movement. */
 combat_motion msim_dos_lift(const combat_unit *u, const combat_planet *planet, int jet, int ticks, int first_move);
+/* A movement floor query applies the DOS slope correction to the settled drive servo. */
+float msim_dos_drive_ground(msim *s, float x, float z, float centre_y, float feet_y,
+                           float heading, int ticks, float *drive);
 void msim_dos_walk(combat_unit *u, float heading, float drive, float top, int freev, int jet_dir,
                    int ticks, int32_t move[2]);
 void msim_dos_project_velocity(const combat_unit *u, float heading, float *along, float *across);
@@ -512,7 +524,7 @@ void msim_dos_project_velocity(const combat_unit *u, float heading, float *along
 float msim_dos_aim_servo(float cur, float demand, int tau, int ticks);
 float msim_dos_leg_step(float *servo, float demand, float *heading, int ticks);
 float msim_twist_round(float cur, float demand, int tau, int ticks);   /* DOS 0x2edd1: a turret's whole-turn twist */
-void msim_drive_step(float *thr, float *spd, float *vel, float thr_target, float rev, float top, int drive, int slow, float ticks);
+void msim_drive_step(float *thr, float *spd, float *vel, float thr_target, float rev, float top, int drive, int slow, int masc, float ticks);
 /* a mech's full-throttle speed c[0x22] / 64 (cm/s) on a planet of gravity_g, in DOS MW2.EXE's integer steps */
 float msim_top_speed(int walk_mp, float gravity_g);
 /* the player's throttle preset n (0 = STOP .. 9 = FULL) as a fraction of full: DOS n x 113 / 0x400 */

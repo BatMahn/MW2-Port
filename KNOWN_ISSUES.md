@@ -8,16 +8,14 @@ Open issues in the port. Technical details and evidence are in [ASSUMPTIONS.md](
   after loading a mission with the DOS look. Vulkan worked on the same system.
   Select Vulkan in Combat Variables to keep playing. The mission and Radeon driver version
   are still unknown.
-- **DOS mission parity**. The Umber Wall comparison now follows the aircraft into the hangar
-  attack. Golden Spade matches its first 594 random draws and 24 debris spawns using the original
-  frame schedule with audio mixing disabled. The DOS dispatcher comparison verifies overlapping
-  LRM volleys through an AI target switch. Bronze Anvil matches 2,613 consecutive draws,
-  including the convoy handoffs, wreck bounces, and the trailing gunship's circling waypoint.
-  Its next difference is a weapon selection roll at tick 9359.
-  A second Golden Spade replay matches 1,529 draws, including the first PPC hit, cockpit damage,
-  Warhawk weapon selection, and the impact of the Warhawk's LRM. A later difference begins with
-  a missing Warhawk weapon sound draw at tick 5055.
-  Natural warning handoffs in stock missions still need a paired capture.
+- **DOS mission parity**. The opening captures agree in 48 of 49 scenarios. Bone Machine
+  retains the requested turret and reserve guards. The full Bronze Anvil and Golden Spade
+  captures match through 81 and 49 seconds, respectively. The 38-second captures match in 43
+  scenarios. Common 60-second captures match in 36 scenarios. The driven second Wolf Trial
+  and fourth Cadet Training mission match all recorded draws and both debrief files.
+  The alternate Jill, Mary and Aquiline Fire captures also match. All ten configured
+  Instant Action replays match the original's random draws through 60 seconds.
+  The target display still has differences in hidden-edge coverage.
   [DOS parity audit](docs/AUDIT_DOS.md)
 - **Titanium simulation**. The 8-bit and 16-bit editions use their original combat tables. All 54
   single-player scenes pass the objective sweep with each disc archive. Isolated firing routines

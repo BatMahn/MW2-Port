@@ -113,7 +113,8 @@ vec3 dos_gouraud(float lev) {
   int k = int(px), r = int(py);
   uint val = 0u; bool exact = false;
   if (v_texsel > 0) {
-    vec4 P[18]; float C[18]; int I[18]; ivec2 V[20]; int CF[20]; int n = 0, m = 0, s = v_texsel - 1, L1 = int(lev) + 1;
+    vec4 P[18]; float C[18]; int I[18]; ivec2 V[20]; int CF[20]; int n = 0, m = 0, s = v_texsel - 1;
+    int near = u_dos_smooth == 0 ? u_dos_near : 0;
     for (int t = 0; t < 16; t++) {
       int b = s + 3 * t;
       if (t == 0) { P[0] = dos_gclip(b); C[0] = dos_gshade(b, g); I[0] = b; n = 1; }
@@ -121,13 +122,34 @@ vec3 dos_gouraud(float lev) {
       if (((int(dos_vf(b, 12) + 0.5) % 32 / 3) & 2) != 0) { P[n] = dos_gclip(b + 2); C[n] = dos_gshade(b + 2, g); I[n] = b + 2; n++; break; }
     }
     cmin = 1e9; cmax = -1e9; bool nclip = false;
-    for (int i = 0; i < n; i++) {   // the near plane (z + w >= 0), the shade carried
-      int next = i + 1 < n ? i + 1 : 0;
-      vec4 a = P[i], b = P[next]; float da = a.z + a.w, db = b.z + b.w;
-      cmin = min(cmin, C[i]); cmax = max(cmax, C[i]);
-      if (da < 0.0) nclip = true;   // (a clipped quad can keep its corner count: m == n is no test)
-      if (da >= 0.0) { V[m] = dos_scr(dos_vpos(I[i])); CF[m] = int(floor(C[i] * 65536.0 + 0.5)); m++; }
-      if ((da >= 0.0) != (db >= 0.0)) { float t = da / (da - db); V[m] = dos_gvtx(mix(a, b, t)); CF[m] = int(floor(mix(C[i], C[next], t) * 65536.0 + 0.5)); m++; }
+    if (near > 0) {
+      ivec3 cam[18];
+      for (int i = 0; i < n; i++) cam[i] = dos_camera_point(dos_vpos(I[i]));
+      for (int i = 0; i <= n && m < 19; i++) {
+        int curr = i % n, prev = (i + n - 1) % n;
+        ivec3 a = cam[prev], b = cam[curr];
+        bool a_behind = a.z < near, b_behind = b.z < near;
+        if (i > 0 && a_behind != b_behind) {
+          int lo = a_behind ? prev : curr, hi = a_behind ? curr : prev;
+          V[m] = dos_screen_point(dos_clip_point(a, b, near));
+          CF[m++] = dos_plane_lerp(int(floor(C[lo] * 65536.0 + 0.5)), int(floor(C[hi] * 65536.0 + 0.5)),
+                                   near - cam[lo].z, cam[hi].z - cam[lo].z);
+        }
+        if (i < n && !b_behind) {
+          V[m] = dos_screen_point(b);
+          CF[m++] = int(floor(C[curr] * 65536.0 + 0.5));
+        }
+      }
+      if (m < 3) discard;
+    } else {
+      for (int i = 0; i < n; i++) {   // the near plane (z + w >= 0), the shade carried
+        int next = i + 1 < n ? i + 1 : 0;
+        vec4 a = P[i], b = P[next]; float da = a.z + a.w, db = b.z + b.w;
+        cmin = min(cmin, C[i]); cmax = max(cmax, C[i]);
+        if (da < 0.0) nclip = true;   // (a clipped quad can keep its corner count: m == n is no test)
+        if (da >= 0.0) { V[m] = dos_scr(dos_vpos(I[i])); CF[m] = int(floor(C[i] * 65536.0 + 0.5)); m++; }
+        if ((da >= 0.0) != (db >= 0.0)) { float t = da / (da - db); V[m] = dos_gvtx(mix(a, b, t)); CF[m] = int(floor(mix(C[i], C[next], t) * 65536.0 + 0.5)); m++; }
+      }
     }
     if (m >= 3) {
       int top = 0, ytop = V[0].y, ybot = ytop;

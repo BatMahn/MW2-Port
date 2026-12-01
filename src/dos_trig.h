@@ -54,6 +54,21 @@ static inline int32_t dos_sin(int32_t a)
     return (u3 & 0x2000000u) ? -v : v;
 }
 static inline int32_t dos_cos(int32_t a) { return dos_sin(a + 0x5a0000); }
+
+/* 0x3a8b7 interpolates the inverse of the quarter-wave table. */
+static inline int32_t dos_asin(int32_t v)
+{
+    const int64_t magnitude = v < 0 ? -(int64_t)v : v;
+    if (magnitude >= 536870912) return v < 0 ? -0x5a0000 : 0x5a0000;
+    unsigned index = 0;
+    for (unsigned step = 128; step; step >>= 1)
+        if (DOS_SIN[index + step] <= magnitude) index += step;
+    const int64_t fraction = (magnitude - DOS_SIN[index]) * 65536 /
+                             (DOS_SIN[index + 1] - DOS_SIN[index]);
+    const int32_t angle = (int32_t)(((index * INT64_C(65536) + fraction) * 90) >> 8);
+    return v < 0 ? -angle : angle;
+}
+
 /* MW2.EXE's arctangent (0x3a9e5): its 257-entry table (DAT_000fe5dc, built at start-up by 0x3aa92: atan(i / 256) x
  * 3754936.210460003 through the x87, chopped; entry 256 = 45 degrees) interpolated by the quotient's low 16 bits */
 static const int32_t DOS_ATAN[257] = {

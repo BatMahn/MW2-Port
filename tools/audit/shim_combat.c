@@ -46,6 +46,20 @@ int shim_dos_volley_sounds(const int weapons[2], const int ages[2], const int sh
     return count;
 }
 
+void shim_dos_pulse_repeat(int state, int age, int shots, int selected, int single, int group,
+                           int ticks, int result[4])
+{
+    combat_unit unit = {.weapon_count = 1, .ai_sel = selected,
+                        .fire_held = single ? 1u << selected : 0, .dos_group_trigger = group};
+    combat_weapon *slot = &unit.weapons[0];
+    *slot = (combat_weapon){.weapon = 27, .state = state, .ammo = -1, .shots = shots, .t = (float)age};
+    combat_tick(&unit, 0.0f, ticks);
+    result[0] = slot->state;
+    result[1] = (int)slot->t;
+    result[2] = slot->shots;
+    result[3] = slot->pulses_due;
+}
+
 int shim_dos_damage_shade(const int base[3], const int remaining[3], int divisor,
                           int previous, int damage, int rear, int loc)
 {
@@ -98,13 +112,14 @@ static unsigned scripted_weapon_roll(void *ctx, unsigned bound)
     return r->values[i] % bound;
 }
 
-int shim_ai_weapon_pick(int n, int sel, int distance, float heat, const int (*slots)[3],
+int shim_ai_weapon_pick(int n, int sel, int distance, int starting, float heat, const int (*slots)[3],
                         const unsigned *rolls, unsigned *bounds, int *end_sel)
 {
     combat_unit u = {0};
     struct weapon_rolls r = {rolls, bounds, 0};
     u.weapon_count = n;
     u.ai_sel = sel;
+    u.offline = starting;
     u.heat = heat;
     u.internal[MEK_CT] = 1.0f;
     for (int i = 0; i < n; i++) {
@@ -191,6 +206,29 @@ int shim_override_roll(int ticks, unsigned seed, int invulnerable)
     u.heat = u.heat_mark = 105.0f;
     combat_tick(&u, (float)ticks / COMBAT_TICKS_PER_S, ticks);
     return u.destroyed | ((u.rng != seed) << 1);
+}
+
+void shim_shutdown_cookoff(int invulnerable, int rounds, int elapsed, int out[4])
+{
+    combat_unit u = {0};
+    u.human = 1;
+    u.invulnerable = invulnerable;
+    u.shutdown = 1;
+    u.shutdown_pending = 1;
+    u.heat = u.heat_mark = 105.0f;
+    u.seq_ticks = (float)(elapsed - 6);
+    u.internal[MEK_CT] = 65.0f;
+    if (rounds > 0) {
+        u.weapon_count = u.bin_count = u.slot_count[MEK_CT] = 1;
+        u.weapons[0] = (combat_weapon){.weapon = 10, .location = MEK_CT, .ammo = rounds, .state = CW_READY};
+        u.bins[0] = (combat_bin){.id = 11001, .rounds = rounds};
+        u.slots[MEK_CT][0] = 11001;
+    }
+    combat_tick(&u, 6.0f / COMBAT_TICKS_PER_S, 6);
+    out[0] = u.destroyed;
+    out[1] = u.weapons[0].ammo;
+    out[2] = (int)u.internal[MEK_CT];
+    out[3] = u.ammo_blown;
 }
 /* collision damage: armour taken from each location (out[8]) for a collide() at the given speed / normal / bearing */
 void shim_collide(float speed, float ny, float rel, int other_tons, int own_tons, float out[8])

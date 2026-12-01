@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.28 (2026-12-01)
+
+- **DOS AI and formations.** Preserve target assignments when a squadmate is already engaging the attacker, resume interrupted navigation orders when a target is destroyed, and steer from the formation leader's last placed position. Restore patrol torso sweeps, obstacle memory, attack weaving, reverse movement, and the timing of descent and flank jets. These fixes cover the approaches in Silver Staff, Plum Wine, Bronze Anvil, Arkham Bridge, and Instant Action.
+- **DOS movement and terrain.** Match the original integer terrain heights, tile boundaries, wall contact distances and rebound normals. When a rebounding ’Mech hits another unit, both motion calculations now use the original contact data. Fix ground contact, jet fuel use, footsteps and landing cues, including the recorded contacts in Cheddar, Colby, Ricotta, Scorching Sand, Taupe, and the second Wolf Trial.
+- **Player controls and MASC.** Advance the DOS keyboard turn ramp once per simulation update and apply MASC to the signed drive demand using the mission clock. Weapon selection begins after the reactor comes online. Restore the blue stationary speed readout in Pink at the recorded startup frames.
+- **Weapons, aiming and damage.** Use the original arm and torso aiming order, active scenery geometry for convergence, missile launch orientation, and repeating-weapon trigger timing. Restore grazing pulse hits, missile warnings, and the pitch draws for cockpit and positional sounds. Resolve ammunition-bin explosions in the original order and allow ammunition cookoff during an invulnerable player's heat shutdown while preserving protection from terminal damage.
+- **Wrecks and effects.** Preserve motion and collision data when limbs, weapon mounts, and hull pieces detach. Restore the original order of armour loss, wreck effects, flying-part hits, debris bounces, and projectile and debris slot reuse. Destroyed scenery stops blocking movement on the destruction frame.
+- **Cockpit rendering.** Draw the sky-object tree behind the scene. The F9 missile camera uses the projectile's fixed-point pose and draws its clipped fins with the original DOS spans on OpenGL and GPU backends. The target display uses DOS face visibility, depth order, solid fills, and edge rasterization to hide rear edges.
+- **Mission results and debriefing.** Stop the DOS simulation before the exit fade. Write the mission resolution time, authored objective spacing, deployment totals, separate ’Mech and vehicle kills, and ejection and destruction statistics in the original debrief files.
+- **Release builds.** Compile frame-timing probes and the Classic Mac performance log out of production builds. Audit macOS binaries before bundling, alongside the existing Linux and Windows release checks. Windows packages verify that the executables and bundled SDL DLLs are stripped of debug directories, sections, and symbol tables.
+
+All ten configured Instant Action replays match the original DOS random draws through 60 seconds. The extended Bronze Anvil and Golden Spade captures match all 3,632 and 2,935 draws across 81 and 49 seconds, respectively. Both debrief files match byte for byte in the recorded Cadet Training and Wolf Trial runs. All 59 DOS objective sweeps completed under sanitizers with zero fallbacks. Bone Machine retains the requested turret and reserve behavior. NetMech remains outside this audit.
+
 ## v2.27 (2026-12-01)
 
 - **Classic Mac startup.** Request fullscreen at 640 × 480 and use a letterboxed desktop drawable if AGL cannot switch modes. Update the PowerPC folder picker and OpenGL loader for Mac OS X.

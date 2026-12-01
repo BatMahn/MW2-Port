@@ -58,6 +58,8 @@ void mech3d_use_skeleton(mech3d *dst, const mech3d *src)
     dst->bind_count = src->bind_count;
     memcpy(dst->bind_node, src->bind_node, sizeof src->bind_node);
     memcpy(dst->bind_track, src->bind_track, sizeof src->bind_track);
+    dst->dos_thng_count = src->dos_thng_count;
+    memcpy(dst->dos_thng_node, src->dos_thng_node, sizeof src->dos_thng_node);
     dst->eye_node = src->eye_node; dst->twist_node = src->twist_node; dst->pitch_node = src->pitch_node;
     dst->centre_h = src->centre_h;
     memcpy(dst->pofo_node, src->pofo_node, sizeof src->pofo_node);
@@ -220,7 +222,12 @@ static int mech3d_load_repr(prj_archive *a, const char *record, int repr, mech3d
                 const int nd = (int16_t)(chunks[k].data[0] | (chunks[k].data[1] << 8));
                 int q, ok = 0;
                 for (q = 0; q < out->skel_count; q++) if (out->skel_index[q] == nd) ok = 1;
-                if (ok) { if (th == 0) out->twist_node = nd; else if (th == 1) out->pitch_node = nd; }
+                if (ok) {
+                    if (out->dos_thng_count < 2) out->dos_thng_node[out->dos_thng_count] = nd;
+                    out->dos_thng_count++;
+                    if (th == 0) out->twist_node = nd;
+                    else if (th == 1) out->pitch_node = nd;
+                }
                 th++;
             }
     }
@@ -418,12 +425,9 @@ static int world3d_append_chunks(prj_archive *a, const char *record, const bwd_c
             const wtb_object *o = &p->model.objects[0];
             int q, flat = o->vert_count > 2;
             for (q = 1; q < o->vert_count && flat; q++) if (o->verts[q].y != o->verts[0].y) flat = 0;
-            if (flat) {
-                /* only the T_1... pieces (the training base's dropship shadows) - other flat pieces are real surfaces
-                 * (TL1SIDWK a sidewalk, V_AFLAM* flames ...) */
-                /* (the T_1 pieces had been drawn as translucent shadows: the engine has no shadow pass - they are
-                 * painted pad / runway markings, type-1 colour 0x1c70, drawn flat in palette 0xcf; see glr) */
-                if (p->pos[1] + o->verts[0].y <= 2 && p->pos[1] + o->verts[0].y >= -2) p->pos[1] += 4;
+            if (flat && p->pos[1] + o->verts[0].y <= 2 && p->pos[1] + o->verts[0].y >= -2) {
+                p->ground_draw_lift = 4;
+                p->pos[1] += p->ground_draw_lift;
             }
         }
         if (mw2_development_env("MW2_DEBUG_WORLD")) fprintf(stderr, "world %s obj %d %s at %d,%d,%d type 0x%x\n", record, i, p->model_name, p->pos[0], p->pos[1], p->pos[2], (unsigned)p->objtype);   /* tests */
@@ -1000,10 +1004,11 @@ unsigned mech3d_dos_part_countdown(const mech3d *m, const anim_set *anim, int no
 void mech3d_dos_anim_step(const mech3d *m, const anim_set *anim, anim_player *player, unsigned *phase)
 {
     if (!player->dos_applied) return;
-    for (int k = 0; k < m->bind_count; k++) {
+    /* DOS runs track tasks newest first. The torso and weapon tracks also
+     * consume normalization periods before the controller replaces their pose. */
+    for (int k = m->bind_count - 1; k >= 0; k--) {
         int tr = m->bind_track[k], node = m->bind_node[k];
-        if (tr < 0 || tr >= anim->track_count || anim->tracks[tr].type < 3 ||
-            node == m->twist_node || node == m->pitch_node) continue;
+        if (tr < 0 || tr >= anim->track_count || anim->tracks[tr].type < 3) continue;
         int slot = dos_rotation_track(m, anim, node);
         int type = anim->tracks[tr].type;
         int32_t step = player->dos_step[tr];
@@ -1047,8 +1052,8 @@ static void solve_nodes(const mech3d *m, const anim_set *anim, float t,
             if (dos_hips && pi >= 0 && (m->skel_parent[pi] < 0 || m->skel_parent[pi] == m->skel_index[pi]))
                 lpos[0] = lpos[1] = lpos[2] = 0;
             if (fixed) {
-                local = dos_matrix_rotation(torso ? dos_pose_angle(m->tilt) : 0,
-                                            torso ? dos_pose_angle(m->twist) : 0, 0);
+                local = dos_matrix_torso(torso ? dos_pose_angle(m->tilt) : 0,
+                                         torso ? dos_pose_angle(m->twist) : 0);
                 if (weapon && m->pitch != 0) {
                     dos_matrix pitch = dos_matrix_rotation(dos_pose_angle(m->pitch), 0, 0);
                     local = dos_matrix_compose(&local, &pitch);
@@ -1226,6 +1231,8 @@ void mech3d_pose(mech3d *m, const anim_set *anim, float t)
     m->mount_from[0] = (float)m->origin[0]; m->mount_from[1] = (float)m->origin[1]; m->mount_from[2] = (float)m->origin[2];
     for (k = 0; k < m->skel_count; k++) {
         int q;
+        if (m->pitch_node >= 0 && m->skel_index[k] == m->pitch_node && done[k])
+            memcpy(m->pitch_pos, wpos[k], sizeof m->pitch_pos);
         if (m->eye_node >= 0 && m->skel_index[k] == m->eye_node && done[k]) {
             memcpy(m->eye_pos, wpos[k], sizeof m->eye_pos);
             memcpy(m->eye_rot, wrot[k], sizeof m->eye_rot);
@@ -1553,6 +1560,7 @@ typedef struct {
     int      range;               /* type 4: audible range, cm */
     char     snd[24];             /* type 4: the sound's SNDTABLE name */
     int      runs;                /* type 4: runs so far (the caller acts once per run, 0x1000ec90 case 1) */
+    float    dos_sound_pos[3];    /* the placed node when the sound task starts */
     int32_t  dyaw, dspd, dang;    /* type 2, DOS (0x1b5e0): yaw deg / s and cm / s in 16.16, the angle in 16.16 */
     int32_t  spin[3], spin_period, spin_last;   /* DOS task angles and last whole tick */
     int      dos_rotation;        /* index + 1 of the first rotation task for this node */
@@ -1725,7 +1733,25 @@ static int wp_run(world3d_paths *P, wp_task *t, float now)
     c = &ph->pt[i];
     nx = n - i == 1 ? &ph->pt[0] : &ph->pt[i + 1];
     f = c->ticks > 0 ? (el - before) / (float)c->ticks : 1.0f;
-    for (k = 0; k < 3; k++) { t->pos[k].target = c->p[k] + (nx->p[k] - c->p[k]) * f; v[k] = wp_filter(&t->pos[k], now, 0); }
+    if (mech3d_dos_hips) {
+        /* 0x1bed3 interpolates to an integer cm using a 16.16 fraction.
+         * The position servo (0x49b80) truncates each step toward zero. */
+        const int64_t fraction = c->ticks > 0 ? (int64_t)(el - before) * 65536 / c->ticks : 65536;
+        for (k = 0; k < 3; k++) {
+            wp_filt *pos = &t->pos[k];
+            const int64_t distance = (int64_t)nx->p[k] - (int64_t)c->p[k];
+            const int64_t target = (int64_t)c->p[k] + ((distance * fraction + 32768) >> 16);
+            const int64_t dt = (int64_t)(now - pos->last);
+            const int64_t current = (int64_t)pos->cur;
+            v[k] = pos->cur = (float)(dt >= 54 ? target : current + (target - current) * dt / 54);
+            pos->last = now;
+        }
+    } else {
+        for (k = 0; k < 3; k++) {
+            t->pos[k].target = c->p[k] + (nx->p[k] - c->p[k]) * f;
+            v[k] = wp_filter(&t->pos[k], now, 0);
+        }
+    }
     a[1] = c->yaw;
     a[0] = c->pitch;
     a[2] = c->roll;
@@ -2128,6 +2154,17 @@ int world3d_paths_step(world3d_paths *P, mech3d *world, float now, unsigned *dos
         }
         P->dos_started = 1;
     }
+    if (dos_phase) {
+        /* 0x40e2a reads the placed transform before this pass applies the
+         * path changes to the scene graph. */
+        for (i = 0; i < P->ntask; i++) {
+            wp_task *t = &P->tasks[i];
+            wp_xf placed;
+            if (t->type == 4 && !t->ended && now >= t->due &&
+                wp_world(&P->recs[t->rec], t->node, &placed, 0) == 0)
+                memcpy(t->dos_sound_pos, placed.t, sizeof t->dos_sound_pos);
+        }
+    }
     for (i = 0; i < P->ntask; i++) {
         wp_task *t = &P->tasks[i];
         if (t->ended) { ended |= t->ended == 1; t->ended = 2; continue; }   /* 1: ended since the last step */
@@ -2200,7 +2237,7 @@ int world3d_paths_sounds(const world3d_paths *P, world3d_sound *out, int max)
         const wp_task *t = &P->tasks[i];
         wp_xf w;
         if (t->type != 4 || t->ended || wp_world(&P->recs[t->rec], t->node, &w, 0) != 0) continue;
-        memcpy(out[n].pos, w.t, sizeof w.t);
+        memcpy(out[n].pos, P->dos_started ? t->dos_sound_pos : w.t, sizeof w.t);
         out[n].range = t->range;
         out[n].task = i;
         out[n].runs = t->runs;

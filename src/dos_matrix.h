@@ -19,6 +19,13 @@ static inline int32_t dos_mul29(int32_t a, int32_t b)
     return dos_round29((int64_t)a * b);
 }
 
+static inline void dos_matrix_middle_column(int32_t r[9])
+{
+    r[1] = dos_round29((int64_t)r[5] * r[6] - (int64_t)r[3] * r[8]);
+    r[4] = dos_round29((int64_t)r[8] * r[0] - (int64_t)r[6] * r[2]);
+    r[7] = dos_round29((int64_t)r[2] * r[3] - (int64_t)r[0] * r[5]);
+}
+
 /* Mode 0 of 0x3b522 takes pitch, yaw, roll in 16.16 degrees from the caller.
  * In the mixed-axis path it reconstructs the middle column by cross product. */
 static inline dos_matrix dos_matrix_rotation(int32_t pitch, int32_t yaw, int32_t roll)
@@ -46,10 +53,22 @@ static inline dos_matrix dos_matrix_rotation(int32_t pitch, int32_t yaw, int32_t
         m.r[2] = dos_mul29(ca, sb);
         m.r[5] = -sa;
         m.r[8] = dos_mul29(ca, cb);
-        m.r[1] = dos_round29((int64_t)m.r[5] * m.r[6] - (int64_t)m.r[3] * m.r[8]);
-        m.r[4] = dos_round29((int64_t)m.r[8] * m.r[0] - (int64_t)m.r[6] * m.r[2]);
-        m.r[7] = dos_round29((int64_t)m.r[2] * m.r[3] - (int64_t)m.r[0] * m.r[5]);
+        dos_matrix_middle_column(m.r);
     }
+    return m;
+}
+
+/* The torso controller passes mode 1 to 0x3b522 (0x27710).
+ * With roll fixed at zero, it composes pitch around the parent X axis. */
+static inline dos_matrix dos_matrix_torso(int32_t pitch, int32_t yaw)
+{
+    if (!pitch || !yaw) return dos_matrix_rotation(pitch, yaw, 0);
+    const int32_t ca = dos_cos(pitch), sa = dos_sin(pitch);
+    const int32_t cb = dos_cos(yaw), sb = dos_sin(yaw);
+    dos_matrix m = {.r = {cb, 0, sb,
+                         dos_mul29(sa, sb), 0, -dos_mul29(sa, cb),
+                         -dos_mul29(ca, sb), 0, dos_mul29(ca, cb)}};
+    dos_matrix_middle_column(m.r);
     return m;
 }
 

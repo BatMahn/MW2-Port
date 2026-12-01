@@ -20,7 +20,9 @@ jobs:
         run: make mw2 mapview
 
       - name: Build .app bundles
-        run: sh scripts/macos_app.sh
+        run: |
+          sh scripts/check_release_binary.sh mw2 mapview
+          sh scripts/macos_app.sh
 
       - name: Package
         run: |

@@ -12,7 +12,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mw2emu
 from unicorn import UC_HOOK_CODE
-from unicorn.x86_const import UC_X86_REG_FPCW
+from unicorn.x86_const import UC_X86_REG_EIP, UC_X86_REG_FPCW
 s32 = mw2emu.s32
 
 BUILD = os.environ.get('SIMDIFF_BUILD', '/tmp/simdiff_build')
@@ -169,6 +169,55 @@ def heat_override_roll(rep, rnd, n):
                           (ticks, sample, invulnerable, dos, port))
 
 @test
+def shutdown_cookoff(rep, rnd, n):
+    """The shutdown cook-off can consume ammunition for the invulnerable player."""
+    L = lib('combat')
+    result = (ctypes.c_int * 4)()
+    for invulnerable in (0, 1):
+        for rounds in (0, 5, 25):
+            for elapsed in (1819, 1820, 1821):
+                e = emu()
+                dif_block(e, invuln=invulnerable)
+                unit, ctrl, locations, weapon, bin_ = (e.alloc(k) for k in (0x200, 0x200, 320, 104, 20))
+                e.w32(PLAYER, 0)
+                e.w32(NOW, 5000)
+                e.w32(TICKS, 6)
+                e.w32(0x961d0, 0)  # automatic ejection
+                for at, value in ((0, unit), (0x58, locations), (0x8c, 5000 - elapsed),
+                                  (0x98, 105 << 16), (0xa0, 3)):
+                    e.w32(ctrl + at, value)
+                e.w16(ctrl + 0x10c, 4)
+                torso = locations + 2 * 40
+                e.w32(torso + 8, 65 << 16)
+                if rounds:
+                    for at, value in ((0x54, weapon), (0x5c, bin_), (0xa8, 1), (0xc8, 1)):
+                        e.w32(ctrl + at, value)
+                    e.w32(weapon + 32, rounds)
+                    for at, value in ((2, rounds), (6, 11001), (10, e.rs32(0x9ee58 + 10 * 88 + 0x30))):
+                        e.w16(bin_ + at, value)
+                    e.w16(torso + 12, 11001)
+                    e.w16(torso + 36, 1)
+                e.w32(0x9701c, e.alloc(0x100))  # camera
+                sounds, deaths = [], []
+                e.stub(MSG, ret=0)
+                e.stub(SND, ret=0, pops=4)
+                e.stub(0x40cf0, lambda em: sounds.append(em.reg('ecx')) or 0, pops=4)
+                e.stub(0x42390, ret=0)
+                e.stub(0x1e7a0, ret=0)
+                def finish_death(uc, address, size, data):
+                    deaths.append(True)
+                    uc.reg_write(UC_X86_REG_EIP, 0x256a0)
+                death_hook = e.uc.hook_add(UC_HOOK_CODE, finish_death, begin=0x25369, end=0x25369)
+                try:
+                    e.call(0x24f90, eax=ctrl)
+                finally:
+                    e.uc.hook_del(death_hook)
+                dos = [int(bool(deaths)), e.rs32(weapon + 32), e.rs32(torso + 8) >> 16, int(0xbc in sounds)]
+                L.shim_shutdown_cookoff(invulnerable, rounds, elapsed, result)
+                rep.check(dos == list(result), 'invulnerable %d rounds %d elapsed %d: DOS %s port %s' %
+                          (invulnerable, rounds, elapsed, dos, list(result)))
+
+@test
 def weapon_parameters(rep, rnd, n):
     """Check the live DOS weapon table and the AI's random bound for every weapon."""
     L = lib('combat')
@@ -193,18 +242,23 @@ def dos_ai_fire_deadline(rep, rnd, n):
     e.stub(0x22970)
     e.stub(0x229a0)
     # Golden Spade assigned at tick 255. The first delay was 2 × 18 ticks.
+    # The first building in Armor Veil shares the player's zero slot number.
+    draws = ctypes.c_int()
     for now, ticks, deadline in ((255, 21, 291), (276, 21, 291), (297, 21, 291),
                                  (290, 15, 291), (291, 1, 291), (255, 21, 255)):
-        rolls = []
-        e.stub(0x4a070, lambda _: rolls.append(1) or 1)
-        e.w32(NOW, now)
-        e.w32(PLAYER, 0)
-        e.w32(actor + 0x156, deadline)
-        e.call(0x2e860, eax=actor)
-        port = L.shim_dos_fire_deadline(now, ticks, deadline, 1)
-        expected = e.rs32(actor + 0x156)
-        rep.check(port == expected and len(rolls) == (now >= deadline),
-                  f'tick {now}, deadline {deadline} gives DOS {expected}, port {port}')
+        for target in (0x200, 0x201, 0x400, 0x401):
+            rolls = []
+            e.stub(0x4a070, lambda cpu: rolls.append(cpu.reg('eax')) or 1)
+            e.w32(NOW, now)
+            e.w32(PLAYER, 0)
+            e.w16(actor + 0x14a, target)
+            e.w32(actor + 0x156, deadline)
+            e.call(0x2e860, eax=actor)
+            port = L.shim_dos_fire_deadline(now, ticks, deadline, target, ctypes.byref(draws))
+            expected = e.rs32(actor + 0x156)
+            rep.check((port, draws.value) == (expected, len(rolls)),
+                      f'tick {now}, deadline {deadline}, target {target:#x}: '
+                      f'DOS {(expected, rolls)}, port {(port, draws.value)}')
 
 @test
 def ai_volley_without_target(rep, rnd, n):
@@ -351,13 +405,14 @@ def ai_weapon_pick(rep, rnd, n):
     L = lib('combat')
     slot = ctypes.c_int * 3
     rolls = ctypes.c_uint * 10
-    L.shim_ai_weapon_pick.argtypes = ([ctypes.c_int] * 3 + [ctypes.c_float, ctypes.POINTER(slot)] +
+    L.shim_ai_weapon_pick.argtypes = ([ctypes.c_int] * 4 + [ctypes.c_float, ctypes.POINTER(slot)] +
                                      [ctypes.POINTER(ctypes.c_uint)] * 2 + [ctypes.POINTER(ctypes.c_int)])
     for case in range(n * 20):
         e = emu()
         obj, ctrl, table = e.alloc(0x200), e.alloc(0x200), e.alloc(10 * 104, fill=255)
         count = rnd.randrange(1, 11)
         initial = rnd.randrange(count)
+        starting = case & 1
         slots = (slot * count)(*(slot(rnd.randrange(28), rnd.choice([-1, 0, 1, 1, 1, 2, 3]),
                                       rnd.choice([-1, 0, 0, 1, 20, 25])) for i in range(count)))
         first = 0x9ee58 + slots[initial][0] * 88
@@ -376,6 +431,7 @@ def ai_weapon_pick(rep, rnd, n):
         e.w32(obj + 0xc0, distance)
         e.w32(ctrl + 0x54, table)
         e.w32(ctrl + 0x98, heat)
+        e.w32(ctrl + 0xa0, 1 if starting else 2)
         e.w32(ctrl + 0xa8, count)
         e.w32(ctrl + 0xac, initial)
         for i, (weapon, state, ammo) in enumerate(slots):
@@ -385,12 +441,12 @@ def ai_weapon_pick(rep, rnd, n):
         dos_sel = e.rs32(ctrl + 0xac)
         dos = dos_sel if e.reg('esi') else -1
         port_bounds, port_sel = rolls(), ctypes.c_int()
-        port = L.shim_ai_weapon_pick(count, initial, distance, heat / 65536.0, slots, scripted, port_bounds,
+        port = L.shim_ai_weapon_pick(count, initial, distance, starting, heat / 65536.0, slots, scripted, port_bounds,
                                      ctypes.byref(port_sel))
         actual_bounds = [b for b in port_bounds if b]
         rep.check((dos, dos_sel, bounds) == (port, port_sel.value, actual_bounds),
-                  '%d cm heat %.5f slots %s start %d: DOS %s port %s' %
-                  (distance, heat / 65536.0, [tuple(s) for s in slots], initial, (dos, dos_sel, bounds),
+                  '%d cm heat %.5f slots %s start %d starting up %d: DOS %s port %s' %
+                  (distance, heat / 65536.0, [tuple(s) for s in slots], initial, starting, (dos, dos_sel, bounds),
                    (port, port_sel.value, actual_bounds)))
 
 @test
@@ -460,6 +516,22 @@ def leg_turn_demand(rep, rnd, n):
         rep.check(abs(dos - prt) < 0.01, 'spd %d input %.2f player %d gain %#x air %d ap %d: dos %.4f port %.4f'
                   % (spd, inp / 65536.0, player, gain, air, ap, dos, prt))
         if k % 50 == 49: e.reset_data()
+
+    L.shim_dos_jet_turn.restype = ctypes.c_float
+    L.shim_dos_jet_turn.argtypes = [ctypes.c_float, ctypes.c_int]
+    obj, ib, c = e.alloc(0x100), e.alloc(0x50), e.alloc(0x200)
+    e.w32(c, obj)
+    e.w32(obj + 0x4c, ib)
+    ebp = mw2emu.STACK_TOP - 0x800
+    e.w32(ebp - 4, 1)
+    for inp in (0, 1023, 1024, -1025, 14316339, -14316339, 0x4000000, -0x4000000):
+        e.w32(ib + 0xc, inp)
+        for fuel in (0, 1):
+            e.w32(c + 0xc0, fuel)
+            e.run(0x27c87, 0x27d70, esi=c, edi=1, ebp=ebp)
+            dos = e.rs32(c + 0x38)
+            prt = round(L.shim_dos_jet_turn(inp / 65536.0, fuel > 0) * 65536)
+            rep.check(dos == prt, f'jet input {inp}, fuel {fuel}: DOS {dos}, port {prt}')
 
 @test
 def damage_shade(rep, rnd, n):
@@ -752,7 +824,7 @@ def dos_skeletal_pose(rep, rnd, n):
         gun_offset[1] += translation * quarter // 4
         e.call(0x3b88b, stack=(carrier + 12, 0, heading, 0, *origin))
         e.call(0x3b88b, stack=(body + 12, 0, 0, angles[3] * quarter // 4, *offsets[0]))
-        e.call(0x3b88b, stack=(torso + 12, angles[0], angles[1], 0, *offsets[1]))
+        e.call(0x3b522, stack=(torso + 12, angles[0], angles[1], 0, *offsets[1], 1))
         e.call(0x3b88b, stack=(gun + 12, angles[2], 0, 0, *gun_offset))
         e.call(0x1e400, eax=carrier)
         expected = [e.rs32(node + 60 + j * 4) for node in (body, torso, gun) for j in range(12)]
@@ -823,12 +895,12 @@ def projectile_contact_math(rep, rnd, n):
     e.uc.reg_write(UC_X86_REG_FPCW, e.r16(0xa4520))  # Watcom startup at 0x78159
     L = lib('msim')
     vec, vec4, vec6 = (ctypes.c_int32 * k for k in (3, 4, 6))
-    out = (ctypes.c_int32 * 9)()
+    out = (ctypes.c_int32 * 12)()
     L.shim_dos_contact_math.argtypes = [vec, vec, vec4, vec6, type(out)]
     obj, segment, box, frame = e.alloc(0x60), e.alloc(0x38), e.alloc(24), e.alloc(0x80)
     e.w16(obj, 0x200)
     e.w32(obj + 0x44, box)
-    for _ in range(n * 30):
+    for case in range(n * 30 + 1):
         p = [rnd.randint(-25000, 25000) for _ in range(3)]
         delta = [rnd.choice([0, 0, 1, -1, rnd.randint(-8000, 8000)]) for _ in range(3)]
         if not any(delta):
@@ -838,6 +910,12 @@ def projectile_contact_math(rep, rnd, n):
         radius = rnd.randint(50, 3000)
         center = [p[i] + round(delta[i] * scale) + rnd.randint(-radius, radius) for i in range(3)]
         bounds = [v for c in center for v in (c - radius // 2, c + radius // 2)]
+        if case == 0:
+            # CHEDSCN1 wall contact begins just inside the far Z face.
+            p, delta = [1724, 580, 7563], [-17, 0, -808]
+            center, radius = [4566, 3000, 5122], 4569
+            bounds = [1394, 7738, 0, 6000, 1950, 8294]
+            end = [p[i] + delta[i] for i in range(3)]
         for i, value in enumerate(center + [radius]):
             e.w32(obj + 0x34 + 4 * i, value)
         for i, value in enumerate(bounds):
@@ -850,6 +928,7 @@ def projectile_contact_math(rep, rnd, n):
         s = e.call(0x3a745, eax=obj, edx=segment)
         hit = e.call(0x1ec60, eax=obj, edx=segment)
         d = e.rs32(segment + 0x30) if hit else 0x7fffffff
+        normal = [e.rs32(0x95abc + 4 * i) if hit else 0 for i in range(3)]
         for i, offset in enumerate((0x76, 0x7a, 0x72)):
             e.w32(frame + offset, p[i])
             e.w32(frame + 0x1e + 4 * i, direction[i])
@@ -857,9 +936,29 @@ def projectile_contact_math(rep, rnd, n):
         # Only the unit bullet effect uses the backed X and Z (0x510c1).
         backed = [e.rs32(frame + 0x66), p[1], e.rs32(frame + 0x62)]
         L.shim_dos_contact_math(vec(*p), vec(*delta), vec4(*center, radius), vec6(*bounds), out)
-        dos = [length] + direction + [s, d] + backed
+        dos = [length] + direction + [s, d] + backed + normal
         rep.check(list(out) == dos, 'start %s step %s, sphere %s radius %d: DOS %s port %s' %
                   (p, delta, center, radius, dos, list(out)))
+
+@test
+def terrain_child_bounds(rep, rnd, n):
+    """DOS 0x1cfe0 splits odd and negative intervals without dropping integer positions."""
+    L = lib('msim')
+    e = emu()
+    bounds4 = ctypes.c_int32 * 4
+    result = bounds4()
+    parent, frame = e.alloc(24), e.alloc(0x100)
+    for _ in range(n * 5):
+        x, z = (rnd.randint(-100000, 100000) for _ in range(2))
+        bounds = [x, x + rnd.randint(10, 10000), z, z + rnd.randint(10, 10000)]
+        for offset, value in zip((0, 4, 16, 20), bounds):
+            e.w32(parent + offset, value)
+        for quadrant in range(4):
+            e.run(0x1cff2, 0x1d03e, eax=parent, edx=quadrant, ebp=frame)
+            dos = [s32(e.reg('esi')), *(e.rs32(frame + offset) for offset in (114, 126, 122))]
+            exists = L.shim_dos_terrain_child(bounds4(*bounds), quadrant, result)
+            rep.check(exists and dos == list(result), '%s quadrant %d: DOS %s port %s' %
+                      (bounds, quadrant, dos, list(result)))
 
 @test
 def projectile_obstruction(rep, rnd, n):
@@ -1467,10 +1566,12 @@ def dos_shared_rotations(rep, rnd, n):
 
 @test
 def player_scenery_shots(rep, rnd, n):
-    """Solid scenery stops a player shot and its aim ray with the camera looking either way."""
+    """Player shots stop at solid scenery. The eye ray uses the camera's selected detail."""
     out = (ctypes.c_int * 4)()
     lib('msim').shim_player_scenery_shots(out)
-    rep.check(list(out) == [4000, 2000, 4000, 2000], 'wall shot and aim distances: %s' % list(out))
+    # The DOS cross product yields -537834711 for the face normal.
+    # Its separately rounded plane products put contact one centimetre early.
+    rep.check(list(out) == [3999, -1, 3999, 1999], 'wall shot and aim distances: %s' % list(out))
 
 
 @test
@@ -1627,6 +1728,60 @@ def dos_volley_sound_order(rep, rnd, n):
         count = shim(pairs(*weapons), pairs(*ages), pairs(*shots), ticks, output)
         rep.check(sounded == list(output[:count]),
                   (weapons, ages, shots, ticks, sounded, list(output[:count])))
+
+
+@test
+def dos_pulse_repeat(rep, rnd, n):
+    """The last pulse tests the trigger inputs, and the repeat tests the selection and group inputs."""
+    e = emu()
+    ctrl, obj, inputs, slots, eye = (e.alloc(size) for size in (0x200, 0x200, 64, 1040, 12))
+    e.w32(ctrl, obj)
+    e.w32(ctrl + 0x54, slots)
+    e.w32(ctrl + 0xa0, 2)
+    e.w32(obj + 4, 1)
+    e.w32(obj + 0x4c, inputs)
+    e.w32(PLAYER, 0)
+    e.w32(0x9701c, eye)
+    for i in range(1, 10):
+        e.w32(slots + 104 * i + 4, -1)
+    e.stub(0x52620, lambda em: releases.append(em.reg('edx')) or 1)
+    e.stub(0x528b0)
+    e.stub(0x52d60)
+    e.stub(0x52a60)
+    e.stub(SND, pops=4)
+    e.stub(0x51000)
+    e.stub(0x40cf0, pops=4)
+
+    spec = 0x9ee58 + 27 * 88
+    refire, interval = e.r32(spec + 68), e.r32(spec + 72)
+    result = (ctypes.c_int * 4)()
+    shim = lib('combat').shim_dos_pulse_repeat
+    for state in (2, 3):
+        for selected in (0, 1):
+            for single in (0, 1):
+                for group_offset in (0, 0x27, 0x28, 0x29, 0x2a):
+                    ticks = rnd.randint(1, 10)
+                    age = (interval if state == 2 else refire) - ticks
+                    shots = 1 if state == 2 else 2
+                    e.w32(NOW, 200 + ticks)
+                    e.w32(TICKS, ticks)
+                    e.w32(ctrl + 0x10c, 0)
+                    e.w32(ctrl + 0xac, selected)
+                    e.w8(inputs + 0x25, single)
+                    for offset in range(0x27, 0x2b):
+                        e.w8(inputs + offset, int(offset == group_offset))
+                    for offset, value in ((4, 27), (8, state), (16, age if state == 2 else 200 - age),
+                                          (32, -1), (36, shots)):
+                        e.w32(slots + offset, value)
+                    releases = []
+                    e.call(0x52080, eax=ctrl)
+                    end = e.r32(slots + 8)
+                    timer = e.r32(slots + 16)
+                    if end == 3:
+                        timer = 200 + ticks - timer
+                    native = [end, timer, e.r32(slots + 36), len(releases)]
+                    shim(state, age, shots, selected, single, bool(group_offset), ticks, result)
+                    rep.check(native == list(result), (state, selected, single, group_offset, ticks, native, list(result)))
 
 
 @test
@@ -1833,6 +1988,30 @@ def dos_unit_bounce(rep, rnd, n):
         L.shim_dos_unit_bounce(vec(*pos), vec(*normal), radius, vec(*velocities[0]), vec(*velocities[1]), got)
         rep.check(list(got) == expected, 'radius %d normal %s: DOS %s port %s' %
                   (radius, normal, expected, list(got)))
+
+
+@test
+def dos_face_normal(rep, rnd, n):
+    """Check the scaled cross product and table-normalized face vector of 0x3a4b9."""
+    e = emu()
+    e.call(0x3aba0)
+    out = e.alloc(12)
+    in_type, out_type = ctypes.c_int32 * 9, ctypes.c_int32 * 3
+    shim = lib('msim').shim_dos_cross_normal
+    shim.argtypes = [in_type, out_type]
+    faces = [(1443, 0, 117, 915, 874, -1063, 1400, 0, -1400),
+             (0, 0, 0, 1, 0, 0, 1, 0, 1)]
+    for scale in (3, 30, 1300, 25000, 340000, 200000000):
+        faces.extend(tuple(rnd.randint(-scale, scale) for _ in range(9)) for _ in range(n))
+    for vertices in faces:
+        shift = s32(e.call(0x3a4b9, stack=(*vertices, out, out + 4, out + 8)))
+        want = [e.rs32(out + 4*i) for i in range(3)]
+        if want == [-1, -1, -1]:
+            continue
+        got = out_type()
+        got_shift = shim(in_type(*vertices), got)
+        rep.check((got_shift, list(got)) == (shift, want),
+                  f'{vertices}: DOS {shift} {want} port {got_shift} {list(got)}')
 
 
 @test
@@ -2461,6 +2640,46 @@ def manoeuvre_glide(rep, rnd, n):
 
 
 @test
+def dos_inverse_sine(rep, rnd, n):
+    """The arm pitch angle uses the original inverse sine lookup and interpolation."""
+    e = emu()
+    L = lib('ai')
+    L.shim_dos_asin.argtypes = [ctypes.c_int32]
+    inputs = [-536870913, -536870912, -3294177, -1, 0, 1, 3294177, 536870912, 536870913]
+    inputs.extend(rnd.randrange(-536870912, 536870913) for _ in range(n * 10))
+    for v in inputs:
+        dos = s32(e.call(0x3a8b7, eax=v))
+        port = L.shim_dos_asin(v)
+        rep.check(dos == port, (v, dos, port))
+
+
+@test
+def ai_descent_jets(rep, rnd, n):
+    """The DOS controller's descent brake holds its previous command between two velocity limits."""
+    e = emu()
+    L = lib('ai')
+    L.shim_dos_descent_jets.argtypes = [ctypes.c_int] * 5
+    unit, control, inputs = e.alloc(0x210), e.alloc(0x200), e.alloc(0x60)
+    e.w32(unit + 0x20, control)
+    e.w32(unit + 0x4c, inputs)
+    e.stub(0x5914e)
+    e.stub(0x49fa0)
+    for height in (500, 19999, 20000, 22000):
+        for velocity in (-1100000, -899860, -899859, -793993, -793992, 0):
+            for installed, fuel in ((0, 100), (1, -1), (1, 0), (1, 100)):
+                for held in (0, 1):
+                    e.w32(unit + 0x54, height)
+                    e.w32(control + 0xc0, fuel)
+                    e.w32(control + 0xec, installed)
+                    e.w32(control + 0xf8, velocity)
+                    e.w8(inputs + 0x1d, held)
+                    e.call(0x2dac0, eax=unit)
+                    dos = e.r8(inputs + 0x1d)
+                    port = L.shim_dos_descent_jets(height, velocity, installed, fuel, held)
+                    rep.check(dos == port, (height, velocity, installed, fuel, held, dos, port))
+
+
+@test
 def manoeuvre_jump_climb(rep, rnd, n):
     """DOS jump attack keeps separate manoeuvre and jet phase deadlines."""
     e = emu()
@@ -2677,6 +2896,7 @@ def patrol_sweep(rep, rnd, n):
         for k in range(1, frames):
             if thr[k] is None: thr[k] = thr[k - 1]
         torso0 = rnd.choice([0, 5, -45, 45, 40]) * 0x10000
+        limit = (180, 60, 15)[run % 3] * 0x10000
         dir0 = rnd.randint(0, 1)
         now = 1000; due = now + rnd.randint(-20, 64)
         u = e.alloc(0x200); inp = e.alloc(0x40)
@@ -2685,11 +2905,13 @@ def patrol_sweep(rep, rnd, n):
         for k in range(frames):
             now += ticks[k]
             e.w32(NOW, now); e.w32(inp + 8, thr[k])
+            # The intervening controller at 0x28034/0x2805a clamps the stored input.
+            e.w32(inp + 4, max(-limit, min(limit, e.rs32(inp + 4))))
             e.call(0x24710, eax=u)
             dos.append(s32(e.r32(inp + 4)) / 65536.0)
         out = (F * frames)()
         L.shim_patrol_seq(frames, (F * frames)(*ticks), (F * frames)(*[t / 1024.0 for t in thr]), out,
-                          1 if dir0 else -1, F(torso0 / 65536.0), F(float(due - 1000)))
+                          1 if dir0 else -1, F(torso0 / 65536.0), F(float(due - 1000)), F(limit / 65536.0))
         bad = [k for k in range(frames) if abs(out[k] - dos[k]) > 1e-3]
         rep.check(not bad, 'run %d: first differing frame %s dos %s port %s' %
                   (run, bad[0] if bad else '-', dos[bad[0]] if bad else '-', out[bad[0]] if bad else '-'))

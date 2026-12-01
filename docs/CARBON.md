@@ -142,7 +142,7 @@ checkerboard phase. Set `MW2_GL12_EXACT_DOS=1` for the desktop OpenGL backend's 
 coverage, which generate many more vertices. A fixed 4:3 resolution already matching the drawable renders
 straight to the window. The drop screen uses one background and separate small spinner textures.
 
-Set `MW2_GL12_TIMING=1` in `mw2.env` to append the OpenGL renderer, drawable format, FPS and frame timings to
+In a development build, set `MW2_GL12_TIMING=1` in `mw2.env` to append the OpenGL renderer, drawable format, FPS and frame timings to
 `MW2-Perf.log` beside the Classic app. The report splits time between simulation, world rendering, the HUD and
 the buffer swap.
 

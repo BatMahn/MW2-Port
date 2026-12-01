@@ -74,7 +74,7 @@ void ai_init(ai_mind *m, int order_prog)
     m->progs[0] = AIP_DEFLT;
     m->progs[1] = order_prog;
     m->progs[2] = -1;
-    m->sweep_dir = 1;
+    m->sweep_dir = ai_dos_int ? -1 : 1;   /* DOS 0x24779 starts with +0x17a cleared. */
     m->man = m->prev_man = m->forced_man = -1;
     m->flank_slot = -1;
     m->tgt = m->event_who = m->post_who = -2;
@@ -337,8 +337,11 @@ static int flank_pick(ai_mind *m, float rel, const int *own, const int *tgt)
  * ticks (0x20 with the throttle on) the torso +-5 degrees the way +0x17a says, turning round past 45; the due time is
  * first pulled in to now + the interval, and after a step it is now + the interval (no catching up). The port had
  * accumulated the ticks (several steps in a long frame, none pulled in) and swept vehicles too */
-static void patrol_sweep_dos(ai_mind *m, float thr, float ticks)
+static void patrol_sweep_dos(ai_mind *m, float thr, float ticks, float limit)
 {
+    /* 0x28034 and 0x2805a clamp the input that the next sweep increments.
+     * A 15-degree torso stays at its stop instead of reversing at 50 degrees. */
+    if (limit > 0.0f && limit < 360.0f) m->torso = fmaxf(-limit, fminf(limit, m->torso));
     float iv = thr != 0.0f ? 32.0f : 64.0f;
     m->sweep_ticks -= ticks;
     if (m->sweep_ticks > iv) m->sweep_ticks = iv;
@@ -554,10 +557,10 @@ static float closing(ai_mind *m, float d, float ticks)
 
 /* a manoeuvre ends (0x1001f500; DOS 0x2ced0, also from the attack state's exit 0x22b05): 1 drops its own points
  * (DOS 0x233b0) and frees its slot; 7 and 12 drop their own points (DOS); the reverse / jets inputs off */
-static void end_manoeuvre(ai_mind *m, const ai_view *v)
+static void end_manoeuvre(ai_mind *m, int *flank_slots)
 {
     if (ai_dos_int && (m->man == 1 || m->man == 7 || m->man == 12)) ai_waypoint_drop(m);
-    if (m->man == 1 && m->flank_slot >= 0 && v->flank_slots) v->flank_slots[m->flank_slot]--;
+    if (m->man == 1 && m->flank_slot >= 0 && flank_slots) flank_slots[m->flank_slot]--;
     m->flank_slot = -1;
     m->prev_man = m->man;
     m->man = -1;
@@ -567,11 +570,23 @@ static void end_manoeuvre(ai_mind *m, const ai_view *v)
     m->man_phase = 0;
 }
 
-void ai_dos_attack_exit(ai_mind *m)
+void ai_dos_attack_exit(ai_mind *m, int *flank_slots)
 {
+    if (m->man >= 0) end_manoeuvre(m, flank_slots);
     /* DOS 0x22b0d clears the steering and both aiming inputs on attack exit. */
     m->turn = 0;
     m->twist_demand = m->pitch_demand = 0;
+}
+
+static int descent_jets(const ai_view *v, int held)
+{
+    /* DOS 0x2dac0. The two thresholds leave the existing input held in between. */
+    if (v->jets_installed && v->jet_fuel >= 0 && v->world_height < 20000.0f) {
+        const double vy = (double)v->vertical_speed * 65536.0;
+        if (vy < -899859.3) return 1;
+        if (vy > -793993) return 0;
+    }
+    return held;
 }
 
 /* one attack manoeuvre step (engine 0x1001ea40 / 0x1001f950...): sets the throttle range R
@@ -591,7 +606,8 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R,
         /* 0x2c5cf starts the manoeuvre and returns; its first step runs on the following update. */
         if (ai_dos_int) return 0;
     }
-    m->jet = 0;
+    m->jet = ai_dos_int && (m->man <= 3 || m->man == 7 || m->man == 8 || m->man == 12)
+           ? descent_jets(v, was_jet) : 0;
     m->jet_forward = 0;
     m->jet_back = 0;
     m->man_ticks += ticks;
@@ -708,13 +724,7 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R,
                 m->man_phase_ticks += ticks;
                 if (m->man_phase_ticks > 182.0f) m->man_phase = 2; else m->jet = 1;
             } else {
-                /* 0x2dac0 applies descent braking with hysteresis to the held jet input. */
-                m->jet = was_jet;
-                if (v->jets_installed && v->jet_fuel >= 0 && v->world_height < 20000.0f) {
-                    double vy = (double)v->vertical_speed * 65536.0;
-                    if (vy < -899859.3) m->jet = 1;
-                    else if (vy > -793993) m->jet = 0;
-                }
+                m->jet = descent_jets(v, was_jet);
                 done = v->grounded;
             }
             break;
@@ -780,7 +790,11 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R,
         break;
     }
     case 8:  *R = -1.0f; if (v->contact) done = 1; break;   /* 0x1001fc00: full reverse, ends on contact (+0xa4) */
-    case 10: *R = -1.0f; break;                              /* 0x1001ff70: full reverse until the time limit */
+    case 10:
+        *R = -1.0f;
+        /* DOS 0x2d94e probes only when the reverse input is clear. */
+        if (ai_dos_int && !m->reverse && v->dos_avoid) *avoiding = v->dos_avoid(v->avoid_context, v->enemy_bearing);
+        break;
     case 11: *R = 0; m->jet = 1; break;                      /* 0x1001fe10: sidestep on the jets, 362 ticks */
     case 12:
         if (ai_dos_int) {   /* DOS MW2.EXE 0x2d990: every 0x5b0 ticks (+0x176) with the target beyond 150 m (+0xc0 > 0x3a98) the own
@@ -831,7 +845,7 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R,
     }
     if (ai_dos_int) { if (m->cls == 1 && v->contact && !m->reverse && !m->jump_man && m->man != 10) done = 1; }   /* DOS 0x2c587 -> 0x2e820: class 1 only */
     else if (v->contact && !m->reverse && !jumping && m->man != 10) done = 1;   /* 0x10020e00 */
-    if (done || m->man_ticks >= m->man_limit || m->forced_man != -1) end_manoeuvre(m, v);
+    if (done || m->man_ticks >= m->man_limit || m->forced_man != -1) end_manoeuvre(m, v->flank_slots);
     return 1;
 }
 
@@ -925,15 +939,18 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
                 int next = r->next_state;
                 /* DOS 0x2334f: following your own group's leader means idle if you lead it. */
                 if (ai_dos_int && next == AI_FOLLOW && r->ref == 0x2201 && v->is_leader) next = AI_IDLE;
-                if (ai_dos_int && allowed) {
-                    m->counter = 0;   /* DOS 0x21750 -> 0x232c0: clear the saved slot */
-                    if (next == AI_IDLE) m->throttle = 0;   /* DOS 0x22d44 clears the input on entry. */
-                }
+                if (ai_dos_int && allowed) m->counter = 0;   /* DOS 0x21750 -> 0x232c0: clear the saved slot */
                 if (next != m->state && allowed) {
                     int from = m->state;
                     m->state = next;
                     if (m->state == AI_TARGET || m->state == AI_ATTACK) m->target = 1;
                     else if (m->state != AI_GODIRECT) m->target = 0;
+                    /* 0x21d80 resolves 0x2100 to the scenario's navigation point. */
+                    if (ai_dos_int && m->state == AI_GODIRECT && r->ref == 0x2100) {
+                        m->target = 0;
+                        m->to_navref = 0;
+                        m->node_tgt = v->dos_return_target;
+                    }
                     if (m->state == AI_GODIRECT && r->cond_ref == 0x2101 && r->ref == 0x25) { m->to_navref = 1; m->target = 0; }
                     if (from == AI_TARGET && m->state == AI_GODIRECT) m->target = m->to_navref ? 0 : m->target;
                     if (m->state == AI_TARGET) {   /* entry 0x10013790 case 2: next fire decision rand(10) x 22 ticks on; leaving
@@ -950,24 +967,27 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
     m->rule_fired = fired;
     if (m->state != AI_GODIRECT) m->to_navref = 0;
     if (!v->has_enemy && (m->state == AI_TARGET || m->state == AI_ATTACK) && !fired) { m->entered = 1; m->entered_from = m->state; m->state = m->prev_state; m->target = 0; }
-    if (ai_dos_int && was_attacking && m->state != AI_ATTACK) ai_dos_attack_exit(m);
+    if (ai_dos_int && m->entered && m->state == AI_IDLE) m->throttle = 0;   /* DOS 0x22d44 clears the input on entry. */
+    if (ai_dos_int && was_attacking && m->state != AI_ATTACK) ai_dos_attack_exit(m, v->flank_slots);
     if (m->state != AI_ATTACK && m->man >= 0) {
-        if (ai_dos_int) end_manoeuvre(m, v);   /* the attack state's exit (DOS 0x22b05 -> 0x2ced0) */
+        if (ai_dos_int) end_manoeuvre(m, v->flank_slots);
         else { m->prev_man = m->man; m->man = -1; m->reverse = 0; m->jet_side = 0; }
     }
-    if (m->state != AI_ATTACK) m->jet = 0;
+    if (!ai_dos_int && m->state != AI_ATTACK) m->jet = 0;
     m->wants_fire = 0;
     m->dos_fire_at_waypoint = 0;
     if (!ai_dos_int) m->next_fire -= ticks;
     if (fired) return;   /* the state's movement runs only when no rule fired (0x10011c50) */
     if (ai_dos_int && m->state == AI_IDLE) return;   /* DOS 0x224d0 leaves steering and drive inputs alone. */
+    if (ai_dos_int && m->state != AI_ATTACK && m->state >= AI_TARGET && m->state <= AI_GODIRECT)
+        m->jet = descent_jets(v, m->jet);   /* 0x2251b, before writing the new navigation inputs. */
 
     /* movement per state (engine 0x100130f0) */
     {
         float want = v->heading, dist = 0, R = 10000.0f, thr = 0, err, turn0;
         int moving = 1, full_attack = 0, engaged, active_man = -1, avoiding = 0, steer_jump_climb = 0;
         int face_target = 0;
-        float weave = 0;
+        float weave = 0, turn_jet_bearing = v->enemy_bearing;
         switch (m->state) {
         case AI_TARGET:
             if (!v->has_enemy) { moving = 0; break; }
@@ -982,32 +1002,29 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
             if (!ai_dos_int) active_man = m->man;
             face_target = ai_dos_int && active_man == 1 && m->flank_face;
             if (m->state != AI_ATTACK) { moving = 0; break; }   /* fled (forced -2) */
-            /* 0x10020950: skilled pilots jump to turn when the target is outside the torso arc */
-            if (v->pilot_level < 4 && m->man != 10 && m->man != 4 && m->man != 5 && m->man != 9 && m->man != 11) {
-                /* every tick: the target outside the torso arc -> jets on if heat < 20 with fuel (0x10020a30(0x14));
-                 * back inside -> off (the jump manoeuvres excepted, +0x196). Fuel is not re-checked while on. */
-                float off = fabsf(wrap180(v->enemy_bearing - v->heading));
-                float lim = v->twist_limit > 0 ? v->twist_limit : 90.0f;
-                if (ai_dos_int) {
-                    /* DOS MW2.EXE 0x2e300: switched only while standing (+0x78) - a turn jump lasts until the landing - and
-                     * not switched off while the manoeuvre is a jump (+0x190) */
-                    if (lim < 360.0f && off >= lim) { if (!m->turn_jet && jets_ok(v, 20.0f) && v->grounded) m->turn_jet = 1; }
-                    else if (v->grounded && !m->jump_man) m->turn_jet = 0;
-                } else
-                if (lim < 360.0f && off >= lim) { if (!m->turn_jet && jets_ok(v, 20.0f)) m->turn_jet = 1; }
-                else m->turn_jet = 0;
-                if (m->turn_jet) m->jet = 1;
-            }
-            if (dist < 0) {   /* manoeuvres 1 / 7: steer to the slot point */
+            if (dist < 0 || face_target) {   /* manoeuvres 1 / 7: steer to the slot point */
                 float fx = m->flank_x - v->self_x, fz = m->flank_z - v->self_z;
                 if (ai_dos_int) {
                     int32_t x = (int32_t)lroundf(fx), z = (int32_t)lroundf(fz);
-                    dist = (float)dos_level_distance(x, z);
-                    want = (float)dos_atan2(x, z) / 65536.0f;
+                    turn_jet_bearing = (float)dos_atan2(x, z) / 65536.0f;
+                    if (!face_target) {
+                        dist = (float)dos_level_distance(x, z);
+                        want = turn_jet_bearing;
+                    }
                 } else {
                     dist = sqrtf(fx * fx + fz * fz);
                     want = atan2f(fx, fz) * 180.0f / 3.14159265f;
                 }
+            }
+            /* 0x10020950: skilled pilots jump to turn when the target is outside the torso arc */
+            if (!ai_dos_int && v->pilot_level < 4 && m->man != 10 && m->man != 4 && m->man != 5 && m->man != 9 && m->man != 11) {
+                /* every tick: the target outside the torso arc -> jets on if heat < 20 with fuel (0x10020a30(0x14));
+                 * back inside -> off (the jump manoeuvres excepted, +0x196). Fuel is not re-checked while on. */
+                float off = fabsf(wrap180(v->enemy_bearing - v->heading));
+                float lim = v->twist_limit > 0 ? v->twist_limit : 90.0f;
+                if (lim < 360.0f && off >= lim) { if (!m->turn_jet && jets_ok(v, 20.0f)) m->turn_jet = 1; }
+                else m->turn_jet = 0;
+                if (m->turn_jet) m->jet = 1;
             }
             if (R < 0) {
                 R = ai_dos_int && active_man == 6 ? 0.0f : 10000.0f;
@@ -1043,7 +1060,7 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
          * +0 = -elevation, 0x100135a0 / 0x100135d0: clamped to +-180 / +-60); patrol sweep otherwise (0x10014ff0) */
         engaged = (m->state == AI_TARGET || m->state == AI_ATTACK || (m->state == AI_GODIRECT && m->target)) && v->has_enemy;
         if (ai_dos_int) {   /* DOS 0x225be / 0x225f4 -> 0x24710: moving or not, with the throttle input of the last tick */
-            if (m->state >= AI_FOLLOW && m->state <= AI_GODIRECT && m->cls == 1) patrol_sweep_dos(m, m->throttle, ticks);
+            if (m->state >= AI_FOLLOW && m->state <= AI_GODIRECT && m->cls == 1) patrol_sweep_dos(m, m->throttle, ticks, v->twist_limit);
             else m->torso = 0;
         }
         if (engaged) {
@@ -1068,7 +1085,9 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
                 unsigned r = ai_rand(m, (unsigned)(v->skill > 0 ? v->skill : 1) + 1u);
                 if (ai_dos_int) m->dos_next_fire = v->dos_clock + (int)r * 22;
                 else m->next_fire = (float)(r * 22u);
-                if (fabsf(aim - m->twist) < 10.0f && (v->enemy_is_player || ai_rand(m, 3) == 0) && r == 0) m->wants_fire = 1;
+                /* 0x2e8c2 compares only the target index, excluding the kind bits. */
+                int skip_gate = v->enemy_is_player || (ai_dos_int && v->dos_first_thing);
+                if (fabsf(aim - m->twist) < 10.0f && (skip_gate || ai_rand(m, 3) == 0) && r == 0) m->wants_fire = 1;
             }
         } else {
             m->twist_demand = (m->state >= AI_FOLLOW && m->state <= AI_GODIRECT) ? m->torso : 0;
@@ -1083,7 +1102,7 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
         turn0 = m->turn;   /* as the manoeuvre left it (a start may have zeroed it) */
         err = wrap180(want - v->heading);
         m->turn = ai_nav_turn(err);   /* the DOS edition: whole degrees (DOS 0x229e0, from 0x2c472 / 0x2d230..0x2d3d8) */
-        if (active_man == 3 && !avoiding) m->turn += 450.0f * weave;
+        if (!ai_dos_int && active_man == 3 && !avoiding) m->turn += 450.0f * weave;
         if (active_man == 11) m->turn = ai_dos_int ? turn0 : 0.0f;   /* DOS 0x2c3f7 leaves the turn input alone */
         /* in attack only the manoeuvre handlers steer (0x100130f0 has no state-3 case): 4 (0x1001fdd0), 5 (0x1001fe30), 11
          * (0x1001fe10) and 9 outside phase 1 (0x1001fcc0) do not, nor a tick without a manoeuvre (one just ended,
@@ -1106,7 +1125,6 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
                  * 0 (0x2d221), 7 and 12 call it BEFORE the steering 0x229e0 writes this tick's turn; 1, 2 / 3 and 6 after
                  * it, 3 before its weave is added (the GBL port's audit; MW2.EXE the same code) */
                 if (m->state != AI_ATTACK || active_man == 0 || active_man == 7 || active_man == 12) tt = turn0;
-                else if (active_man == 3) tt = m->turn - 450.0f * weave;
             }
             if (ti != 0 && (int)(fabsf(tt) * 65536.0f) >> 16 > 0x2d) {
                 ti = (0x4000000 - (int)((double)(int)(fabsf(tt) * 65536.0f) * (2.0 / 3.0))) >> 16;
@@ -1125,7 +1143,10 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
          * 0x2d1c0 / 0x2d200: 0x66 = 102 / 1024) */
         if ((active_man == 0 || (!ai_dos_int && active_man == 1)) && thr <= 0 && fabsf(err) > 5.0f) thr = 102.0f / 1024.0f;
         if (m->state == AI_FLEE) thr = 1.0f;
-        if (avoiding) { m->turn = turn0; thr = m->throttle; }
+        if (avoiding) {
+            m->turn = turn0;
+            if (active_man != 10) thr = m->throttle;   /* DOS 0x2d97e still writes full throttle. */
+        }
         if (ai_dos_int && active_man == 1) {
             /* 0x2d307 latches the facing phase after steering to the waypoint. The
              * target becomes the steering reference on the following update. */
@@ -1143,7 +1164,24 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
                 if (dos_level_distance(x, z) > 4500) m->flank_face = 0;
             }
         }
+        /* 0x2e300 reads the current movement reference, including the flank
+         * waypoint while the legs turn toward the enemy. The facing phase
+         * skips the jet check once it can aim within five degrees (0x2d350). */
+        if (ai_dos_int && m->state == AI_ATTACK && v->pilot_level < 4 && v->grounded &&
+            active_man >= 0 && active_man != 4 && active_man != 5 && active_man != 9 &&
+            active_man != 10 && active_man != 11 && (!v->dos_avoid_side || !*v->dos_avoid_side) &&
+            !(face_target && fabsf(err) <= 5.0f)) {
+            float limit = v->twist_limit > 0 ? v->twist_limit : 90.0f;
+            if (fabsf(wrap180(turn_jet_bearing - v->heading)) >= limit) {
+                if (jets_ok(v, 20.0f)) m->jet = 1;
+            } else if (!m->jump_man) m->jet = 0;
+        }
         m->throttle = thr;
+        /* 0x2c362 checks avoidance again after writing the base steering and
+         * throttle. A clear probe can leave a remembered obstacle, which the
+         * second call reports until the next scheduled probe. */
+        if (ai_dos_int && active_man == 3 && (!v->dos_avoid || !v->dos_avoid(v->avoid_context, want)))
+            m->turn += 450.0f * weave;
         /* patrol / scouting torso sweep (0x10014ff0) */
         if (ai_dos_int) {
             /* (swept before the steering: patrol_sweep_dos) */
