@@ -638,7 +638,7 @@ static int dos_gouraud_spans(const wv *v0, int lev)
 {
     const float g = ((float)lev + 1.0f) / 16.0f;
     const int vpo_x = (int)G.F.u_vpo[0], vpo_y = (int)G.F.u_vpo[1], vph = (int)G.F.u_vp[1];
-    const int near = G.F.u_dos_near, inset = near > 0;
+    const int near_depth = G.F.u_dos_near, inset = near_depth > 0;
     const int s0 = (inset ? abs(v0->texsel) : v0->texsel) - 1;
     const int xmin = G.vp[0], xmax = xmin + G.vp[2];
     const int ybase = vph - 1 + vpo_y;
@@ -657,7 +657,7 @@ static int dos_gouraud_spans(const wv *v0, int lev)
             dos_camera_point(w3, cam[n]);
             cam[n][3] = (int)floorf((dos_vf(b + c, 7) + dos_vf(b + c, 6) * g) * 65536.0f + 0.5f);
             if (inset) {
-                if (cam[n][2] < near) clipped = 1;
+                if (cam[n][2] < near_depth) clipped = 1;
             } else {
                 q4[0] = w3[0]; q4[1] = w3[1]; q4[2] = w3[2]; q4[3] = 1.0f;
                 mat4v(G.F.u_mvp, q4, cl);
@@ -674,16 +674,16 @@ static int dos_gouraud_spans(const wv *v0, int lev)
     if (!inset) m = n;
     for (i = 0; inset && i <= n && n >= 3; i++) {
         const int *a = cam[(i + n - 1) % n], *b = cam[i % n];
-        const int a_behind = inset && a[2] < near, b_behind = inset && b[2] < near;
+        const int a_behind = inset && a[2] < near_depth, b_behind = inset && b[2] < near_depth;
         if (i > 0 && a_behind != b_behind) {
             const int *lo = a_behind ? a : b, *hi = a_behind ? b : a;
-            const int span = hi[2] - lo[2], step = near - lo[2];
-            int point[3] = {0, 0, near};
+            const int span = hi[2] - lo[2], step = near_depth - lo[2];
+            int point[3] = {0, 0, near_depth};
             if (m >= 20) return 0;
             for (int axis = 0; axis < 2; axis++)
                 point[axis] = lo[axis] + (int)(((int64_t)hi[axis] - lo[axis]) * step / span);
             dos_screen_point(point, V[m]);
-            depth[m] = near;
+            depth[m] = near_depth;
             CF[m++] = lo[3] + (int)(((int64_t)hi[3] - lo[3]) * step / span);
         }
         if (i < n && !b_behind) {
@@ -713,7 +713,7 @@ static int dos_gouraud_spans(const wv *v0, int lev)
             for (i = 0; i < m; i++) {
                 X[n] = 2.0f * ((float)V[i][0] + 0.5f) / G.F.u_vp[0] - 1.0f;
                 Y[n] = 1.0f - 2.0f * ((float)V[i][1] + 0.5f) / G.F.u_vp[1];
-                Z[n] = 1.0f - 2.0f * (float)near / (float)depth[i];
+                Z[n] = 1.0f - 2.0f * (float)near_depth / (float)depth[i];
                 n++;
             }
         } else {

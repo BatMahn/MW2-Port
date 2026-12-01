@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.29 (2026-12-01)
+
+- **Windows legacy build.** Fix a name collision with the MinGW Windows headers so the 32-bit OpenGL renderer builds with DOS missile-camera clipping. This release carries forward the [v2.28 DOS parity changes](https://github.com/BatMahn/MW2-Port/releases/tag/v2.28).
+
 ## v2.28 (2026-12-01)
 
 - **DOS AI and formations.** Preserve target assignments when a squadmate is already engaging the attacker, resume interrupted navigation orders when a target is destroyed, and steer from the formation leader's last placed position. Restore patrol torso sweeps, obstacle memory, attack weaving, reverse movement, and the timing of descent and flank jets. These fixes cover the approaches in Silver Staff, Plum Wine, Bronze Anvil, Arkham Bridge, and Instant Action.
