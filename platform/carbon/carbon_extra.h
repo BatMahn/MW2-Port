@@ -53,7 +53,7 @@ void CFRelease(const void *cf);
 
 /* --- QuickTime Music (QuickTimeMusic.h; C calls) */
 typedef ComponentInstance NoteAllocator;
-typedef struct OpaqueNoteChannel *NoteChannel;
+typedef long NoteChannel;
 typedef struct ToneDescription {
     OSType synthesizerType;
     Str31 synthesizerName;

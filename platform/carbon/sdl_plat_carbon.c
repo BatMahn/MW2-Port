@@ -5,8 +5,8 @@
  *  - windows: NewCWindow; fullscreen through AGL (aglSetFullScreen): the display switched to 640x480, 800x600 or
  *    1024x768 when the window's GL context is made, restored when it goes (no switching mid-mission yet)
  *  - OpenGL: AGL on the window's port; OpenGL and AGL loaded by name at start (Mac OS 9: the OpenGLLibrary / AGL code
- *    fragments through CFM; Mac OS X: OpenGL.framework / AGL.framework through CFBundle, their Mach-O entry points
- *    wrapped in CFM transition vectors), so the build links neither
+ *    fragments through CFM; Mac OS X: OpenGL.framework / AGL.framework through Core Foundation's CFM interface),
+ *    so the build links neither
  *  - input: WaitNextEvent for clicks, text and quit; GetKeys diffed every pump for key down / up by Mac virtual key code
  *    (as SDL's Cocoa backend maps them); GetGlobalMouse for the position and motion. Relative mouse: Mac OS X warps the
  *    cursor back (CGWarpMouseCursorPosition) and reads CGGetLastMouseDelta; Mac OS 9 has no warp in Carbon - motion
@@ -83,30 +83,26 @@ uint64_t plat_ticks_us(void)
 }
 void plat_delay_ms(uint32_t ms)
 {
-    uint64_t end = plat_ticks_us() + (uint64_t)ms * 1000u;
+    uint64_t end = plat_ticks_us() + (uint64_t)ms * 1000u, now;
     EventRecord ev;
-    while (plat_ticks_us() < end) {
-        if (ms >= 17) EventAvail(0, &ev);   /* (lets the system breathe on Mac OS 9's cooperative scheduler) */
+    while ((now = plat_ticks_us()) < end) {
+        /* Leave queued input for plat_pump. A classic Toolbox tick is about 16.6 ms. */
+        if (end - now >= 16000) WaitNextEvent(0, &ev, 1, NULL);
     }
 }
 
 /* ------------------------------------------------------------------------------------------- loading by name */
-/* Mac OS X: a CFBundle's function wrapped in a transition vector (code, TOC) so CFM code can call it */
-static void *tvector(void *machfn)
-{
-    void **tv;
-    if (!machfn) return NULL;
-    tv = (void **)NewPtr(2 * sizeof(void *));
-    if (!tv) return NULL;
-    tv[0] = machfn; tv[1] = NULL;
-    return tv;
-}
 static CFBundleRef bundle(const char *path)
 {
     CFStringRef s = CFStringCreateWithCString(NULL, path, kCFStringEncodingMacRoman);
-    CFURLRef u = CFURLCreateWithFileSystemPath(NULL, s, kCFURLPOSIXPathStyle, true);
-    CFBundleRef b = CFBundleCreate(NULL, u);
-    CFRelease(u); CFRelease(s);
+    CFURLRef u;
+    CFBundleRef b;
+    if (!s) return NULL;
+    u = CFURLCreateWithFileSystemPath(NULL, s, kCFURLPOSIXPathStyle, true);
+    CFRelease(s);
+    if (!u) return NULL;
+    b = CFBundleCreate(NULL, u);
+    CFRelease(u);
     if (b && !CFBundleLoadExecutable(b)) { CFRelease(b); b = NULL; }
     return b;
 }
@@ -116,39 +112,49 @@ static void *bundle_fn(CFBundleRef b, const char *name)
     void *f;
     if (!b) return NULL;
     s = CFStringCreateWithCString(NULL, name, kCFStringEncodingMacRoman);
+    if (!s) return NULL;
     f = CFBundleGetFunctionPointerForName(b, s);
     CFRelease(s);
-    return tvector(f);
+    /* The CFM CoreFoundation import returns a callable pointer (Apple QA1188). */
+    return f;
 }
 /* Mac OS 9: a symbol of one of the system's code fragments */
-static void *fragment_fn(const char *lib, const char *name)
+static void *fragment_fn(const char *name)
 {
-    Str63 l;
+    static const char *const libs[] = {"OpenGLLibrary", "AGL", "OpenGLUtility"};
+    static CFragConnectionID connections[sizeof libs / sizeof libs[0]];
+    static int opened[sizeof libs / sizeof libs[0]];
     Str255 n;
-    CFragConnectionID c;
-    Ptr main_addr, sym = NULL;
-    Str255 errname;
-    CFragSymbolClass cls;
-    l[0] = (unsigned char)strlen(lib); memcpy(l + 1, lib, l[0]);
-    if (GetSharedLibrary(l, kPowerPCCFragArch, kReferenceCFrag, &c, &main_addr, errname) != noErr) return NULL;
-    n[0] = (unsigned char)strlen(name); memcpy(n + 1, name, n[0]);
-    if (FindSymbol(c, n, &sym, &cls) != noErr) return NULL;
-    return sym;
+    n[0] = (unsigned char)strlen(name);
+    memcpy(n + 1, name, n[0]);
+    for (size_t k = 0; k < sizeof libs / sizeof libs[0]; k++) {
+        Ptr sym;
+        CFragSymbolClass cls;
+        if (!opened[k]) {
+            Str63 l;
+            Str255 errname;
+            Ptr main_addr;
+            l[0] = (unsigned char)strlen(libs[k]);
+            memcpy(l + 1, libs[k], l[0]);
+            opened[k] = GetSharedLibrary(l, kPowerPCCFragArch, kReferenceCFrag, &connections[k], &main_addr, errname) == noErr ? 1 : -1;
+        }
+        if (opened[k] > 0 && FindSymbol(connections[k], n, &sym, &cls) == noErr) return sym;
+    }
+    return NULL;
 }
 static void *gl_fn(const char *name)
 {
     static CFBundleRef gl, agl;
-    static const char *const libs[] = {"OpenGLLibrary", "AGL", "OpenGLUtility", NULL};
-    int k;
+    static int loaded;
     void *f;
-    if (is_osx()) {
-        if (!gl) gl = bundle("/System/Library/Frameworks/OpenGL.framework");
-        if (!agl) agl = bundle("/System/Library/Frameworks/AGL.framework");
-        f = bundle_fn(name[0] == 'a' ? agl : gl, name);
-        return f ? f : bundle_fn(name[0] == 'a' ? gl : agl, name);
+    if (!is_osx()) return fragment_fn(name);
+    if (!loaded) {
+        gl = bundle("/System/Library/Frameworks/OpenGL.framework");
+        agl = bundle("/System/Library/Frameworks/AGL.framework");
+        loaded = 1;
     }
-    for (k = 0; libs[k]; k++) if ((f = fragment_fn(libs[k], name)) != NULL) return f;
-    return NULL;
+    f = bundle_fn(name[0] == 'a' ? agl : gl, name);
+    return f ? f : bundle_fn(name[0] == 'a' ? gl : agl, name);
 }
 
 /* ----------------------------------------------------------------------------------------------------- AGL */
@@ -198,7 +204,7 @@ static int agl_load(void)
 /* ------------------------------------------------------------------------------------------------------ windows */
 /* fullscreen: AGL's own (aglSetFullScreen) - the display switched to the window's size when its context is made, and
  * back when the context goes; the window itself stays as the event target */
-struct plat_window { WindowPtr w; int width, height, fullscreen, fs_active; Rect saved; AGLContext ctx; };
+struct plat_window { WindowPtr w; int width, height, fullscreen, fs_active, fs_suspended; AGLContext ctx; };
 static plat_window *g_win;
 
 static Rect screen_rect(void)
@@ -235,6 +241,7 @@ plat_window *plat_window_create(const char *title, int w, int h, int fullscreen,
 void plat_window_destroy(plat_window *w)
 {
     if (!w) return;
+    if (w->fullscreen && g_win == w) ShowMenuBar();
     DisposeWindow(w->w);
     if (g_win == w) g_win = NULL;
     free(w);
@@ -264,8 +271,28 @@ void plat_window_show(plat_window *w, int show)
 {
     if (show) {
         g_win = w;
-        if (!w->fs_active) { ShowWindow(w->w); SelectWindow(w->w); }
+        SetPortWindowPort(w->w);
+        if (w->fs_suspended && p_aglSetFullScreen(w->ctx, w->width, w->height, 0, 0)) {
+            w->fs_active = 1;
+            w->fs_suspended = 0;
+        }
+        if (!w->fs_active && !w->fs_suspended) {
+            if (w->fullscreen) HideMenuBar();
+            ShowWindow(w->w);
+            SelectWindow(w->w);
+        }
     } else {
+        if (w->fs_active) {
+            if (g_current_ctx == w->ctx) {
+                p_aglSetCurrentContext(NULL);
+                g_current_ctx = NULL;
+            }
+            if (p_aglSetDrawable(w->ctx, NULL)) {
+                w->fs_active = 0;
+                w->fs_suspended = 1;
+            }
+        }
+        if (w->fullscreen) ShowMenuBar();
         HideWindow(w->w);
         if (g_win == w) g_win = NULL;
     }
@@ -273,50 +300,62 @@ void plat_window_show(plat_window *w, int show)
 int plat_window_focused(plat_window *w) { return w->fs_active ? g_win == w : FrontWindow() == w->w; }
 
 /* ----------------------------------------------------------------------------------------------------- OpenGL */
-void *plat_gl_create(plat_window *w)
+void *plat_gl_create(plat_window *w, int depth)
 {
-    static const long attr16[] = {AGL_RGBA, AGL_DOUBLEBUFFER, AGL_DEPTH_SIZE, 16, AGL_ACCELERATED, AGL_NO_RECOVERY, AGL_NONE};
-    static const long attr24[] = {AGL_RGBA, AGL_DOUBLEBUFFER, AGL_DEPTH_SIZE, 24, AGL_ACCELERATED, AGL_NO_RECOVERY, AGL_NONE};
-    /* fullscreen: a 16-bit display first (half the frame buffers' video memory - the art is from 6-bit-a-channel VGA
-     * palettes), the depth buffer at 24 bits where the card has it */
-    static const long fs16c24[] = {AGL_RGBA, AGL_DOUBLEBUFFER, AGL_FULLSCREEN, AGL_PIXEL_SIZE, 16, AGL_DEPTH_SIZE, 24, AGL_ACCELERATED, AGL_NO_RECOVERY, AGL_NONE};
-    static const long fs16c16[] = {AGL_RGBA, AGL_DOUBLEBUFFER, AGL_FULLSCREEN, AGL_PIXEL_SIZE, 16, AGL_DEPTH_SIZE, 16, AGL_ACCELERATED, AGL_NO_RECOVERY, AGL_NONE};
-    static const long fs24[] = {AGL_RGBA, AGL_DOUBLEBUFFER, AGL_FULLSCREEN, AGL_DEPTH_SIZE, 24, AGL_ACCELERATED, AGL_NO_RECOVERY, AGL_NONE};
-    static const long fs16[] = {AGL_RGBA, AGL_DOUBLEBUFFER, AGL_FULLSCREEN, AGL_DEPTH_SIZE, 16, AGL_ACCELERATED, AGL_NO_RECOVERY, AGL_NONE};
-    AGLPixelFormat pf;
+    long attr[] = {AGL_RGBA, AGL_DOUBLEBUFFER, AGL_DEPTH_SIZE, depth ? 24 : 0,
+                   AGL_ACCELERATED, AGL_NO_RECOVERY, AGL_NONE};
+    static const long fs_depth[] = {24, 16, 24, 16};
+    AGLPixelFormat pf = NULL;
     AGLContext c;
     if (!agl_load()) return NULL;
-    if (w->fullscreen && p_aglSetFullScreen) {   /* the display switched to the window's size (640x480, 800x600, 1024x768) */
+    if (w->fullscreen && p_aglSetFullScreen) {
         GDHandle dev = GetMainDevice();
-        {   /* only a mode the list offers: the smallest that holds the window, else the largest */
-            int m[3][2], n = plat_display_modes(m, 3), k, pick = 0;
-            for (k = n - 1; k >= 0; k--) if (m[k][0] >= w->width && m[k][1] >= w->height) { pick = k; break; }
-            if (k < 0) pick = 0;
-            if (n > 0 && (m[pick][0] != w->width || m[pick][1] != w->height)) { w->width = m[pick][0]; w->height = m[pick][1]; }
-        }
-        pf = p_aglChoosePixelFormat(&dev, 1, fs16c24);
-        if (!pf) pf = p_aglChoosePixelFormat(&dev, 1, fs16c16);
-        if (!pf) pf = p_aglChoosePixelFormat(&dev, 1, fs24);
-        if (!pf) pf = p_aglChoosePixelFormat(&dev, 1, fs16);
-        if (pf) {
+        int m[3][2], n = plat_display_modes(m, 3), k;
+        /* Try the smallest supported mode that fits, else the largest. */
+        for (k = n - 1; k > 0; k--)
+            if (m[k][0] >= w->width && m[k][1] >= w->height) break;
+        if (n > 0) { w->width = m[k][0]; w->height = m[k][1]; }
+        for (k = 0; k < 4; k++) {
+            long fs_attr[] = {AGL_RGBA, AGL_DOUBLEBUFFER, AGL_FULLSCREEN, AGL_DEPTH_SIZE, depth ? fs_depth[k] : 0,
+                              AGL_ACCELERATED, AGL_NO_RECOVERY, AGL_NONE, AGL_NONE, AGL_NONE};
+            if (!depth && (k & 1)) continue;
+            if (k < 2) { fs_attr[7] = AGL_PIXEL_SIZE; fs_attr[8] = 16; }
+            pf = p_aglChoosePixelFormat(&dev, 1, fs_attr);
+            if (!pf) continue;
             c = p_aglCreateContext(pf, NULL);
             if (p_aglDestroyPixelFormat) p_aglDestroyPixelFormat(pf);
-            if (c && p_aglSetFullScreen(c, w->width, w->height, 0, 0) && plat_gl_make_current(w, c) == 0) { w->ctx = c; w->fs_active = 1; return c; }
-            if (c && p_aglDestroyContext) p_aglDestroyContext(c);
+            if (c && p_aglSetFullScreen(c, w->width, w->height, 0, 0) && plat_gl_make_current(w, c) == 0) {
+                w->ctx = c;
+                w->fs_active = 1;
+                return c;
+            }
+            if (c) plat_gl_destroy(c);
         }
-        /* no such mode: a window at that size instead */
-        w->fullscreen = 0;
-        SizeWindow(w->w, (short)w->width, (short)w->height, true);
-        ShowWindow(w->w);
     }
-    /* a 24-bit depth buffer where the card has one (Radeon), else 16 (Rage 128 / Rage Pro) */
-    pf = p_aglChoosePixelFormat(NULL, 0, attr24);
-    if (!pf) pf = p_aglChoosePixelFormat(NULL, 0, attr16);
+
+    pf = p_aglChoosePixelFormat(NULL, 0, attr);
+    if (!pf && depth) { attr[3] = 16; pf = p_aglChoosePixelFormat(NULL, 0, attr); }
     if (!pf) return NULL;
     c = p_aglCreateContext(pf, NULL);
     if (p_aglDestroyPixelFormat) p_aglDestroyPixelFormat(pf);
     if (!c) return NULL;
-    if (!p_aglSetDrawable(c, GetWindowPort(w->w)) || plat_gl_make_current(w, c) != 0) { if (p_aglDestroyContext) p_aglDestroyContext(c); return NULL; }
+
+    /* Some drivers can't switch modes via AGL. Cover the main display with
+     * the borderless drawable and let the shell letterbox its 640x480 art. */
+    if (w->fullscreen) {
+        Rect screen = (*GetMainDevice())->gdRect;
+        w->width = screen.right - screen.left;
+        w->height = screen.bottom - screen.top;
+        HideMenuBar();
+        MoveWindow(w->w, screen.left, screen.top, true);
+        SizeWindow(w->w, (short)w->width, (short)w->height, false);
+        ShowWindow(w->w);
+        SelectWindow(w->w);
+    }
+    if (!p_aglSetDrawable(c, GetWindowPort(w->w)) || plat_gl_make_current(w, c) != 0) {
+        plat_gl_destroy(c);
+        return NULL;
+    }
     w->ctx = c;
     return c;
 }
@@ -346,14 +385,13 @@ void plat_gl_swap_interval(int n) { long v = n; if (g_win && g_win->ctx && p_agl
 static KeyMap g_km;
 static Point g_last;
 static int g_rel, g_btn;
-static void (*p_CGWarpMouseCursorPosition)(float x, float y);   /* (CGPoint passed as two floats in registers) */
 static void (*p_CGGetLastMouseDelta)(int32_t *dx, int32_t *dy);
 static int (*p_CGAssociateMouseAndMouseCursorPosition)(int connected);
 
 static void local(Point *p)
 {
     GrafPtr old;
-    if (!g_win || g_win->fs_active) return;   /* (fullscreen: the display is the window) */
+    if (!g_win || g_win->fs_active) return;   /* AGL fullscreen uses global main-display coordinates. */
     GetPort(&old);
     SetPortWindowPort(g_win->w);
     GlobalToLocal(p);
@@ -410,6 +448,7 @@ void plat_pump(void)
             break;
         case updateEvt:
             BeginUpdate((WindowPtr)ev.message); EndUpdate((WindowPtr)ev.message);
+            if (g_win && (WindowPtr)ev.message == g_win->w) core_window_exposed();
             break;
         case kHighLevelEvent:
             AEProcessAppleEvent(&ev);
@@ -447,7 +486,6 @@ void plat_relative_mouse(plat_window *w, int on)
         if (!p_CGGetLastMouseDelta) {
             *(void **)&p_CGGetLastMouseDelta = bundle_fn(as, "CGGetLastMouseDelta");
             *(void **)&p_CGAssociateMouseAndMouseCursorPosition = bundle_fn(as, "CGAssociateMouseAndMouseCursorPosition");
-            *(void **)&p_CGWarpMouseCursorPosition = bundle_fn(as, "CGWarpMouseCursorPosition");
         }
         if (p_CGAssociateMouseAndMouseCursorPosition) p_CGAssociateMouseAndMouseCursorPosition(!on);
     }
@@ -660,8 +698,8 @@ static int nav_folder_osx(const char *title, FSSpec *fs)
             else if (choice == 4 /* kNavUserActionChoose */ && get_reply(dialog, &reply) == noErr) {
                 if (reply.valid) {
                     if (nav_folder_osx_spec(&reply.selection, fs)) result = 1;
-                    dispose_reply(&reply);
                 } else result = 0;
+                dispose_reply(&reply);
             }
         }
         dispose(dialog);
@@ -686,8 +724,7 @@ static int nav_folder_classic(const char *title, FSSpec *fs)
     e = NavChooseFolder(NULL, reply, opt, NULL, NULL, NULL);
     if (e == userCanceledErr) return 0;
     if (e != noErr) return -1;
-    if (!reply->validRecord) return 0;
-    result = nav_folder_spec(&reply->selection, fs) ? 1 : -1;
+    result = !reply->validRecord ? 0 : nav_folder_spec(&reply->selection, fs) ? 1 : -1;
     NavDisposeReply(reply);
     return result;
 }
@@ -730,13 +767,14 @@ int mw2_mac_vram_mb(void)
     static int mb = -1;
     GDHandle dev;
     AGLRendererInfo first, r;
+    int probed = 0;
     if (mb >= 0) return mb;
     mb = 0;
     if (getenv("MW2_VRAM_MB")) return mb = atoi(getenv("MW2_VRAM_MB"));   /* (tests, or a card that misreports) */
     if (!agl_load() || !p_aglQueryRendererInfo || !p_aglDescribeRenderer) return mb;
     dev = GetMainDevice();
     first = p_aglQueryRendererInfo(&dev, 1);
-    for (r = first; r; r = p_aglNextRendererInfo ? p_aglNextRendererInfo(r) : NULL) {
+    for (r = first; r && probed < 32; probed++, r = p_aglNextRendererInfo ? p_aglNextRendererInfo(r) : NULL) {
         long acc = 0, vram = 0;
         if (p_aglDescribeRenderer(r, AGL_ACCELERATED, &acc) && acc && p_aglDescribeRenderer(r, AGL_VIDEO_MEMORY, &vram) && vram / (1024 * 1024) > mb)
             mb = (int)(vram / (1024 * 1024));

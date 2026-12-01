@@ -321,7 +321,7 @@ static void upload_alpha_reading(glr *r, int slot, const texture *t)
     r->has_a[slot] = t && t->alt;
     if (!r->has_a[slot] || r->tex_asrc[slot] == t) return;
     r->tex_asrc[slot] = t;
-    rb_tex_image(r->tex_a[slot], t->w, t->h, t->alt4444 ? t->alt : t->rgba, 1);
+    rb_tex_image_abgr(r->tex_a[slot], t->w, t->h, t->alt4444 ? t->alt : t->rgba, 1);
     rb_tex_wrap(r->tex_a[slot], RB_REPEAT, RB_REPEAT);
 }
 
@@ -335,7 +335,7 @@ static void upload_texture(glr *r, int slot, const texture *t)
     if (slot < GLR_SLOTS) r->tex_buf[slot] = px;
     r->tex_w[slot] = t->w;
     r->tex_h[slot] = t->h;
-    rb_tex_image(r->tex[slot], t->w, t->h, px, 1);
+    rb_tex_image_abgr(r->tex[slot], t->w, t->h, px, 1);
     rb_tex_wrap(r->tex[slot], RB_REPEAT, RB_REPEAT);
 }
 
@@ -843,12 +843,12 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                         for (gy = 0; gy < 6; gy++)
                             for (gx = 0; gx < 6; gx++) {
                                 int tx = (int)floorf(u0 + (u1 - u0) * (gx + 0.5f) / 6.0f), ty = (int)floorf(w0 + (w1 - w0) * (gy + 0.5f) / 6.0f);
-                                const unsigned char *px;
+                                uint32_t px;
                                 tx %= tt->w; if (tx < 0) tx += tt->w;
                                 ty %= tt->h; if (ty < 0) ty += tt->h;
-                                px = (const unsigned char *)tt->rgba + ((size_t)ty * (size_t)tt->w + (size_t)tx) * 4;   /* RGBA bytes, as uploaded */
-                                if (px[3] < 128) continue;
-                                acc[0] += px[0]; acc[1] += px[1]; acc[2] += px[2]; nsamp++;
+                                px = tt->rgba[(size_t)ty * (size_t)tt->w + (size_t)tx];
+                                if ((px >> 24) < 128) continue;
+                                acc[0] += px & 255; acc[1] += (px >> 8) & 255; acc[2] += (px >> 16) & 255; nsamp++;
                             }
                         if (nsamp) for (c0 = 0; c0 < 3; c0++) pc[c0] = acc[c0] / (255.0f * (float)nsamp);
                     }
@@ -1336,12 +1336,11 @@ void glr_texture_average(const texture *t, float out[3])
     /* engine 0x1002d330: every texel of the bitmap (transparent ones too) as RGB555, the 5-bit sums / (texels / 8) - the
      * 0..248 scale Glide takes as 0..255 */
     unsigned long sum[3] = {0, 0, 0}, n, i, d;
-    const unsigned char *by = (const unsigned char *)(t ? t->rgba : NULL);   /* RGBA bytes, as uploaded */
     int c;
     out[0] = out[1] = out[2] = 0.5f;
-    if (!by || t->w <= 0 || t->h <= 0) return;
+    if (!t || !t->rgba || t->w <= 0 || t->h <= 0) return;
     n = (unsigned long)t->w * (unsigned long)t->h;
-    for (i = 0; i < n; i++) for (c = 0; c < 3; c++) sum[c] += by[i * 4 + c] >> 3;
+    for (i = 0; i < n; i++) for (c = 0; c < 3; c++) sum[c] += (t->rgba[i] >> (c * 8 + 3)) & 31;
     d = n >> 3 ? n >> 3 : 1;
     for (c = 0; c < 3; c++) out[c] = (float)(sum[c] / d) / 255.0f;
 }
@@ -1355,14 +1354,13 @@ void glr_set_environment(glr *r, const texture *ground, const texture *sky, floa
     for (k = 0; k < 2; k++) {
         r->env_has[k] = t[k] != NULL;
         if (!t[k]) continue;
-        rb_tex_image(r->env_tex[k], t[k]->w, t[k]->h, t[k]->rgba, 1);
+        rb_tex_image_abgr(r->env_tex[k], t[k]->w, t[k]->h, t[k]->rgba, 1);
         rb_tex_wrap(r->env_tex[k], RB_REPEAT, RB_REPEAT);
         {   /* the flat ground / sky: the texture's average colour */
             unsigned long sum[3] = {0, 0, 0}, n = (unsigned long)t[k]->w * (unsigned long)t[k]->h, i;
             unsigned char px[4];
-            const unsigned char *by = (const unsigned char *)t[k]->rgba;   /* RGBA bytes, as uploaded */
             rb_tex *ft = k == 0 ? &r->ground_flat : &r->sky_flat;
-            for (i = 0; i < n; i++) { sum[0] += by[i * 4]; sum[1] += by[i * 4 + 1]; sum[2] += by[i * 4 + 2]; }
+            for (i = 0; i < n; i++) for (int c = 0; c < 3; c++) sum[c] += (t[k]->rgba[i] >> (c * 8)) & 255;
             px[0] = (unsigned char)(n ? sum[0] / n : 0); px[1] = (unsigned char)(n ? sum[1] / n : 0); px[2] = (unsigned char)(n ? sum[2] / n : 0); px[3] = 255;
             if (k == 0) for (int c = 0; c < 3; c++) r->ground_colour[c] = px[c] / 255.0f;
             if (!*ft) *ft = rb_tex_new();
@@ -1488,7 +1486,7 @@ void glr_set_skydome(glr *r, const wtb_object *o, texture *const slots[GLR_SLOTS
         r->dome_count[s] = r->dome_n - r->dome_first[s];
         if (!r->dome_count[s]) continue;
         r->dome_has[s] = 1;
-        rb_tex_image(r->dome_tex[s], t->w, t->h, t->rgba, 0);
+        rb_tex_image_abgr(r->dome_tex[s], t->w, t->h, t->rgba, 0);
         rb_tex_wrap(r->dome_tex[s], RB_REPEAT, RB_REPEAT);
         rb_tex_filter(r->dome_tex[s], RB_LINEAR, RB_LINEAR);   /* bilinear, no mips (dx5draw 0x100034a0) */
     }
@@ -1526,7 +1524,7 @@ static rb_tex sprite_texture(glr *r, const texture *t)
     k = r->spr_next;
     r->spr_next = (r->spr_next + 1) & 63;
     r->spr_src[k] = t;
-    rb_tex_image(r->spr_tex[k], t->w, t->h, t->rgba, 1);
+    rb_tex_image_abgr(r->spr_tex[k], t->w, t->h, t->rgba, 1);
     rb_tex_wrap(r->spr_tex[k], RB_CLAMP_TO_EDGE, RB_CLAMP_TO_EDGE);
     return r->spr_tex[k];
 }

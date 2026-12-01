@@ -641,7 +641,10 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   would skip. A live Sable Flame replay checks hits and destruction with the stock armour.
   Separate 100 m broadside runs with the stock Timber Wolf destroy the two DropShips at about
   36 and 20 seconds under sustained fire. Both runs breach an outer hull section before the
-  centre fails. A paired DOS capture of that damage sequence is still needed.
+  centre fails. A controlled hit on the first Falcon DropShip in the original DOS mission
+  confirms that a group-2 hull breach detaches the group-5 mesh and leaves the ship alive.
+  The centre breach later detaches the main hull and destroys the ship. This comparison covers
+  the damage routine and breakup order. The sustained-fire timings come from the port replays.
 - AI steering retains its avoidance inputs between probes. A DOS ’Mech that keeps colliding
   with a steep terrain face steers along the face and slightly downhill to break the stall.
 - The scenery selector matched the executable in 657 checks, including side culling, distance
@@ -715,12 +718,13 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   bounce sequence through tick 5784. Entering idle clears throttle immediately (0x22d44).
   The idle update preserves the remaining inputs (0x224d0), so the gunship carries its prior
   steering into the next assignment. It crosses the 350 m threshold and starts a new firing
-  timer on the recorded tick 6060 (0x22c60). The longer replay matches 2,273 consecutive draws.
-  On tick 8147, rebuilding the trailing gunship's circling route uses a different centre after
-  waypoint deletion. DOS retains reference 0x11d and resolves it to (12136, 3926, −17979) cm
-  in the shared waypoint table (0x233b0 and 0x23420). The port resolves its private waypoint
-  index to (−12864, 3932, 7022) cm. On tick 8173 the gunship is outside the original 10° fire
-  cone and inside the port's cone, which adds a firing decision roll before the next bounce.
+  timer on the recorded tick 6060 (0x22c60). The port now compacts temporary waypoints in one
+  mission-wide table, preserving the DOS rule that skips the entry after each deletion
+  (0x233b0 and 0x29d10). Returning to formation after an attack also adds the temporary
+  formation slot (0x235e0). On tick 8147 the trailing gunship retains the recorded circling
+  waypoint after the route rebuild, and on tick 8173 its torso stays outside the 10° fire cone.
+  The longer replay now matches 2,613 consecutive draws. The next difference is an extra
+  weapon selection draw at tick 9359.
 - **Remaining pose comparisons.** The stationary Golden Spade replay matches the first 24 pooled
   fragments through tick 3422, including two reused body slots. In a second capture, DOS detaches
   the active cockpit arm mesh (0x1e850). Rotating its local collision sphere gives the recorded four
@@ -751,9 +755,12 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   Splash damage and effect expiry count whole ticks
   (0x51684 / 0x51871), which retires the first PPC blast before tick 3364. Walking adds heat
   once per controller update (0x28070), so the Warhawk considers its PPCs at tick 3551.
-  The replay matches 1,382 consecutive draws. A Warhawk LRM differs slightly in its launch height
-  and vertical velocity. Its impact at tick 4101 starts a fragment 1 cm lower, which makes it
-  bounce a frame early at tick 4626. Stationary captures of PINKSCN1, CYANSCN1 and UMBESCN1
+  DOS rounds the displacement from the eye to the convergence point (0x1daa0) and applies half
+  the aim pitch to the ’Mech's torso (0x27710). Both changes restore the Warhawk's LRM launch
+  position and velocity at tick 3861. Its impact fragment bounces on the recorded tick 4633.
+  The replay matches 1,529 consecutive draws, with the next difference at a Warhawk weapon sound
+  on tick 5055 (0x52579). Both engines enter the footstep key on that update. Stationary captures
+  of PINKSCN1, CYANSCN1 and UMBESCN1
   match their recorded random draws across roughly 38 seconds each. In Aquiline Fire, the
   second attacker is 1.35 m from its recorded position when the original plays a footstep on
   tick 3821. The port plays it on tick 3843.

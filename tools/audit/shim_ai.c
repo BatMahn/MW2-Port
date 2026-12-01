@@ -224,7 +224,9 @@ void shim_dos_circle(int x, int z, int until_retarget, int ticks, int blocked, i
 void shim_dos_circle_replay(const int32_t *frames, int count, int32_t *out)
 {
     ai_mind m;
+    ai_dos_nav nav = {.minds = &m, .mind_count = 1, .capacity = AI_DOS_NAV_SLOTS - 1};
     ai_init(&m, -1);
+    m.dos_nav = &nav;
     ai_set_class(&m, 5, 80);
     m.progs[0] = -1;
     m.state = AI_ATTACK;
@@ -242,14 +244,14 @@ void shim_dos_circle_replay(const int32_t *frames, int count, int32_t *out)
         ai_step(NULL, &m, &v, frame[4] / 182.0f, frame[4]);
         int32_t *row = out + 39 * i;
         row[0] = m.goal_pt;
-        row[1] = m.guard_n;
+        row[1] = nav.count;
         row[2] = (int32_t)m.flank_retarget;
         row[3] = m.dos_fire_at_waypoint;
         for (int axis = 0; axis < 3; axis++)
             row[4 + axis] = m.dos_fire_at_waypoint ? (int32_t)m.dos_fire_point[axis] : 0;
-        for (int j = 0; j < m.guard_n; j++) {
-            row[7 + 2*j] = (int32_t)m.guard[j][0];
-            row[8 + 2*j] = (int32_t)m.guard[j][2];
+        for (int j = 0; j < nav.count && j < 16; j++) {
+            row[7 + 2*j] = (int32_t)nav.entry[j].point[0];
+            row[8 + 2*j] = (int32_t)nav.entry[j].point[2];
         }
     }
 }

@@ -27,7 +27,7 @@ void plat_window_show(plat_window *w, int show);
 int  plat_window_focused(plat_window *w);
 
 /* OpenGL (1.2): a context on the window's drawable */
-void *plat_gl_create(plat_window *w);
+void *plat_gl_create(plat_window *w, int depth);
 int  plat_gl_make_current(plat_window *w, void *ctx);
 void plat_gl_destroy(void *ctx);
 void plat_gl_swap(plat_window *w);
@@ -41,6 +41,7 @@ void core_mouse_move(float x, float y, float dx, float dy);
 void core_mouse_button(int button, int down, float x, float y);
 void core_mouse_wheel(float dy);
 void core_quit_request(void);
+void core_window_exposed(void);
 void plat_pump(void);
 void plat_relative_mouse(plat_window *w, int on);
 void plat_hide_cursor(void);              /* the system pointer off for good (the shell draws its own) */

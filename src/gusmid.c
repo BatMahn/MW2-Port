@@ -13,6 +13,9 @@
  * (voices - 1) (0x2041) -> 22050 frames/s */
 #define GF1_FRAME 22050   /* table 0x5170 [voices - 14] */
 
+static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+
+#ifndef MW2_CLASSIC_MAC
 /* ---------------- patches ---------------- */
 typedef struct {
     float   *data; int len;            /* samples */
@@ -36,7 +39,6 @@ struct gus_bank_s {
 };
 
 static int rd16(const uint8_t *p) { return p[0] | p[1] << 8; }
-static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 
 gus_bank *gus_bank_open(const char *dir, int memory_kb)
 {
@@ -139,8 +141,11 @@ static gus_patch *get_patch(gus_bank *b, int prog)
     return p->n ? p : NULL;
 }
 
+#endif
+
 /* ---------------- song ---------------- */
 typedef struct { uint32_t tick; uint8_t st, a, b; uint32_t dur; } ev;
+#ifndef MW2_CLASSIC_MAC
 typedef struct {
     int active, ch, note;
     int released;                /* ULTRA.MDI voice +0x13 bit 2: note-off seen (or the envelope ended) */
@@ -167,20 +172,25 @@ typedef struct {
     uint64_t started;
 } voice;
 
+#endif
 struct gus_song_s {
+#ifndef MW2_CLASSIC_MAC
     gus_bank *bank;
+#endif
     ev *ev; int nev, pos;
     int rate;
     double spt;                  /* samples per tick (120 Hz) */
     uint64_t t;                  /* samples rendered */
     double tick_base;            /* loop offset in ticks */
+#ifndef MW2_CLASSIC_MAC
     int prog[16], vol[16], pan[16], expr[16], pan_set[16], sustain[16];
     int bendf[16];               /* channel record +2: the bend as a frequency factor (1024 = none, 0x4c87) */
     int brange[16], rpn_msb[16], rpn_lsb[16];   /* bend range 0x5246 (2), RPN 101 / 100 0x5286 / 0x52a6 (0) */
     int mod_depth[16], mod_rate[16];   /* the modulation wheel's vibrato (channel record +9 / +0xa, 0x36de) */
     double lfo_next;             /* the next LFO timer tick (samples) */
-    int loop_pos[4], loop_cnt[4]; double loop_tick[4]; int nloop;
     voice v[MAXV];
+#endif
+    int loop_pos[4], loop_cnt[4]; double loop_tick[4]; int nloop;
     int ended;
     gus_sink sink; int has_sink;   /* gus_song_open_sink: messages out, no voices */
     struct { uint64_t at; uint8_t ch, note; } off[64]; int noff;   /* the sink's pending note-offs (XMIDI durations) */
@@ -238,6 +248,7 @@ static const uint8_t *find_chunk(const uint8_t *d, size_t len, const char *id, s
     return NULL;
 }
 
+#ifndef MW2_CLASSIC_MAC
 gus_song *gus_song_open(gus_bank *b, const uint8_t *xmi, size_t len, int rate)
 {
     gus_song *s;
@@ -261,6 +272,8 @@ gus_song *gus_song_open(gus_bank *b, const uint8_t *xmi, size_t len, int rate)
     }
     return s;
 }
+
+#endif
 
 void gus_song_close(gus_song *s)
 {
@@ -321,6 +334,7 @@ static int sink_render(gus_song *s, int frames)
 }
 double gus_song_seconds(const gus_song *s) { return (double)s->t / s->rate; }
 
+#ifndef MW2_CLASSIC_MAC
 /* ULTRA.MDI (MW2 CD SND\, Miles AIL 3.10 "Gravis UltraSound MIDI Synth"; offsets in the file, ndisasm -b16). The voices
  * are emulated as the driver programs the GF1 - frequency control (FC) and volume ramp registers, ramp-end interrupts:
  * - pitch (note-on 0x3ef4): the note's frequency in mHz from the table 0x5326 (or, with the patch's scale factor not 1024,
@@ -645,16 +659,23 @@ static void set_volume(gus_song *s, int ch)   /* CC7 / CC11 (0x4e64 / 0x4e98 -> 
     for (k = 0; k < MAXV; k++) if (s->v[k].active && s->v[k].ch == ch) vol_change(s, &s->v[k]);
 }
 
+#endif
+
 static void do_event(gus_song *s, const ev *e)
 {
-    int hi = e->st & 0xf0, ch = e->st & 15, k;
-    switch (hi) {
+#ifndef MW2_CLASSIC_MAC
+    int ch = e->st & 15, k;
+#endif
+    switch (e->st & 0xf0) {
+#ifndef MW2_CLASSIC_MAC
     case 0x90: note_on(s, ch, e->a, e->b, e->dur); break;
     case 0x80: for (k = 0; k < MAXV; k++) if (s->v[k].active && s->v[k].ch == ch && s->v[k].note == e->a) release(&s->v[k]); break;
     case 0xc0: s->prog[ch] = e->a; break;
     case 0xe0: apply_bend(s, ch, bend_factor(s->brange[ch], e->a, e->b)); break;   /* 0x4c87 */
+#endif
     case 0xb0:
         switch (e->a) {   /* the controllers 0x4f39 */
+#ifndef MW2_CLASSIC_MAC
         case 1:   /* modulation (0x36de): the channel's vibrato */
             s->mod_depth[ch] = e->b ? e->b * 30 / 128 + 2 : 0; s->mod_rate[ch] = 200;
             for (k = 0; k < MAXV; k++) if (s->v[k].active && s->v[k].ch == ch && (s->v[k].s->vib_depth || s->mod_depth[ch])) vib_setup(s, &s->v[k], e->b == 0);
@@ -668,6 +689,7 @@ static void do_event(gus_song *s, const ev *e)
         case 64: s->sustain[ch] = e->b >= 24; break;   /* 0x4ec7 */
         case 100: s->rpn_lsb[ch] = e->b; break;   /* 0x4edb */
         case 101: s->rpn_msb[ch] = e->b; break;   /* 0x4ee5 */
+#endif
         case 116:   /* AIL FOR loop: value = count (0 = forever) */
             if (s->nloop < 4) { s->loop_pos[s->nloop] = s->pos; s->loop_cnt[s->nloop] = e->b; s->loop_tick[s->nloop] = e->tick; s->nloop++; }
             break;
@@ -680,6 +702,7 @@ static void do_event(gus_song *s, const ev *e)
                 } else s->nloop--;
             }
             break;
+#ifndef MW2_CLASSIC_MAC
         case 121:   /* reset all controllers (0x4eef): sustain off, no modulation, bend centred, volume 100, expression 127,
                      * pan the patch's (the RPN and the bend range stay) */
             s->sustain[ch] = 0; s->mod_depth[ch] = 0; s->vol[ch] = 100; s->expr[ch] = 127; s->pan_set[ch] = 0;
@@ -687,12 +710,14 @@ static void do_event(gus_song *s, const ev *e)
             set_volume(s, ch);
             break;
         case 123: for (k = 0; k < MAXV; k++) if (s->v[k].active && s->v[k].ch == ch) release(&s->v[k]); break;
+#endif
         }
         break;
     case 0xf0: if (e->a == 0x2f) s->ended = 1; break;
     }
 }
 
+#ifndef MW2_CLASSIC_MAC
 /* GF1 12-bit logarithmic volume -> amplitude */
 static double gf1_amp(double v)
 {
@@ -702,8 +727,14 @@ static double gf1_amp(double v)
     return (256.0 + (iv & 255)) * ldexp(1.0, iv >> 8) / 16777216.0;
 }
 
+#endif
+
 int gus_song_render(gus_song *s, float *out, int frames)
 {
+#ifdef MW2_CLASSIC_MAC
+    (void)out;
+    return sink_render(s, frames);
+#else
     int f, k;
     if (s->has_sink) return sink_render(s, frames);
     for (f = 0; f < frames; f++) {
@@ -749,4 +780,5 @@ int gus_song_render(gus_song *s, float *out, int frames)
     }
     if (s->ended) { for (k = 0; k < MAXV; k++) if (s->v[k].active) return 1; return 0; }
     return 1;
+#endif
 }

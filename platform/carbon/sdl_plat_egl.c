@@ -65,8 +65,9 @@ int plat_window_fullscreen(plat_window *w, int on, int fw, int fh) { if (on && f
 void plat_window_show(plat_window *w, int show) { (void)w; (void)show; }
 int plat_window_focused(plat_window *w) { (void)w; return 1; }
 
-void *plat_gl_create(plat_window *w)
+void *plat_gl_create(plat_window *w, int depth)
 {
+    (void)depth;
     EGLContext c = eglCreateContext(g_dpy, g_cfg, EGL_NO_CONTEXT, NULL);
     if (c == EGL_NO_CONTEXT) return NULL;
     eglMakeCurrent(g_dpy, w->surf, w->surf, c);
@@ -121,6 +122,7 @@ void plat_desktop_mode(int *w, int *h) { *w = 1024; *h = 768; }
 /* the stand-in has no QuickTime: the Mac build's built-in synth (qtmidi.c) absent */
 int qtmidi_open(void) { return -1; }
 void qtmidi_msg(void *user, int status, int a, int b) { (void)user; (void)status; (void)a; (void)b; }
+void qtmidi_set_gain(float gain) { (void)gain; }
 void qtmidi_close(void) {}
 /* no folder dialog on the stand-in (the Carbon build: Navigation Services) */
 int mw2_pick_folder(const char *title, char *out, size_t n) { (void)title; (void)out; (void)n; return -1; }

@@ -122,12 +122,15 @@ struct smk_s {
     bigtree mmap, mclr, full, type;
     uint8_t *pix, pal[256][3];
     int cur;
+    FILE *file;
+    uint8_t *frame;
+    int buffered;
     uint32_t arate[7];   /* header AudioRate: bit 31 compressed, 30 present, 29 16-bit, 28 stereo, low 24 the rate */
 };
 
 static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 
-smk *smk_open_mem(const uint8_t *d, size_t len)
+static smk *open_header(const uint8_t *d, size_t header_len, size_t len)
 {
     smk *s;
     uint32_t flags, trees;
@@ -135,7 +138,7 @@ smk *smk_open_mem(const uint8_t *d, size_t len)
     size_t p;
     int i;
     bits b;
-    if (len < 104 || memcmp(d, "SMK", 3) || (d[3] != '2' && d[3] != '4')) return NULL;
+    if (header_len < 104 || memcmp(d, "SMK", 3) || (d[3] != '2' && d[3] != '4')) return NULL;
     s = calloc(1, sizeof *s);
     if (!s) return NULL;
     s->d = d; s->len = len; s->ver = d[3] - '0';
@@ -148,7 +151,7 @@ smk *smk_open_mem(const uint8_t *d, size_t len)
     for (i = 0; i < 7; i++) s->arate[i] = rd32(d + 72 + (size_t)i * 4);
     if (s->w <= 0 || s->h <= 0 || s->w > 4096 || s->h > 4096 || s->frames <= 0 || s->frames > 100000) { free(s); return NULL; }
     p = 104;
-    if (p + (size_t)s->frames * 5 + trees > len) { free(s); return NULL; }
+    if (p + (size_t)s->frames * 5 > header_len || trees > header_len - p - (size_t)s->frames * 5) { free(s); return NULL; }
     s->fsize = malloc((size_t)s->frames * sizeof *s->fsize);
     s->ftype = malloc((size_t)s->frames);
     s->foff = malloc((size_t)s->frames * sizeof *s->foff);
@@ -161,9 +164,70 @@ smk *smk_open_mem(const uint8_t *d, size_t len)
     b.p = d + p; b.len = trees; b.pos = 0;
     bt_read(&s->mmap, &b); bt_read(&s->mclr, &b); bt_read(&s->full, &b); bt_read(&s->type, &b);
     p += trees;
-    for (i = 0; i < s->frames; i++) { s->foff[i] = p; p += s->fsize[i]; }
-    if (p > len) { smk_close(s); return NULL; }
+    for (i = 0; i < s->frames; i++) {
+        if (p > len || s->fsize[i] > len - p) { smk_close(s); return NULL; }
+        s->foff[i] = p;
+        p += s->fsize[i];
+    }
     return s;
+}
+
+smk *smk_open_mem(const uint8_t *d, size_t len)
+{
+    return open_header(d, len, len);
+}
+
+smk *smk_open_stream(FILE *file)
+{
+    uint8_t base[104], *header = NULL;
+    uint32_t count, trees;
+    size_t end, largest = 1;
+    smk *s = NULL;
+    if (!file) return NULL;
+    if (fseek(file, 0, SEEK_END) != 0) goto fail;
+    long len = ftell(file);
+    if (len < (long)sizeof base || fseek(file, 0, SEEK_SET) != 0 ||
+        fread(base, 1, sizeof base, file) != sizeof base) goto fail;
+    count = rd32(base + 12);
+    if (count > 100000) goto fail;
+    count += (rd32(base + 20) & 1) != 0;
+    trees = rd32(base + 52);
+    end = sizeof base + (size_t)count * 5;
+    if (end > (size_t)len || trees > (size_t)len - end) goto fail;
+    end += trees;
+    header = malloc(end);
+    if (!header) goto fail;
+    memcpy(header, base, sizeof base);
+    if (fread(header + sizeof base, 1, end - sizeof base, file) != end - sizeof base) goto fail;
+    s = open_header(header, end, (size_t)len);
+    if (!s) goto fail;
+    for (int f = 0; f < s->frames; f++) if (s->fsize[f] > largest) largest = s->fsize[f];
+    s->frame = malloc(largest);
+    if (!s->frame) goto fail;
+    s->file = file;
+    s->buffered = -1;
+    s->d = NULL;
+    free(header);
+    return s;
+
+fail:
+    free(header);
+    smk_close(s);
+    fclose(file);
+    return NULL;
+}
+
+static const uint8_t *frame_data(smk *s, int f)
+{
+    if (!s->file) return s->d + s->foff[f];
+    if (s->buffered != f) {
+        int sequential = s->buffered + 1 == f;
+        s->buffered = -2;
+        if ((!sequential && fseek(s->file, (long)s->foff[f], SEEK_SET) != 0) ||
+            fread(s->frame, 1, s->fsize[f], s->file) != s->fsize[f]) return NULL;
+        s->buffered = f;
+    }
+    return s->frame;
 }
 
 smk *smk_open_owned(uint8_t *data, size_t len)
@@ -191,6 +255,8 @@ void smk_close(smk *s)
 {
     if (!s) return;
     bt_free(&s->mmap); bt_free(&s->mclr); bt_free(&s->full); bt_free(&s->type);
+    if (s->file) fclose(s->file);
+    free(s->frame);
     free(s->fsize); free(s->ftype); free(s->foff); free(s->pix); free(s->own);
     free(s);
 }
@@ -278,10 +344,11 @@ int smk_next(smk *s)
     int f, k;
     if (s->cur >= s->frames) smk_rewind(s);
     f = s->cur++;
-    p = s->d + s->foff[f];
+    p = frame_data(s, f);
     n = s->fsize[f];
+    if (!p) return -1;
     if (s->ftype[f] & 1) {                           /* palette chunk: size byte x 4 */
-        size_t pl = (size_t)p[0] * 4;
+        size_t pl = n ? (size_t)p[0] * 4 : 0;
         if (pl == 0 || pl > n) return -1;
         do_palette(s, p + 1, pl - 1);
         i += pl;
@@ -351,6 +418,42 @@ static size_t audio_packet(const uint8_t *p, size_t n, int16_t *out, size_t cap,
     return k;
 }
 
+int smk_audio_rate(const smk *s)
+{
+    return s->arate[0] & 0x40000000u ? (int)(s->arate[0] & 0xffffff) : 0;
+}
+
+size_t smk_current_audio(smk *s, int16_t **scratch, size_t *capacity, int *channels)
+{
+    int f = s->cur - 1;
+    if (f < 0 || !(s->ftype[f] & 2) || !smk_audio_rate(s)) return 0;
+    const uint8_t *p = frame_data(s, f);
+    size_t n = s->fsize[f];
+    if (!p || !n) return 0;
+    size_t offset = s->ftype[f] & 1 ? (size_t)p[0] * 4 : 0;
+    if (offset > n || n - offset < 4) return 0;
+    uint32_t size = rd32(p + offset);
+    if (size < 4 || size > n - offset) return 0;
+    p += offset + 4;
+    size -= 4;
+    int compressed = (s->arate[0] & 0x80000000u) != 0;
+    int wide = (s->arate[0] & 0x20000000u) != 0;
+    if (compressed && size < 4) return 0;
+    size_t count = (compressed ? rd32(p) : size) / (wide ? 2 : 1);
+    if (!count || count > 1024 * 1024) return 0;
+    if (count > *capacity) {
+        int16_t *samples = realloc(*scratch, count * sizeof *samples);
+        if (!samples) return 0;
+        *scratch = samples;
+        *capacity = count;
+    }
+    if (compressed) return audio_packet(p, size, *scratch, count, channels);
+    *channels = s->arate[0] & 0x10000000u ? 2 : 1;
+    for (size_t i = 0; i < count; i++)
+        (*scratch)[i] = wide ? (int16_t)(p[2 * i] | p[2 * i + 1] << 8) : (int16_t)((p[i] - 128) * 256);
+    return count;
+}
+
 int smk_audio(const smk *s, int16_t **out, size_t *samples, int *rate, int *channels)
 {
     size_t cap = 0, n = 0;
@@ -358,7 +461,7 @@ int smk_audio(const smk *s, int16_t **out, size_t *samples, int *rate, int *chan
     int16_t *buf = NULL;
     *out = NULL; *samples = 0; *channels = 1;
     *rate = (int)(s->arate[0] & 0xffffff);
-    if (!(s->arate[0] & 0x40000000u) || *rate <= 0) return -1;
+    if (s->file || !(s->arate[0] & 0x40000000u) || *rate <= 0) return -1;
     for (f = 0; f < s->frames; f++) {
         const uint8_t *p = s->d + s->foff[f];
         size_t fn = s->fsize[f], i = 0;

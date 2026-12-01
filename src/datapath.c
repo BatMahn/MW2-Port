@@ -19,7 +19,7 @@ typedef struct {
 } dp_root;
 
 static dp_root g_roots[DP_MAX_ROOTS];
-static int     g_root_count;
+static int     g_root_count, g_env_added;
 
 /* ---- path helpers -------------------------------------------------------- */
 
@@ -75,6 +75,25 @@ static int resolve_in_dir(const char *root, const char *dos_path, char *out, siz
     int r;
 
     if (strlen(root) >= sizeof cur) return -1;
+#ifdef MW2_CLASSIC_MAC
+    /* HFS and the usual HFS+ volume already match names case-insensitively. */
+    struct stat st;
+    size_t used = strlen(root);
+    memcpy(cur, root, used + 1);
+    while ((r = next_component(&p, comp, sizeof comp)) == 1) {
+        size_t n = strlen(comp);
+        if (used + 1 + n >= sizeof cur) return -1;
+        cur[used++] = '/';
+        memcpy(cur + used, comp, n + 1);
+        used += n;
+    }
+    if (r < 0) return -1;
+    if (used < outlen && stat(cur, &st) == 0) {
+        memcpy(out, cur, used + 1);
+        return 0;
+    }
+    p = skip_drive(dos_path);
+#endif
     strcpy(cur, root);
     while ((r = next_component(&p, comp, sizeof comp)) == 1) {
         if (match_entry(cur, comp, hit, sizeof hit) != 0) return -1;
@@ -197,7 +216,7 @@ int dp_add_root(const char *dir)
     return 0;
 }
 
-void dp_clear_roots(void) { g_root_count = 0; }
+void dp_clear_roots(void) { g_root_count = 0; g_env_added = 0; }
 
 void dp_add_disc_roots(const char *disc)
 {
@@ -215,9 +234,8 @@ void dp_add_disc_roots(const char *disc)
 
 void dp_add_roots_from_env(void)
 {
-    static int done;
-    if (done) return;   /* idempotent: the mission loader and the sim both call it */
-    done = 1;
+    if (g_env_added) return;   /* idempotent: the mission loader and the sim both call it */
+    g_env_added = 1;
     dp_add_root(getenv("MW2_INSTALL_DIR"));
     dp_add_disc_roots(getenv("MW2_CD_DIR"));
     dp_add_disc_roots(getenv("MW2_CD_IMAGE"));

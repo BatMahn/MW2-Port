@@ -16,8 +16,8 @@ set(GAME_SRC
     ${ROOT}/src/bwd.c ${ROOT}/src/prj.c ${ROOT}/src/datapath.c ${ROOT}/src/sfx.c ${ROOT}/src/portcfg.c ${ROOT}/src/cdaudio.c ${ROOT}/src/cddrive.c
     ${ROOT}/src/gusmid.c ${ROOT}/src/shelldb.c ${ROOT}/src/smk.c ${ROOT}/src/vidfx.c ${ROOT}/src/lance.c ${ROOT}/src/ttext.c
     ${ROOT}/src/cockpitcfg.c)
-# (no MT-32 emulator on this build: menu music is Gravis patches or QuickTime's synth - mt32_none.c, qtmidi.c)
-set(PLAT_SRC sdl_core.c sdl_plat_carbon.c gl_dyn.c posix_mac.c posix_mac_path.c atomic8.c qtmidi.c mt32_none.c ${ROOT}/third_party/miniaudio.c)
+# Menu music uses QuickTime with the shared XMIDI sequencer.
+set(PLAT_SRC sdl_core.c sdl_plat_carbon.c gl_dyn.c posix_mac.c posix_mac_path.c atomic8.c qtmidi.c ${ROOT}/third_party/miniaudio.c)
 
 # the application icon (tools/mac_icon.py from the Windows icon) when there is one
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/icon.r)

@@ -75,6 +75,7 @@ typedef union SDL_Event {
 
 /* events */
 #define SDL_EVENT_QUIT 0x100
+#define SDL_EVENT_WINDOW_EXPOSED 0x204
 #define SDL_EVENT_KEY_DOWN 0x300
 #define SDL_EVENT_KEY_UP 0x301
 #define SDL_EVENT_TEXT_EDITING 0x302

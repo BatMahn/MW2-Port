@@ -17,6 +17,9 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#include <stdlib.h>
+#endif
 
 struct SDL_Window;
 
@@ -92,6 +95,35 @@ void rb_depth_bias(int on, float slope, float units);   /* glPolygonOffset(slope
 rb_tex rb_tex_new(void);
 void rb_tex_delete(rb_tex t);
 void rb_tex_image(rb_tex t, int w, int h, const void *rgba, int mipmaps);
+
+/* The texture decoders and some CPU drawings store numeric 0xAABBGGRR
+ * words. The GPU upload takes RGBA bytes on every architecture. */
+#if defined(MW2_RB_GL12)
+void rb_tex_image_abgr(rb_tex t, int w, int h, const uint32_t *pixels, int mipmaps);
+#else
+static inline void rb_tex_image_abgr(rb_tex t, int w, int h, const uint32_t *pixels, int mipmaps)
+{
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    if (pixels && w > 0 && h > 0) {
+        if ((size_t)w > SIZE_MAX / 4 / (size_t)h) return;
+        size_t n = (size_t)w * (size_t)h;
+        uint8_t *rgba = malloc(n * 4);
+        if (!rgba) return;
+        for (size_t i = 0; i < n; i++) {
+            uint32_t px = pixels[i];
+            rgba[4 * i] = (uint8_t)px;
+            rgba[4 * i + 1] = (uint8_t)(px >> 8);
+            rgba[4 * i + 2] = (uint8_t)(px >> 16);
+            rgba[4 * i + 3] = (uint8_t)(px >> 24);
+        }
+        rb_tex_image(t, w, h, rgba, mipmaps);
+        free(rgba);
+        return;
+    }
+#endif
+    rb_tex_image(t, w, h, pixels, mipmaps);
+}
+#endif
 void rb_tex_filter(rb_tex t, int min, int mag);
 void rb_tex_wrap(rb_tex t, int s, int tw);
 

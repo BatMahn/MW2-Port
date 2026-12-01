@@ -3894,10 +3894,12 @@ def starmate_attacks_structure(c):
         if dos:
             mate = star.index(b'GPS\0', star.index(b'GPS\0') + 4)
             struct.pack_into('<H', star, mate + 10, 29)  # MADDOG in the DOS archive
-        r = c.run('_dos' if dos else '_enhanced', secs=15, mission='GOLDSCN1', dos_look=dos, nostart=True,
+        # Point 2 approaches from over 500 m out in the DOS replay.
+        end = 22 if dos else 15
+        r = c.run('_dos' if dos else '_enhanced', secs=end, mission='GOLDSCN1', dos_look=dos, nostart=True,
                   throttle=0, twist=0, files={'USERSTAR.BWD': star}, keys=[(9.25, 'b'), (9.5, '2'), (10, '1')],
                   env={'MW2_START': '585,-59500,200', 'MW2_START_HEADING': 0, 'MW2_TEST_THING': '9:107',
-                       'MW2_TEST_BLD_KILL': '14.5:107', 'MW2_DAMAGE_LOG': 1, 'MW2_DEBUG_INVULN': 1})
+                       'MW2_TEST_BLD_KILL': f'{end - 0.5}:107', 'MW2_DAMAGE_LOG': 1, 'MW2_DEBUG_INVULN': 1})
         c(r.msg_time('Point 2 attacking your target') is not None, 'Point 2 acknowledges the structure order')
         c(r.at(10.25).get('cc') == 0, 'issuing the order returns to the Command Computer root')
         c('damage structure Blocking-Spike by USERSTAR' in r.out, 'Point 2 lands a shot on the roadblock')
@@ -5710,6 +5712,8 @@ def sable_flame_dropship_damage(c):
                    'MW2_TEST_TARGET': '8', 'MW2_TEST_PASSIVE': '1'})
     c(r.at(1).get('tgt_health', 0) > 7000 and 0 < r.at(16).get('tgt_health', 9999) < 6450,
       'player fire damages the stock Falcon dropship hull', str(r.at(16).get('tgt_health')))
+    c(any(state.get('a_gone') == 0x12 and state.get('a_dead') == 0 for state in r.states),
+      'the outer sections can break before the centre fails, as in DOS')
     c(r.last.get('a_dead') == 1, 'the dropship is destroyed by sustained player fire', str(r.last.get('a_armor')))
 
 
@@ -9360,6 +9364,22 @@ def bronze_anvil_native_target_handoff(c):
 
 
 @sequence
+def bronze_anvil_native_circling_waypoint(c):
+    """The trailing gunship retains the original waypoint after shared table compaction."""
+    with open(os.path.join(HERE, 'bron_dos_combat_ticks.txt')) as capture:
+        ticks = capture.read()
+    run = c.run(secs=8173 / 182 + 0.01, throttle=0, twist=0, mission='BRONSCN1', dos_look=True,
+                mech='maddog/mdg00std', dump='/0.001',
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'none', 'MW2_WATCH_ACTOR': '5'})
+    samples = {state['now'] * 182 // 1000: state for state in run.states}
+    route = samples.get(8147, {})
+    x, z = (route.get(key, math.inf) for key in ('w_goal_x', 'w_goal_z'))
+    c(math.hypot(x - 12136, z + 17979) <= 20, 'the rebuilt route keeps the original waypoint', str((x, z)))
+    twist = samples.get(8173, {}).get('w_twist', math.inf)
+    c(abs(twist - 594127 / 65536) <= 0.25, 'the gunship keeps the recorded torso aim after rebuilding', str(twist))
+
+
+@sequence
 def bronze_anvil_native_wreck_bounces(c):
     """Bronze Anvil's wreck pieces and impact chunks bounce in original DOS order."""
     with open(os.path.join(HERE, 'bron_dos_combat_ticks.txt')) as capture:
@@ -9409,10 +9429,10 @@ def golden_spade_native_chunk_spawns(c):
 
 @sequence
 def golden_spade_native_ppc_impact(c):
-    """The PPC impact, cockpit damage and detached arm bounces match DOS."""
+    """The PPC impact, cockpit damage and debris bounces match DOS."""
     with open(os.path.join(HERE, 'gold_dos_ppc_ticks.txt')) as capture:
         ticks = capture.read()
-    run = c.run(secs=4075 / 182 + 0.01, throttle=0, twist=0, mission='GOLDSCN1', dos_look=True,
+    run = c.run(secs=4639 / 182 + 0.01, throttle=0, twist=0, mission='GOLDSCN1', dos_look=True,
                 mech='maddog/mdg00std', dump='/0.001',
                 env={'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'none',
                      'MW2_AI_AIM_TRACE': '1', 'MW2_DEBRIS_TRACE': '2'})
@@ -9433,6 +9453,9 @@ def golden_spade_native_ppc_impact(c):
     c(bounces == [3911, 3997, 4050, 4075], 'the cockpit arm bounces on the recorded DOS ticks', str(bounces))
     slots = list(map(int, re.findall(r'^chunk 4075 body (\d+)$', run.out, re.M)))
     c(slots == [1, 2, 3, 5], 'a slug hitting a Golden Spade structure launches the original four fragments', str(slots))
+    missile_bounces = [int(tick) for tick in re.findall(r'^debris bounce (\d+) body 8$', run.out, re.M)
+                       if 4600 <= int(tick) <= 4639]
+    c(missile_bounces == [4633], 'the LRM impact fragment bounces on the original tick', str(missile_bounces))
 
 
 def main():

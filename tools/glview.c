@@ -1179,9 +1179,14 @@ static void on_radio(void *user, const char *name)
 {
     static char queue[8][12];
     static int qn, qpri[8], flushed;
+    static int32_t t_free = -100000;
+    static unsigned char *pcm;
     (void)user;
     if (!g_sfx) {
-        qn = g_radio_qn = g_radio_waiting = 0;
+        qn = g_radio_qn = g_radio_waiting = flushed = 0;
+        t_free = -100000;
+        free(pcm);
+        pcm = NULL;
         return;
     }
     g_radio_qn = qn + sfx_voice_busy(g_sfx);
@@ -1195,7 +1200,6 @@ static void on_radio(void *user, const char *name)
     }
     if (!name) {   /* drain: start the next queued line when the voice channel is free */
         int st, id;
-        static int32_t t_free = -100000;
         int32_t now = g_sim.now;
         /* pacing (mission time): a line starts as soon as it is queued - DOSBox: YELLSCN1's opener (yell00bS, queued by
          * the start node at t = 0) one frame after the power-up sound, TNJ1SCN1's trn1_01S as its node completes (2 s);
@@ -1208,7 +1212,6 @@ static void on_radio(void *user, const char *name)
         if (mw2_development_env("MW2_STATE_DUMP")) printf("RADIO now=%d %s id=%d\n", (int)g_sim.now, queue[0], id);   /* TEST hook (tests/sequences) */
         if (id > 0) sfx_play_voice(g_sfx, id, 1.0f);
         else {   /* not in the archive: the disc's voice files - KEATING\<name>.SFL (the training instructor) */
-            static unsigned char *pcm;   /* the line playing (one at a time) */
             char path[32];
             unsigned char *raw;
             size_t size;
@@ -2376,7 +2379,7 @@ static const hud_sprite *sat_sprite(const texture *t)
         free(rgba);
         return rc == 0 ? &g_sat_spr[k].s : NULL;
     }
-    if (hud_sprite_rgba(&g_sat_spr[k].s, (const uint8_t *)t->rgba, t->w, t->h) != 0) return NULL;
+    if (hud_sprite_abgr(&g_sat_spr[k].s, t->rgba, t->w, t->h) != 0) return NULL;
     return &g_sat_spr[k].s;
 }
 static const texture *sat_poly_texture(const wtb_poly *q)
@@ -3199,27 +3202,42 @@ static float g_auto_secs, g_auto_throttle, g_auto_twist, g_auto_elapsed;
 static int    g_perf = -1;
 static double g_perf_t[5], g_perf_sum[4], g_perf_max, g_perf_t0;
 static int    g_perf_n;
+static FILE  *g_perf_file;
+static FILE *perf_output(void) { return g_perf_file ? g_perf_file : stdout; }
 static double perf_now(void) { return (double)SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency(); }
 static void perf_frame_start(void)
 {
-    if (!MW2_DEVELOPMENT_LOGS) return;
-    if (g_perf < 0) g_perf = mw2_development_env("MW2_PERF") ? atoi(mw2_development_env("MW2_PERF")) : 0;
+    if (g_perf < 0) {
+#ifdef MW2_CLASSIC_MAC
+        const char *option = getenv("MW2_GL12_TIMING");
+        g_perf = option ? atoi(option) : 0;
+        if (g_perf > 0) {
+            char path[1100];
+            snprintf(path, sizeof path, "%sMW2-Perf.log", SDL_GetBasePath());
+            g_perf_file = fopen(path, "a");
+        }
+#else
+        const char *option = mw2_development_env("MW2_PERF");
+        g_perf = option ? atoi(option) : 0;
+#endif
+    }
     if (g_perf <= 0) return;
     g_perf_t[4] = perf_now();
 }
 static void perf_mark(int k)
 {
-    if (!MW2_DEVELOPMENT_LOGS || g_perf <= 0) return;
+    if (g_perf <= 0) return;
     if (k == 1 && g_perf >= 2) rb_finish();
     g_perf_t[k] = perf_now();
 }
 static void perf_report(int w, int h)
 {
     double now, fr;
-    if (!MW2_DEVELOPMENT_LOGS || g_perf <= 0) return;
+    FILE *out = perf_output();
+    if (g_perf <= 0) return;
     if (g_perf_t0 == 0) {
         g_perf_t0 = g_perf_t[4];
-        printf("perf: %s / %s, render target %d x %d\n", rb_backend_name(), rb_device_name(), w, h);
+        fprintf(out, "perf: %s / %s, render target %d x %d\n", rb_backend_name(), rb_device_name(), w, h);
     }
     g_perf_sum[0] += g_perf_t[0] - g_perf_t[4];
     g_perf_sum[1] += g_perf_t[1] - g_perf_t[0];
@@ -3231,10 +3249,10 @@ static void perf_report(int w, int h)
     now = perf_now();
     if (now - g_perf_t0 >= 2.0 && g_perf_n > 0) {
         double n = g_perf_n;
-        printf("perf: %.1f fps (%d x %d), ms per frame: before world %.2f, world %.2f, HUD etc %.2f, swap %.2f, worst frame %.1f\n",
+        fprintf(out, "perf: %.1f fps (%d x %d), ms per frame: before world %.2f, world %.2f, HUD etc %.2f, swap %.2f, worst frame %.1f\n",
                n / (now - g_perf_t0), w, h, 1000 * g_perf_sum[0] / n, 1000 * g_perf_sum[1] / n, 1000 * g_perf_sum[2] / n,
                1000 * g_perf_sum[3] / n, 1000 * g_perf_max);
-        fflush(stdout);
+        fflush(out);
         memset(g_perf_sum, 0, sizeof g_perf_sum); g_perf_max = 0; g_perf_n = 0; g_perf_t0 = now;
     }
 }
@@ -3253,6 +3271,9 @@ static void sim_log(void *u, const char *line)
 /* the drop screen (DOSBox: the simulation's own loading screen): the mission's launch picture (its brief record's SUPS
  * chunk names the disc's LAUNCH\<name>6.SHP, a 640 x 480 shape with its own palette) and LAUNCH6.SHP's "DROP PROCEDURE
  * INITIATED" at (368, 20) in light grey; drawn 4:3 in the window before the mission loads and held 2 s from launch (user choice) */
+#ifdef MW2_CLASSIC_MAC
+static struct { int x, y, w, h; } g_drop_overlay[5];
+#endif
 static rb_tex g_drop_tex, g_drop_texs[5];   /* the picture; with each LAUNCH6 frame 0-4 (0: the text alone) */
 static int    g_drop_dos;                  /* the DOS edition: the overlay where the DOS capture has it */
 static Uint64 g_drop_t0;
@@ -3316,7 +3337,30 @@ static void drop_screen_build(prj_archive *ma, const char *mission)
                 int fr;
                 for (fr = 0; fr <= 4; fr++) {   /* one texture per frame: 0x10007730 cycles all five, 0 included */
                     shp_frame sf;
-                    uint32_t *img = malloc(640 * 480 * 4);
+                    uint32_t *img;
+#ifdef MW2_CLASSIC_MAC
+                    if (shp_decode(d, n, fr, &sf) != 0) continue;
+                    int left = (g_drop_dos ? 348 : 351) + sf.left;
+                    int top = (g_drop_dos ? -4 : 0) + sf.top;
+                    img = calloc((size_t)sf.w * sf.h, sizeof *img);
+                    if (img) {
+                        for (int i = 0; i < sf.w * sf.h; i++) {
+                            int ci = sf.pix[i];
+                            if (sf.mask[i] && ci < 16)
+                                img[i] = 0xff000000u | (uint32_t)UI[ci][2] << 16 | (uint32_t)UI[ci][1] << 8 | UI[ci][0];
+                        }
+                        g_drop_texs[fr] = rb_tex_new();
+                        rb_tex_image_abgr(g_drop_texs[fr], sf.w, sf.h, img, 0);
+                        rb_tex_filter(g_drop_texs[fr], RB_NEAREST, RB_NEAREST);
+                        g_drop_overlay[fr].x = left;
+                        g_drop_overlay[fr].y = top;
+                        g_drop_overlay[fr].w = sf.w;
+                        g_drop_overlay[fr].h = sf.h;
+                        free(img);
+                    }
+                    shp_frame_free(&sf);
+#else
+                    img = malloc(640 * 480 * 4);
                     if (!img) break;
                     memcpy(img, rgba, 640 * 480 * 4);
                     if (shp_decode(d, n, fr, &sf) == 0) {
@@ -3330,9 +3374,10 @@ static void drop_screen_build(prj_archive *ma, const char *mission)
                         shp_frame_free(&sf);
                     }
                     g_drop_texs[fr] = rb_tex_new();
-                    rb_tex_image(g_drop_texs[fr], 640, 480, img, 0);
+                    rb_tex_image_abgr(g_drop_texs[fr], 640, 480, img, 0);
                     rb_tex_filter(g_drop_texs[fr], RB_LINEAR, RB_LINEAR);
                     free(img);
+#endif
                 }
             }
             free(d);
@@ -3340,52 +3385,60 @@ static void drop_screen_build(prj_archive *ma, const char *mission)
     }
     shp_frame_free(&pic);
     g_drop_tex = rb_tex_new();
-    rb_tex_image(g_drop_tex, 640, 480, rgba, 0);
+    rb_tex_image_abgr(g_drop_tex, 640, 480, rgba, 0);
     rb_tex_filter(g_drop_tex, RB_LINEAR, RB_LINEAR);
     free(rgba);
 }
-/* draw the drop screen into the window (4:3, centred) through a framebuffer blit */
+static void drop_screen_quad(rb_tex tex, float x0, float y0, float x1, float y1)
+{
+    const float qv[4][4] = {{x0, y0, 0, 1}, {x1, y0, 1, 1}, {x0, y1, 0, 0}, {x1, y1, 1, 0}};
+    static const int TRI[6] = {0, 1, 2, 2, 1, 3};
+    rb_hud_draw u = {0};
+    size_t off;
+    float *q = rb_stream(24 * sizeof *q, &off);
+    for (int k = 0; k < 6; k++) memcpy(q + k * 4, qv[TRI[k]], sizeof qv[0]);
+    u.u_tint[0] = u.u_tint[1] = u.u_tint[2] = g_drop_level;
+    u.u_tint[3] = 1;
+    u.u_textured = 1;
+    rb_program(RB_PROG_HUD);
+    rb_texture(0, tex);
+    rb_vertex(0, RB_STREAM, off);
+    rb_uniforms(0, &u, sizeof u);
+    rb_draw(0, 6);
+}
+
 static void drop_screen_draw(SDL_Window *win)
 {
-    int w, h, vw, vh;
-    rb_tex tex = g_drop_tex;
     if (!g_drop_tex) return;
-    {   /* the AIL timer (330000 us, 0x10007730): the next of the five frames every 330 ms */
-        int fr = (int)((SDL_GetTicks() / 330) % 5);
-        if (g_drop_texs[fr]) tex = g_drop_texs[fr];
-    }
+    int w, h, vw, vh;
+    /* The AIL timer advances the five shapes every 330 ms. */
+    int fr = (int)((SDL_GetTicks() / 330) % 5);
     SDL_GetWindowSizeInPixels(win, &w, &h);
     vh = h; vw = h * 4 / 3; if (vw > w) { vw = w; vh = w * 3 / 4; }
-    {   /* a textured quad (a framebuffer blit into a multisampled window - anti-aliasing on - is not allowed and
-         * left the screen black): the HUD's program, the picture x k */
-        static const float black[4] = {0, 0, 0, 1};
-        float x0, y0, x1, y1;
-        rb_hud_draw u;
-        size_t off;
-        float *q;
-        x0 = -(float)vw / (float)w; x1 = -x0; y0 = -(float)vh / (float)h; y1 = -y0;
-        q = rb_stream(24 * sizeof *q, &off);
-        {   /* (the strip's two triangles, as a list) */
-            const float qv[4][4] = {{x0, y0, 0, 1}, {x1, y0, 1, 1}, {x0, y1, 0, 0}, {x1, y1, 1, 0}};
-            static const int TRI[6] = {0, 1, 2, 2, 1, 3};
-            int k;
-            for (k = 0; k < 6; k++) memcpy(q + k * 4, qv[TRI[k]], sizeof qv[0]);
-        }
-        rb_frame(w, h);
-        rb_target(0);
-        rb_viewport(0, 0, w, h);
+    float x0 = -(float)vw / w, y0 = -(float)vh / h;
+    static const float black[4] = {0, 0, 0, 1};
+    rb_frame(w, h);
+    rb_target(0);
+    rb_viewport(0, 0, w, h);
+    rb_scissor(0, 0, 0, 0, 0);
+    rb_clear(black, 1, 1);
+    rb_depth_test(0);
+    rb_blend(RB_BLEND_OFF);
+#ifdef MW2_CLASSIC_MAC
+    drop_screen_quad(g_drop_tex, x0, y0, -x0, -y0);
+    if (g_drop_texs[fr]) {
+        float sx = -2.0f * x0 / 640, sy = -2.0f * y0 / 480;
+        float left = x0 + g_drop_overlay[fr].x * sx, top = -y0 - g_drop_overlay[fr].y * sy;
+        rb_scissor(1, (w - vw) / 2, (h - vh) / 2, vw, vh);
+        rb_blend(RB_BLEND_ALPHA);
+        drop_screen_quad(g_drop_texs[fr], left, top - g_drop_overlay[fr].h * sy,
+                         left + g_drop_overlay[fr].w * sx, top);
         rb_scissor(0, 0, 0, 0, 0);
-        rb_clear(black, 1, 1);
-        rb_depth_test(0); rb_blend(RB_BLEND_OFF);
-        memset(&u, 0, sizeof u);
-        u.u_tint[0] = u.u_tint[1] = u.u_tint[2] = g_drop_level; u.u_tint[3] = 1.0f;
-        u.u_textured = 1;
-        rb_program(RB_PROG_HUD);
-        rb_texture(0, tex);
-        rb_vertex(0, RB_STREAM, off);
-        rb_uniforms(0, &u, sizeof u);
-        rb_draw(0, 6);
+        rb_blend(RB_BLEND_OFF);
     }
+#else
+    drop_screen_quad(g_drop_texs[fr] ? g_drop_texs[fr] : g_drop_tex, x0, y0, -x0, -y0);
+#endif
     rb_present();
 }
 /* the target viewer's range (DOS 0x30173, 3Dfx 0x10021150): whole metres (cm / 100, truncated) "%3ldm" up to 1000, then
@@ -3587,8 +3640,8 @@ static int draw_dos_target_pixels(const wire_poly *polys, int count, float bx, f
         }
     }
     if (!g_wire_image.tex) {
-        if (hud_sprite_rgba(&g_wire_image, (const uint8_t *)g_wire_pixels, w, h) != 0) return 0;
-    } else rb_tex_image(g_wire_image.tex, w, h, g_wire_pixels, 0);
+        if (hud_sprite_abgr(&g_wire_image, g_wire_pixels, w, h) != 0) return 0;
+    } else rb_tex_image_abgr(g_wire_image.tex, w, h, g_wire_pixels, 0);
     hud_draw_rect_tex(g_hud, &g_wire_image, bx, by, bw, bh, NULL);
     return 1;
 }
@@ -6244,10 +6297,15 @@ static void test_dump(const char *tag)
     }
     if (mw2_development_env("MW2_WATCH_ACTOR") && g_sim_ok && g_sim.anim_pl) {   /* TEST ONLY: an actor's walk animation (idle_mech_rests) */
         int wa = atoi(mw2_development_env("MW2_WATCH_ACTOR"));
-        if (wa >= 0 && wa < g_actor_count)
+        if (wa >= 0 && wa < g_actor_count) {
             printf(" w_key=%.3f w_seq=%d w_on=%d w_thr=%.3f w_x=%d w_z=%d w_hd=%.1f w_st=%d", (double)g_actors[wa].t, g_sim.anim_pl[wa].cur, g_sim.anim_pl[wa].on,
                    (double)(g_sim.minds ? g_sim.minds[wa].thr_servo : 0.0f), g_actors[wa].mech.origin[0], g_actors[wa].mech.origin[2],
                    (double)g_actors[wa].mech.heading, g_sim.minds ? g_sim.minds[wa].state : -1);
+            if (g_sim.minds) {
+                const ai_mind *mind = &g_sim.minds[wa];
+                printf(" w_goal_x=%.0f w_goal_z=%.0f w_twist=%.3f", mind->flank_x, mind->flank_z, mind->twist);
+            }
+        }
     }
     if (mw2_development_env("MW2_TEST_MISSION_STATE")) {
         printf(" nuke_left=%.0f nuke_r=%.0f powers=", g_sim.nuke_left, g_sim.nuke_r);
@@ -6704,26 +6762,148 @@ static void cheat_key(char ch, SDL_Window *win)
     }
 }
 
+
+#ifdef MW2_CLASSIC_MAC
+/* A mission has finished but the shell and its GL context still own the app.
+ * Release per-flight caches while the simulation's context is still current. */
+static void classic_flight_cleanup(void)
+{
+    for (int k = 0; k < 65; k++)
+        for (int q = 0; q < 4; q++) {
+            if (g_alod[k].ok[q]) mech3d_free(&g_alod[k].m[q]);
+            if (g_tiact[k].ok[q]) mech3d_free(&g_tiact[k].m[q]);
+        }
+    memset(g_alod, 0, sizeof g_alod);
+    memset(g_tiact, 0, sizeof g_tiact);
+    ti_world_attach(NULL);
+    for (int k = 0; k < 9; k++) {
+        wtb_free(&g_proj[k].model);
+        wtb_free(&g_tiproj[k].model);
+        tex_free(&g_tip_tex[k]);
+    }
+    g_proj_ok = 0;
+    g_tiproj_src = NULL;
+    g_tip_n = g_tip_state = 0;
+    fx_flush();
+
+    for (int k = 0; k < 64; k++) hud_sprite_free(&g_sat_spr[k].s);
+    memset(g_sat_spr, 0, sizeof g_sat_spr);
+    g_sat_spr_next = 0;
+    for (int k = 0; k < 16; k++)
+        for (int q = 0; q < 4; q++) hud_sprite_free(&g_tdmg[k].lvl[q]);
+    memset(g_tdmg, 0, sizeof g_tdmg);
+    cheat_reset();
+    for (int k = 0; k < 30; k++) free(g_dorcs.txt[k]);
+    memset(&g_dorcs, 0, sizeof g_dorcs);
+    hud_destroy(g_hud);
+    g_hud = NULL;
+    /* rb_quit deletes the sprite textures. Clear handles before reusing the backend. */
+    memset(&g_hs_rgp, 0, sizeof g_hs_rgp);
+    memset(&g_hs_rtgp, 0, sizeof g_hs_rtgp);
+    memset(&g_hs_rtgt, 0, sizeof g_hs_rtgt);
+    memset(&g_hs_rtof, 0, sizeof g_hs_rtof);
+    memset(&g_hs_ruser, 0, sizeof g_hs_ruser);
+    memset(&g_hs_rnp, 0, sizeof g_hs_rnp);
+    memset(&g_hs_rtnp, 0, sizeof g_hs_rtnp);
+    memset(&g_hs_vp, 0, sizeof g_hs_vp);
+    memset(&g_hs_rcl, 0, sizeof g_hs_rcl);
+    memset(&g_hs_rcl_dos, 0, sizeof g_hs_rcl_dos);
+    memset(&g_hs_reticle_dos, 0, sizeof g_hs_reticle_dos);
+    memset(&g_hs_tgt_dos, 0, sizeof g_hs_tgt_dos);
+    memset(&g_hs_compass, 0, sizeof g_hs_compass);
+    memset(&g_hs_reticle, 0, sizeof g_hs_reticle);
+    memset(&g_hs_damage, 0, sizeof g_hs_damage);
+    memset(&g_hs_dmg_lvl, 0, sizeof g_hs_dmg_lvl);
+    memset(&g_hs_cmpmk, 0, sizeof g_hs_cmpmk);
+    memset(&g_hs_altmk, 0, sizeof g_hs_altmk);
+    memset(&g_hs_gp, 0, sizeof g_hs_gp);
+    memset(&g_hs_off, 0, sizeof g_hs_off);
+    memset(&g_hs_tgt, 0, sizeof g_hs_tgt);
+    memset(&g_hs_tgtoff, 0, sizeof g_hs_tgtoff);
+    memset(&g_hs_blip, 0, sizeof g_hs_blip);
+    memset(&g_hs_alt, 0, sizeof g_hs_alt);
+    memset(&g_hs_alttop, 0, sizeof g_hs_alttop);
+    memset(&g_hs_msgbar, 0, sizeof g_hs_msgbar);
+    memset(&g_hs_mbar, 0, sizeof g_hs_mbar);
+    memset(&g_hs_paused, 0, sizeof g_hs_paused);
+    memset(&g_hs_snow, 0, sizeof g_hs_snow);
+    memset(&g_hs_vtgt_nav, 0, sizeof g_hs_vtgt_nav);
+    memset(&g_hs_vtgt_navr, 0, sizeof g_hs_vtgt_navr);
+    memset(&g_hs_navmk, 0, sizeof g_hs_navmk);
+    memset(&g_hs_edge, 0, sizeof g_hs_edge);
+
+    g_drop_tex = g_frame_tgt = 0;
+    memset(g_drop_texs, 0, sizeof g_drop_texs);
+    memset(g_lr_fbo, 0, sizeof g_lr_fbo);
+    free(g_wt_box);
+    g_wt_box = NULL;
+    g_pit_for = -1;
+    g_pit_n = 0;
+}
+
+static void classic_flight_reset(void)
+{
+    g_world = g_patrol = g_results_written = g_sim_ok = 0;
+    g_pilot = g_cockpit = g_walk = 1;
+    g_pl_target = g_nav_sel = g_tgt_sel = g_tgt_thing = -1;
+    g_eye_pan = g_eye_tilt = 0;
+    g_zoom = g_cam_zoom = g_drop_level = 1.0f;
+    g_frame_no = 0;
+    g_perf = -1; g_perf_n = 0; g_perf_t0 = g_perf_max = 0;
+    memset(g_perf_sum, 0, sizeof g_perf_sum);
+    g_vport = g_satmap = g_radar_big = g_hud_off = g_dmg_off = g_tgtdisp_off = 0;
+    g_radar_mode = g_tgtdisp = 1;
+    g_radar_ri[0] = g_radar_ri[1] = g_radar_ri[2] = 2;
+    memset(g_nav_seen, 0, sizeof g_nav_seen);
+    memset(g_msg_line, 0, sizeof g_msg_line);
+    g_radio_qn = g_radio_waiting = g_vq_n = g_vq_phase = 0;
+    g_autopilot = g_ap_avoiding = g_reset_inputs = g_vision = 0;
+    g_frame_ticks = 182.0f / 30.0f;
+    g_groups[0] = UINT32_MAX;
+    g_groups[1] = g_groups[2] = 0;
+    g_cc_page = g_mm_ed_req = g_mm_tx_req = g_mm_ned = g_mm_tx_lock = -1;
+    g_mm_vol[0] = g_mm_vol[1] = g_mm_vol[2] = -1;
+    g_mm_depth = g_mm_quit = g_mm_flee = g_mm_world_dirty = 0;
+    g_notex_actors = g_notex_world = fx_detail_low = world3d_density_low = 0;
+    g_lodq = 1;
+    g_auto_on = 0;
+    g_auto_elapsed = 0;
+    g_auto_dt = 1.0f / 30.0f;
+    g_flash_t0 = g_amp_fade_end = g_exit_fade_t0 = g_sd_at = -1;
+    g_hud_slot = g_snow_t0 = g_snow_step = -1;
+    g_pl_stride = 100.0f;
+    g_camode = g_cam_prev = g_cam_last = 0;
+    g_follow = g_fire_was = 0;
+    g_heat_acc = g_thr_acc = g_jet_acc = -1;
+    g_heat_seen = g_thr_seen = g_jet_seen = 0;
+    g_heat_s = g_heat_x = g_thr_s = g_jet_s = 0;
+    g_mm_prev_en = g_mm_prev_ab = 0;
+}
+#endif
+
 int main(int argc, char **argv)
 {
     char err[256], title[256];
-    prj_archive *ma, *ta;
-    SDL_Window *win;
-    glr *r;
+    prj_archive *ma = NULL, *ta = NULL;
+    SDL_Window *win = NULL;
+    glr *r = NULL;
     glr_view v;
     int ati, mi = 0, ni = 0, camo = 0, clan = 0, running = 1, dragging = 0, msaa = 1, w, h, exit_code = 0;
     int dos_native_interpolation;
     const char *rec = argc > 4 ? argv[4] : MECHS[0], *mission = argc > 5 ? argv[5] : MISSIONS[0];
 
+#ifdef MW2_CLASSIC_MAC
+    classic_flight_reset();
+#endif
     if (argc < 4) { fprintf(stderr, "usage: %s MODELS.PRJ TEXTURES.PRJ ati|3dfx [RECORD MISSION]\n", argv[0]); return 2; }
-    if (!(ma = prj_open(argv[1], err, sizeof err)) || !(ta = prj_open(argv[2], err, sizeof err))) { fprintf(stderr, "%s\n", err); return 1; }
+    if (!(ma = prj_open(argv[1], err, sizeof err)) || !(ta = prj_open(argv[2], err, sizeof err))) { fprintf(stderr, "%s\n", err); exit_code = 1; goto cleanup; }
     /* the texture archive's kind: 0 3Dfx / S3, 1 ATi, 2 PowerVR, 3 DOS (the shell passes the edition's) */
     ati = strcmp(argv[3], "ati") == 0 ? 1 : strcmp(argv[3], "pvr") == 0 ? 2 : strcmp(argv[3], "dos") == 0 ? 3 : strcmp(argv[3], "mga") == 0 ? 4 : 0;
     g_drop_dos = ati == 3;
     g_tex_kind = ati;
     mech3d_dos_hips = ati == 3;   /* the DOS edition's unit placement */
 
-    if (!SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
+    if (!SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); exit_code = 1; goto cleanup; }
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) fprintf(stderr, "audio unavailable: %s\n", SDL_GetError());
     {   /* MW2PORT.CFG (install dir): resolution desktop (native fullscreen, default) / window / WxH; aa samples; gpu.
          * Tests (an explicit MW2_SIZE, or the offscreen driver) stay windowed at that size. */
@@ -6755,7 +6935,7 @@ int main(int argc, char **argv)
                 snprintf(msg, sizeof msg, "MechWarrior 2 needs an ATI Rage 128 or newer graphics card with at least 8 MB of video memory (this one has %d MB).", vram);
                 fprintf(stderr, "%s\n", msg);
                 SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "MechWarrior 2", msg, NULL);
-                return 1;
+                exit_code = 1; goto cleanup;
             }
             if (vram >= 16) { cw = 1024; ch = 768; }
             if (ww > cw || wh > ch) {
@@ -6800,7 +6980,7 @@ int main(int argc, char **argv)
                      win ? gerr : SDL_GetError());
             fprintf(stderr, "MechWarrior 2: %s\n", m);
             if (!test) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "MechWarrior 2", m, win);
-            return 1;
+            exit_code = 1; goto cleanup;
         }
         g_vsync = pc.vsync || !rb_vsync(0);
         if (!pc.vsync && g_vsync) fprintf(stderr, "Could not disable VSync: %s\n", SDL_GetError());
@@ -6929,9 +7109,9 @@ int main(int argc, char **argv)
     sfx_loops_apart = g_edition == PORTCFG_ED_DOS;
     msim_set_dos(g_edition == PORTCFG_ED_DOS);
     r = glr_create();
-    if (!r) return 1;
+    if (!r) { exit_code = 1; goto cleanup; }
     glr_set_dos_interpolated_gouraud(r, dos_native_interpolation);
-    if (load(r, ma, ta, ati, rec, mission, camo, clan) != 0) return 1;
+    if (load(r, ma, ta, ati, rec, mission, camo, clan) != 0) { exit_code = 1; goto cleanup; }
     g_sfx = sfx_create(ma);   /* NULL without an audio device: silent */
     g_voice_off = g_sfx == NULL;
     if (g_world && g_sim_ok && !g_drop_tex) music_start(g_sim.music_track);   /* the mission was loaded before the mixer existed (with the drop screen: as it fades) */
@@ -8988,7 +9168,8 @@ int main(int argc, char **argv)
             }
             g_frame_320 = g_frame_320 && w >= 320 && h >= 200;
 #endif
-            if (lowres_target(dw, dh, rgb565) == 0) {
+            if ((g_frame_320 || rgb565 || dw != w || dh != h ||
+                 (int64_t)w * 3 != (int64_t)h * 4) && lowres_target(dw, dh, rgb565) == 0) {
                 w = dw; h = dh;
                 rb_target(g_lr_fbo[0]);
                 g_frame_tgt = g_lr_fbo[0];
@@ -10947,22 +11128,41 @@ int main(int argc, char **argv)
         SDL_SetWindowTitle(win, g_world ? "MechWarrior 2" : title);
     }
     if (g_world) write_results();   /* left early: the shell still gets a result */
+cleanup:
+    if (g_perf_file) { fclose(g_perf_file); g_perf_file = NULL; }
     music_stop();
-    if (g_have_mech) { mech3d_free(&g_mech); c3d_free_scene(&g_scene); }
-    if (g_actors) { if (g_sim_ok) msim_free(&g_sim); world3d_free_actors(g_actors, g_actor_count); }
-    if (g_pl_ok) mech3d_free(&g_pl);
-    sfx_destroy(g_sfx);
-    glr_destroy(r);
+#ifdef MW2_CLASSIC_MAC
+    classic_flight_cleanup();
+    if (g_plpit_ok) { mech3d_free(&g_plpit); g_plpit_ok = 0; }
+#endif
+    if (g_have_mech) { mech3d_free(&g_mech); c3d_free_scene(&g_scene); g_have_mech = 0; }
+    if (g_sim_ok) msim_free(&g_sim);
+    g_sim_ok = 0;
+    if (g_actors) world3d_free_actors(g_actors, g_actor_count);
+    g_actors = NULL;
+    g_actor_count = 0;
+    if (g_pl_ok) { mech3d_free(&g_pl); g_pl_ok = 0; }
+    sfx_destroy(g_sfx); g_sfx = NULL;
+    on_radio(NULL, NULL);
+    if (r) glr_destroy(r);
     hud_sprite_free(&g_wire_image);
     free(g_wire_pixels); g_wire_pixels = NULL; g_wire_capacity = 0;
     syskeys_update(0);   /* the system's shortcuts back (atexit too, for the other ways out) */
     rb_quit();
     if (g_im_dev.joy) { SDL_CloseJoystick(g_im_dev.joy); g_im_dev.joy = NULL; }
-    SDL_DestroyWindow(win);
+    if (win) {
+#ifdef MW2_CLASSIC_MAC
+        SDL_SetWindowRelativeMouseMode(win, false);
+#endif
+        SDL_DestroyWindow(win);
+    }
     SDL_Quit();
     if (g_fx_ta && g_fx_ta != ta) prj_close(g_fx_ta);   /* the mission's first texture archive, after a Video mode change */
+    g_fx_ta = NULL;
+    g_view = NULL;
     titanium_open(0);
-    prj_close(ma); prj_close(ta);
+    if (ma) prj_close(ma);
+    if (ta) prj_close(ta);
     return exit_code;   /* 42: Flee to Windows (the shell leaves too) */
 }
 

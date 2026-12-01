@@ -27,7 +27,7 @@ typedef void (APIENTRY *pfn_active_tex)(GLenum);
 gl12_state G;
 gl12_tex *g12_tex;
 int g12_ntex;
-int g12_maxtex = 256, g12_units = 1, g12_lodok, g12_trace, g12_nofog;
+int g12_maxtex = 256, g12_units = 1, g12_lodok, g12_trace, g12_nofog, g12_exact_spans;
 
 static int g_captex;
 static gl12_buf *g_buf;
@@ -254,6 +254,12 @@ int rb_init(SDL_Window *win, int pref, int samples, char *err, size_t errn)
     }
     g12_trace = mw2_development_env("MW2_GL12_TRACE") != NULL;
     g12_nofog = mw2_development_env("MW2_GL12_NOFOG") != NULL;
+#ifdef MW2_CLASSIC_MAC
+    env = getenv("MW2_GL12_EXACT_DOS");
+    g12_exact_spans = env && atoi(env) != 0;
+#else
+    g12_exact_spans = 1;
+#endif
     g_fogn = g12_maxtex < 2048 ? g12_maxtex : 2048;
     {   /* vsync (none on SDL's offscreen driver: the tests) */
         const char *vd = SDL_GetCurrentVideoDriver();
@@ -355,18 +361,43 @@ void rb_tex_delete(rb_tex h)
 void rb_tex_filter(rb_tex h, int min, int mag) { gl12_tex *t = gl12_T(h); if (t && (t->min != min || t->mag != mag)) { gl12_flush(); t->min = min; t->mag = mag; } }
 void rb_tex_wrap(rb_tex h, int s, int tw) { gl12_tex *t = gl12_T(h); if (t && (t->ws != s || t->wt != tw)) { gl12_flush(); t->ws = s; t->wt = tw; } }
 
-void rb_tex_image(rb_tex h, int w, int hh, const void *rgba, int mipmaps)
+static void tex_image(rb_tex h, int w, int hh, const void *rgba, int mipmaps, int words)
 {
     gl12_tex *t = gl12_T(h);
     size_t n;
-    if (!t || w <= 0 || hh <= 0 || t->target) return;
+    if (!t || w <= 0 || hh <= 0 || t->target || (size_t)w > SIZE_MAX / 4 / (size_t)hh) return;
     gl12_flush();   /* (a draw batched before keeps the old texels: OpenGL's order) */
     n = (size_t)w * (size_t)hh * 4;
     if (!t->rgba || t->w != w || t->h != hh) { free(t->rgba); t->rgba = malloc(n); }
     if (!t->rgba) { fprintf(stderr, "rb: out of memory\n"); exit(1); }
-    if (rgba) memcpy(t->rgba, rgba, n); else memset(t->rgba, 0, n);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    if (rgba && words) {
+        const uint32_t *pixels = rgba;
+        for (size_t i = 0; i < n / 4; i++) {
+            uint32_t px = pixels[i];
+            t->rgba[4 * i] = (uint8_t)px;
+            t->rgba[4 * i + 1] = (uint8_t)(px >> 8);
+            t->rgba[4 * i + 2] = (uint8_t)(px >> 16);
+            t->rgba[4 * i + 3] = (uint8_t)(px >> 24);
+        }
+    } else
+#else
+    (void)words;
+#endif
+    if (rgba) memcpy(t->rgba, rgba, n);
+    else memset(t->rgba, 0, n);
     t->w = w; t->h = hh; t->mips = mipmaps != 0;
     t->ver++;
+}
+
+void rb_tex_image(rb_tex h, int w, int hh, const void *rgba, int mipmaps)
+{
+    tex_image(h, w, hh, rgba, mipmaps, 0);
+}
+
+void rb_tex_image_abgr(rb_tex h, int w, int hh, const uint32_t *pixels, int mipmaps)
+{
+    tex_image(h, w, hh, pixels, mipmaps, 1);
 }
 
 const uint8_t *gl12_tex_texels(rb_tex h, int *w, int *hh)
@@ -400,6 +431,15 @@ static uint8_t *variant_texels(const gl12_tex *t, int kind, int param, int *w, i
                 d[3] = sq ? (uint8_t)floor(sqrt(s[3] / 255.0) * 255.0 + 0.5) : s[3];
             }
         *w = W; *h = H;
+        return o;
+    }
+    if (kind == GV_DOSSMOOTH) {
+        if (t->w != 256 || t->h < 17) return NULL;
+        o = malloc(256 * 4);
+        if (!o) return NULL;
+        memcpy(o, t->rgba + 16 * 256 * 4, 256 * 4);
+        for (i = 0; i < 256; i++) o[i * 4 + 3] = 255;
+        *w = 256; *h = 1;
         return o;
     }
     if (kind == GV_DOSPAIR) {   /* (t: the DOS table, 256 x 17) 2 x 256: row i = palette i, palette i + 1 */
@@ -917,12 +957,12 @@ static gl12_tex *draw_target(void)
 }
 
 /* ---- state */
-void rb_viewport(int x, int y, int w, int h) { G.vp[0] = x; G.vp[1] = y; G.vp[2] = w; G.vp[3] = h; }
-void rb_scissor(int on, int x, int y, int w, int h) { gl12_flush(); G.sc_on = on; G.sc[0] = x; G.sc[1] = y; G.sc[2] = w; G.sc[3] = h; }
-void rb_blend(int mode) { gl12_flush(); G.blend = mode; }
-void rb_depth_test(int on) { gl12_flush(); G.dtest = on; }
-void rb_depth_write(int on) { gl12_flush(); G.dwrite = on; }
-void rb_depth_func(int func) { gl12_flush(); G.dfunc = func; }
+void rb_viewport(int x, int y, int w, int h) { if (G.vp[0] != x || G.vp[1] != y || G.vp[2] != w || G.vp[3] != h) gl12_flush(); G.vp[0] = x; G.vp[1] = y; G.vp[2] = w; G.vp[3] = h; }
+void rb_scissor(int on, int x, int y, int w, int h) { if (G.sc_on != on || (on && (G.sc[0] != x || G.sc[1] != y || G.sc[2] != w || G.sc[3] != h))) gl12_flush(); G.sc_on = on; G.sc[0] = x; G.sc[1] = y; G.sc[2] = w; G.sc[3] = h; }
+void rb_blend(int mode) { if (G.blend != mode) { gl12_flush(); G.blend = mode; } }
+void rb_depth_test(int on) { if (G.dtest != on) { gl12_flush(); G.dtest = on; } }
+void rb_depth_write(int on) { if (G.dwrite != on) { gl12_flush(); G.dwrite = on; } }
+void rb_depth_func(int func) { if (G.dfunc != func) { gl12_flush(); G.dfunc = func; } }
 void rb_depth_bias(int on, float slope, float units) { gl12_flush(); G.bias = on; G.slope = slope; G.units = units; }
 void rb_program(int prog) { G.prog = prog; }
 void rb_texture(int unit, rb_tex t)
@@ -1049,7 +1089,8 @@ static int bind_unit0(const gl12_key *k)
     tex_enable(0, 1, 0);
     if (C.bound[0] != g->id) bind2d(0, g->id);
     else active(0);
-    if (k->var == GV_DOSPAIR) tile_params(g, RB_NEAREST, RB_NEAREST, GL_REPEAT, GL_CLAMP_TO_EDGE, -1);
+    if (k->var == GV_DOSSMOOTH) tile_params(g, RB_LINEAR, RB_LINEAR, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE, -1);
+    else if (k->var == GV_DOSPAIR) tile_params(g, RB_NEAREST, RB_NEAREST, GL_REPEAT, GL_CLAMP_TO_EDGE, -1);
     else tile_params(g, t->min, t->mag, t->ws == RB_REPEAT ? GL_REPEAT : GL_CLAMP_TO_EDGE, t->wt == RB_REPEAT ? GL_REPEAT : GL_CLAMP_TO_EDGE, k->lod);
     return 1;
 }
@@ -1235,10 +1276,14 @@ static void tile_bind_params(gl12_var *var, int min, int mag)
 {
     int i;
     for (i = 0; i < var->ntx * var->nty; i++) {
-        bind2d(0, var->t[i].id);
-        tile_params(&var->t[i], min, mag, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE, -1);
+        gl12_tile *tile = &var->t[i];
+        if (tile->min == gl_min(min, tile->levels) &&
+            tile->mag == (mag == RB_LINEAR ? GL_LINEAR : GL_NEAREST) &&
+            tile->ws == GL_CLAMP_TO_EDGE && tile->wt == GL_CLAMP_TO_EDGE &&
+            (!g12_lodok || tile->base == -1)) continue;
+        bind2d(0, tile->id);
+        tile_params(tile, min, mag, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE, -1);
     }
-    C.bound[0] = 0;
 }
 
 void gl12_tiled_tris(const gl12_key *k, rb_tex h, const gl12_vtx *v, int n)

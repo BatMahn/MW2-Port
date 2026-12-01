@@ -588,6 +588,17 @@ int shim_dos_projectile_terrain(int barrier)
     return alive;
 }
 
+void shim_dos_convergence_point(const int32_t origin[3], const int32_t direction[3], int32_t range, int32_t out[3])
+{
+    float eye[3], dir[3], point[3];
+    for (int axis = 0; axis < 3; axis++) {
+        eye[axis] = (float)origin[axis];
+        dir[axis] = (float)direction[axis] / 65536.0f;
+    }
+    dos_convergence_point(eye, dir, range, point);
+    for (int axis = 0; axis < 3; axis++) out[axis] = (int32_t)point[axis];
+}
+
 unsigned shim_dos_projectile_launch(int weapon, unsigned roll, int32_t gravity, int32_t radius, const int32_t from[3],
                                     const int32_t to[3], int32_t out[7])
 {
