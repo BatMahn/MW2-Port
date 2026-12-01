@@ -11,6 +11,7 @@
 typedef struct smk_s smk;
 
 smk *smk_open_mem(const uint8_t *data, size_t len);   /* data must outlive the decoder */
+smk *smk_open_owned(uint8_t *data, size_t len);       /* consumes the malloc'd buffer even on failure */
 smk *smk_open_file(const char *path);
 void smk_close(smk *s);
 int  smk_width(const smk *s);

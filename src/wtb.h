@@ -10,8 +10,7 @@
  *   0x08  char name[16]   each byte negated, e.g. "tw1_hips"
  *   0x18  u16 vertex_count
  *   0x1A  u16 polygon_count
- *   0x1C  u16 flags       low bits ?, 0x1000 / 0x2000 seen on multi-object
- *                         records (meaning unconfirmed)
+ *   0x1C  u16 flags       DOS 0x2000 marks a split object with a final placement vertex
  *   0x1E  u16 ?
  *   0x20  vertex_count x { i32 x, i32 y, i32 z, u16 a, u16 b }   (a, b: unknown)
  *   then  polygon_count records, FIXED size by vertex count (this is how the
@@ -71,6 +70,11 @@ typedef struct {
     int         object_count;
     int         extended;  /* 1 = 3D-edition layout */
 } wtb_model;
+
+static inline int wtb_dos_split_piece(const wtb_model *model, const wtb_object *object)
+{
+    return !model->extended && (object->flags & 0x2000) && object->vert_count > 1;
+}
 
 /* Parse a POLY payload. Returns 0 on success, -1 if malformed. */
 int  wtb_parse(const uint8_t *data, size_t len, wtb_model *out);

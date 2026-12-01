@@ -785,13 +785,12 @@ static void draw_bg(void)
 }
 static smk *open_smk(const char *name)
 {
-    char p[700];
-    {
-        char dn[64];
-        snprintf(dn, sizeof dn, "SMK\\%s.SMK", name);
-        snprintf(p, sizeof p, "%s", gpath(dn));
-    }
-    return smk_open_file(p);
+    char path[64];
+    uint8_t *data;
+    size_t len;
+    snprintf(path, sizeof path, "SMK/%s.SMK", name);
+    if (dp_read_file(path, &data, &len) != 0) return NULL;
+    return smk_open_owned(data, len);
 }
 static void blit_smk(smk *s, int x, int y)
 {
@@ -816,15 +815,10 @@ static clip *clip_open(const char *name)
 {
     clip *c = calloc(1, sizeof *c);
     char dn[64];
-    FILE *fp;
     if (!c || !name) { free(c); return NULL; }
     if ((c->s = open_smk(name))) return c;
     snprintf(dn, sizeof dn, "SMK\\%s.SHP", name);
-    if ((fp = fopen(gpath(dn), "rb"))) {
-        fseek(fp, 0, SEEK_END); c->len = (size_t)ftell(fp); fseek(fp, 0, SEEK_SET);
-        if ((c->shp = malloc(c->len)) && fread(c->shp, 1, c->len, fp) == c->len && shp_decode(c->shp, c->len, 0, &c->fr) == 0) c->have_fr = 1;
-        fclose(fp);
-    }
+    if (dp_read_file(dn, &c->shp, &c->len) == 0 && shp_decode(c->shp, c->len, 0, &c->fr) == 0) c->have_fr = 1;
     if (!c->have_fr) { free(c->shp); free(c); return NULL; }
     return c;
 }
@@ -1566,18 +1560,11 @@ static char g_load_scene[16];   /* the mission about to launch, e.g. "YELLSCN1" 
 static int load_shp_pal(const char *name, shp_frame *fr, uint8_t pal[256][3])
 {
     char dn[64];
-    const char *p;
-    FILE *f;
-    long n;
+    size_t n;
     uint8_t *d;
     snprintf(dn, sizeof dn, "LAUNCH\\%s.SHP", name);
-    p = gpath(dn);
-    if (!(f = fopen(p, "rb"))) return -1;
-    fseek(f, 0, SEEK_END); n = ftell(f); fseek(f, 0, SEEK_SET);
-    if (n < 32 || !(d = malloc((size_t)n))) { fclose(f); return -1; }
-    if (fread(d, 1, (size_t)n, f) != (size_t)n) { fclose(f); free(d); return -1; }
-    fclose(f);
-    if (shp_decode(d, (size_t)n, 0, fr) != 0) { free(d); return -1; }
+    if (dp_read_file(dn, &d, &n) != 0) return -1;
+    if (n < 32 || shp_decode(d, n, 0, fr) != 0) { free(d); return -1; }
     if (pal) {
         uint32_t po = (uint32_t)d[12] | (uint32_t)d[13] << 8 | (uint32_t)d[14] << 16 | (uint32_t)d[15] << 24, cnt, i2;
         memset(pal, 0, 768);
@@ -2975,7 +2962,6 @@ static int run_customize(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fr
     size_t diaglen = 0;
     int result = -9, f = 0, i, nn = 1;
     char code[4], dn[64];
-    FILE *fp;
     static const char *BCL[3][6] = {{"AWOGRID", "WWOBKG", "WWOSTAR", "WWOCN", "WWOCP", "WWOVN"}, {"AJFGRID", "WJFBKG", "WJFSTAR", "WJFCN", "WJFCP", "WJFVN"},
                                     {"AIAGRID", "WIABKG1", "WIASTAR", "WIACN", "WIACP", "WIAVN"}};
     static const int BXY[3][6][2] = {{{140, 310}, {219, 429}, {407, 410}, {290, 433}, {240, 435}, {300, 429}}, {{108, 306}, {216, 434}, {369, 416}, {286, 438}, {242, 438}, {296, 434}},
@@ -2989,12 +2975,7 @@ static int run_customize(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fr
         if (dp_resolve(nm, dn, sizeof dn) != 0) break;
     }
     if (nn >= 100) return result;   /* all 100 used: CUSTOMIZE is refused */
-    snprintf(dn, sizeof dn, "SMK\\WWOMP4MP.SHP");
-    if ((fp = fopen(gpath(dn), "rb"))) {
-        fseek(fp, 0, SEEK_END); diaglen = (size_t)ftell(fp); fseek(fp, 0, SEEK_SET);
-        if ((diag = malloc(diaglen)) && fread(diag, 1, diaglen, fp) != diaglen) { free(diag); diag = NULL; }
-        fclose(fp);
-    }
+    dp_read_file("SMK/WWOMP4MP.SHP", &diag, &diaglen);
     {
         const char *p = clan == 1 ? "WJF" : "WWO";
         static const char *SUF[5] = {"MP1", "MP1ES", "MP7CR", "MP4AR", "MP5WA"};
@@ -3088,6 +3069,7 @@ static int run_customize(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fr
                     else {
                         static uint8_t buf[8192];
                         char path[1100];
+                        FILE *fp;
                         size_t n;
                         memset(e->d.config_raw, 0, sizeof e->d.config_raw);
                         snprintf(e->d.config_name, sizeof e->d.config_name, "User Variant #%d", nn + 1);
@@ -3465,18 +3447,13 @@ static int run_mech_lab(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fra
         }
         if (shp_m != m) {   /* the turntable for this chassis */
             char dn[64];
-            FILE *fp;
             free(shp); shp = NULL; shpn = 0; shp_m = m;
             snprintf(dn, sizeof dn, "SMK\\%s%s.SHP", clan == 1 ? "AJFMP" : clan >= 2 ? "AIAMP" : "AWOMP", MECH_PIC[m]);
-            if (!(fp = fopen(gpath(dn), "rb"))) {   /* the easter-egg chassis have only the Instant Action turntable */
+            if (dp_read_file(dn, &shp, &shplen) != 0 && clan < 2) {   /* the hidden chassis have only the Instant Action turntable */
                 snprintf(dn, sizeof dn, "SMK\\AIAMP%s.SHP", MECH_PIC[m]);
-                fp = fopen(gpath(dn), "rb");
+                dp_read_file(dn, &shp, &shplen);
             }
-            if (fp) {
-                fseek(fp, 0, SEEK_END); shplen = (size_t)ftell(fp); fseek(fp, 0, SEEK_SET);
-                if ((shp = malloc(shplen)) && fread(shp, 1, shplen, fp) == shplen) shpn = shp_count(shp, shplen);
-                fclose(fp);
-            }
+            if (shp) shpn = shp_count(shp, shplen);
         }
         if (!headless) {
             while (shell_poll(&e)) {
@@ -6399,11 +6376,7 @@ int main(int argc, char **argv)
         snprintf(g_dir, sizeof g_dir, "%s", g_cfg.install);
         dp_clear_roots();
         dp_add_root(g_cfg.install);   /* settings, pilots, saves: first (and where writes go) */
-        if (g_cfg.cd[0]) {
-            size_t n = strlen(g_cfg.cd);
-            if (n > 4 && (strcasecmp(g_cfg.cd + n - 4, ".iso") == 0)) dp_add_iso_root(g_cfg.cd, "MECH2");
-            else { char m2[1100]; snprintf(m2, sizeof m2, "%s/MECH2", g_cfg.cd); dp_add_root(m2); dp_add_root(g_cfg.cd); }
-        }
+        dp_add_disc_roots(g_cfg.cd);
     }
     snprintf(p, sizeof p, "%s", gpath("DATABASE.MW2"));
     if (shelldb_open(p, &g_db)) {

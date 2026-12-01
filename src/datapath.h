@@ -29,6 +29,9 @@ void  dp_clear_roots(void);
  * as the root (e.g. "MECH2"). Returns 0 on success. */
 int   dp_add_iso_root(const char *iso_path, const char *subdir);
 
+/* Add a disc folder or ISO image, searching MECH2 first and then the disc root. */
+void  dp_add_disc_roots(const char *disc);
+
 /* Adds roots from the environment, in this order:
  *   MW2_INSTALL_DIR   install folder
  *   MW2_CD_DIR        folder holding a copy of the disc

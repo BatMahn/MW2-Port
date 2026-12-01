@@ -460,7 +460,9 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   (0x2421f) and then enters attack through an AI rule (0x21750). DOS target search excludes neutral
   candidates (0x22fc1), and an observer with neutral alliance can still select another side. Committing
   the rule clears the saved state at 0x2333f. The script returns the instructor to idle just after its
-  startup (0x23c48). The port now allows that search and clears the saved state at the rule transition.
+  startup (0x23c48). The port allows that search and clears the saved state at the rule transition.
+  Attack exit clears the steering and both aiming inputs (0x22b0d). The instructor now coasts west
+  without turning and the two units reach the recorded collision positions at tick 2411.
 
 ### Titanium archive coverage
 
@@ -503,7 +505,9 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
 - The original waits until the tick after `0x444 + rand(0x16c)` (0x2817c and 0x2823a). The player made
   its first draw at ticks 167–171 in TNJ1SCN1, TNJ6SCN1, and GOLDSCN1. The port uses tick 168 as the
   initial controller reference. A restart counts from the current game tick. Fixed turrets use the
-  same deadline rule (0x2ee85) and consume no startup sound draw.
+  same deadline rule (0x2ee85) and consume no startup sound draw. Their reset state passes through
+  0x2eed2 even during a REST order. Both Sable Flame dropships make their initial timer draws at
+  tick 225. The stationary player's fall and landing also agree frame by frame through tick 674.
 - In TNJ1SCN1, the original instructor moved 91 cm west before the player's throttle command at tick
   1750. During contact the Firemoth slid west and pushed the instructor north. In TNJ6SCN1, the Mad Dog
   slid east. The training regressions check these directions, timing, recoil, and armour against the
@@ -635,6 +639,9 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
 - The player's projectiles and convergence ray use a signed sphere projection for turret and
   dropship hulls. This lets shots reach off-centre pieces that the original carry rejection
   would skip. A live Sable Flame replay checks hits and destruction with the stock armour.
+  Separate 100 m broadside runs with the stock Timber Wolf destroy the two DropShips at about
+  36 and 20 seconds under sustained fire. Both runs breach an outer hull section before the
+  centre fails. A paired DOS capture of that damage sequence is still needed.
 - AI steering retains its avoidance inputs between probes. A DOS ’Mech that keeps colliding
   with a steep terrain face steers along the face and slightly downhill to break the stall.
 - The scenery selector matched the executable in 657 checks, including side culling, distance
@@ -696,12 +703,30 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   position their skeletons at flight altitude. At tick 2961, the original lead gunship's
   tail sphere centre was at Y=3293 cm. The port added another 3000 cm of MGEO height and
   put the hull in the trailing gunship's laser path. With aircraft height and projectile
-  launch offsets corrected, the first 1,288 random draws agree. The next mismatch is a
-  target assignment timer draw at tick 4852 (0x22c60).
-- **Remaining pose comparisons.** The captured task order and pooled rotations are covered above.
-  The stationary Golden Spade replay matches the first 24 pooled fragments through tick 3422,
-  including two reused body slots. Later bursts diverge. Native timing for detached limbs and
-  world fragments still needs more paired coverage.
+  launch offsets corrected, the opening shots agree. When the first convoy helicopter is
+  destroyed, DOS makes a star leader idle if a rule tells it to follow its own leader
+  (0x2334f). The port now does the same, so the gunship wingman and the BattleMaster
+  leader take the next convoy target at tick 4852, and the gunship leader takes it at tick
+  4877. At tick 4827 the original allocates eight impact chunks before the five wreck
+  fragments. The port used to reverse that order and give the chunks' velocities to the
+  wreck. The DOS loader excludes the final placement vertex from the fragment geometry
+  (0x500cc) and uses it to place the attached pieces (0x50423). Using those placements,
+  the original fragment order, and the rotating sphere centres matches the recorded
+  bounce sequence through tick 5784. Entering idle clears throttle immediately (0x22d44).
+  The idle update preserves the remaining inputs (0x224d0), so the gunship carries its prior
+  steering into the next assignment. It crosses the 350 m threshold and starts a new firing
+  timer on the recorded tick 6060 (0x22c60). The longer replay matches 2,273 consecutive draws.
+  On tick 8147, rebuilding the trailing gunship's circling route uses a different centre after
+  waypoint deletion. DOS retains reference 0x11d and resolves it to (12136, 3926, −17979) cm
+  in the shared waypoint table (0x233b0 and 0x23420). The port resolves its private waypoint
+  index to (−12864, 3932, 7022) cm. On tick 8173 the gunship is outside the original 10° fire
+  cone and inside the port's cone, which adds a firing decision roll before the next bounce.
+- **Remaining pose comparisons.** The stationary Golden Spade replay matches the first 24 pooled
+  fragments through tick 3422, including two reused body slots. In a second capture, DOS detaches
+  the active cockpit arm mesh (0x1e850). Rotating its local collision sphere gives the recorded four
+  bounces through tick 4075. Slug impacts emit four fragments on structures and eight on terrain
+  (0x512dc). The replay matches the four body allocations at tick 4075. The port now calculates
+  pooled fragment spheres on the scaled geometry, matching both native models' centres and radii.
 - **Scenery detail changes in live play.** The Silver Staff replay covers scenery before its first
   camera-range update. The selector has isolated executable comparisons. More live replays are
   needed for switches between nearer scenery models. The renderer now uses the same selection
@@ -713,7 +738,25 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   Golden Spade agrees on all 594 recorded draws through tick 3572. DOS navigation calls the
   obstacle probe before writing new inputs (0x22560, 0x225c5, 0x225fb, 0x2264d), and a cached hit
   skips both writes. The second attacker now faces the captured 165.6° on tick 3572 and is
-  within 1 cm of the recorded horizontal position. Later debris spawns still diverge.
+  within 1 cm of the recorded horizontal position. In a second stationary capture, the Warhawk
+  aims vertically using the object centres (0x2a210) and traces its convergence ray from the
+  posed eye. Applying the same elevation to DOS ’Mechs moves the first PPC hit to the recorded
+  tick 2754, including its positional sound draw (0x40d5d). Losing the Mad Dog's arm on tick
+  3337 runs the instrument damage routine three times, including for silent criticals. DOS draws
+  24 values from the mission-wide table per call (0x32f70). The radar, viewport and target display
+  reach levels 1, 1 and 2 respectively. A separate Cold Crescent capture forces both lower
+  displays to level 1. It matches 26 draw values and 13 visible static states in viewport-first
+  order, including an empty target display (0x30860 and 0x30220). The port rolls only on a
+  simulation update, so extra display refreshes do not move the mission's random cursor.
+  Splash damage and effect expiry count whole ticks
+  (0x51684 / 0x51871), which retires the first PPC blast before tick 3364. Walking adds heat
+  once per controller update (0x28070), so the Warhawk considers its PPCs at tick 3551.
+  The replay matches 1,382 consecutive draws. A Warhawk LRM differs slightly in its launch height
+  and vertical velocity. Its impact at tick 4101 starts a fragment 1 cm lower, which makes it
+  bounce a frame early at tick 4626. Stationary captures of PINKSCN1, CYANSCN1 and UMBESCN1
+  match their recorded random draws across roughly 38 seconds each. In Aquiline Fire, the
+  second attacker is 1.35 m from its recorded position when the original plays a footstep on
+  tick 3821. The port plays it on tick 3843.
 - **Live AI warning timing.** The full DOS weapon dispatch loop at `0x52080` matches the port
   when an AI changes targets and starts a second LRM volley while its first is still active.
   Each release retains its slot's original homing reference, and the second warning uses the

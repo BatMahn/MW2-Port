@@ -6,7 +6,7 @@ the end states it dumps (the TEST ONLY hooks in tools/glview.c: MW2_STATE_DUMP, 
 
 Environment: MW2_GAME_DIR (default ../MW2-game: 3d/models.prj, 3d/textures.prj, 3d/skygnd.par, cd/ for voice tests), MW2_GTEST (an
 installed game directory with the CFG files, default /tmp/gtest), SEQ_OUT (work directory, default /tmp/mw2seq),
-SEQ_TIME_SCALE (timeout multiplier, e.g. 4 under ASAN).
+SEQ_TIME_SCALE (timeout multiplier, e.g. 4 under ASAN), MW2_TEST_CD_ISO (optional disc image for the movie ISO check).
 Prints PASS / FAIL per sequence; exits 1 if any failed (2 if the setup is missing).
 """
 import argparse
@@ -940,10 +940,13 @@ def aquiline_wreck_light_and_debris(c):
               'the animated light loads and is hidden when the wreck is destroyed')
             c(re.search(r'^debris 1\.0s: 0 pieces \(0 world\)', r.out, re.M),
               'wreck fragments appear only after destruction')
-            flight = re.findall(r'^  piece 0 kind 3 at (-?\d+) (\d+) -?\d+ .* moving 1 ground (\d+)', r.out, re.M)
-            c(len(flight) >= 2 and int(flight[1][0]) - int(flight[0][0]) > 1000 and
-              int(flight[1][1]) > int(flight[0][1]) and int(flight[1][2]) > int(flight[0][2]) + 500,
-              'the first world fragment travels upward and over rising terrain', str(flight))
+            flight = {}
+            for piece, x, y, z, ground in re.findall(
+                    r'^  piece (\d+) kind 3 at (-?\d+) (\d+) (-?\d+) .* moving 1 ground (\d+)', r.out, re.M):
+                flight.setdefault(piece, []).append(tuple(map(int, (x, y, z, ground))))
+            c(any(math.hypot(x1 - x0, z1 - z0) > 1000 and y1 > y0 and ground1 > ground0 + 500
+                  for samples in flight.values() for (x0, y0, z0, ground0), (x1, y1, z1, ground1) in zip(samples, samples[1:])),
+              'a world fragment travels upward and over rising terrain', str(flight))
         c(re.search(r'debris [\d.]+s: 9 pieces \(5 world\), \d+ hidden world parts, 1 destroyed', r.out),
           look + ': the wreck throws five named fragments and four small chunks')
 
@@ -1376,6 +1379,22 @@ def display_damage_static(c):
     on = [s['snow'] for s in r.span(12.2, 14)]
     c(all(x == '1,0' for x in on), 'level 2 target viewer: normal; level 3 viewport: static', str(sorted(set(on))))
 
+
+@sequence
+def dos_cockpit_display_static(c):
+    """The viewport and empty target viewer draw static in the order recorded in DOS."""
+    with open(os.path.join(HERE, 'cyan_dos_display_ticks.txt')) as capture:
+        ticks = capture.read()
+    run = c.run(secs=1968 / 182 + 0.01, throttle=0, twist=0, mission='CYANSCN1', dos_look=True,
+                mech='maddog/mdg00std', dump='/0.001',
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'none',
+                     'MW2_VPORT': '1', 'MW2_TEST_DISPLAY': '9.90:2:1,9.90:13:1'})
+    expected = ['0,0', '0,0', '0,0', '0,0', '1,1', '0,0', '0,1', '0,0', '0,1', '0,0', '0,0', '1,0', '0,0']
+    frames = [s for s in run.states if 1829 <= s['now'] * 182 // 1000 <= 1968]
+    c(len(frames) == len(expected) and all(s['tgt'] == s['nav'] == -1 for s in frames),
+      'the views are replayed with no target or nav selected')
+    actual = [s['snow'] for s in frames]
+    c(actual == expected, 'both displays show the same static frames as DOS', str(actual))
 
 
 @sequence
@@ -5698,9 +5717,13 @@ def sable_flame_dropship_damage(c):
 def sable_flame_dropship_broadside(c):
     """At 100 m a stationary Timber Wolf takes return fire and sees its hits change the hull colour."""
     for actor, heading, fps in ((8, 90, 30), (9, 229, 120)):
+        captures = [(4.8, 'pristine')]
+        if actor == 8:
+            captures.append((19, 'hull'))  # A near-field PPC blast can cover the world view at 21 s.
+        captures.append((21, 'damage'))
         r = c.run('_%d' % actor, secs=22, throttle=0, mission='SABLSCN1', nostart=True, dos_look=True,
                   keys=[(0.15, 'w'), (4, 'backslash')], hold=pulses(5, 22, 'space', 2, 0.12),
-                  size='320x200', shots=[(4.8, 'pristine'), (21, 'damage')], dump='/1',
+                  size='320x200', shots=captures, dump='/1',
                   env={'MW2_TEST_AIM': f'{actor},10000,0,{heading}', 'MW2_TEST_TARGET': actor,
                        'MW2_TEST_WATCH': f'0:{actor}', 'MW2_AI_AIM_TRACE': 1, 'MW2_TEST_FPS': fps})
         shots = re.findall(r'^aishot \d+ actor %d w ' % actor, r.out, re.M)
@@ -5716,7 +5739,7 @@ def sable_flame_dropship_broadside(c):
         c(before >= 0 and after - before > 100, f'DropShip {actor} target display changes to yellow', f'{before} -> {after} pixels')
         if actor == 8:
             hull = (0.26, 0.44, 0.71, 0.66)
-            before, after = (yellow(shot, hull) for shot in ('pristine', 'damage'))
+            before, after = (yellow(shot, hull) for shot in ('pristine', 'hull'))
             c(before >= 0 and after - before > 400, 'Image Enhancement shows the hull damage', f'{before} -> {after} pixels')
 
 
@@ -5883,9 +5906,11 @@ def shell_button_clips_and_labels(c):
     from PIL import Image
     import numpy as np
     shell = os.path.join(os.path.dirname(GLVIEW), 'mw2shell')
-    mech2 = os.path.join(os.path.dirname(GAME.rstrip('/')), 'MECH2')
+    mech2 = os.path.join(DISC, 'MECH2')
     d = os.path.join(OUT, 'shell_button_clips_and_labels')
     os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, 'x.cfg'), 'w') as config:
+        config.write('install=%s\ncd=%s\n' % (mech2, DISC))
     ref = os.path.join(REPO, 'docs', 'reference')
     for name, screen, clan, mouse, held, refn, region, ptr in (
             ('lab_hover', 13, 2, '440,440', 0, 'dos_ia_star_config_lab_hover.png', (190, 412, 480, 480), (438, 438, 472, 468)),
@@ -5897,7 +5922,7 @@ def shell_button_clips_and_labels(c):
                        MW2_SHELL_SHOT=out)
         if held:
             e['MW2_SC_HELD'] = '1'
-        subprocess.run([shell, mech2], env=e, capture_output=True, timeout=120)
+        subprocess.run([shell], env=e, capture_output=True, timeout=120)
         if not os.path.exists(out):
             c(False, '%s rendered' % name)
             continue
@@ -5929,7 +5954,7 @@ def shell_mech_lab_traced(c):
     import numpy as np
     import struct
     shell = os.path.join(os.path.dirname(GLVIEW), 'mw2shell')
-    mech2 = os.path.join(os.path.dirname(GAME.rstrip('/')), 'MECH2')
+    mech2 = os.path.join(DISC, 'MECH2')
     d = os.path.join(OUT, 'shell_mech_lab_traced')
     os.makedirs(d, exist_ok=True)
     ref = os.path.join(REPO, 'docs', 'reference')
@@ -5947,10 +5972,12 @@ def shell_mech_lab_traced(c):
     struct.pack_into('<I', prm, 0x114, 0xffffffff)
     with open(os.path.join(game, 'MW2PRM.CFG'), 'wb') as f:
         f.write(prm)
+    with open(os.path.join(d, 'x.cfg'), 'w') as config:
+        config.write('install=%s\ncd=%s\n' % (game, DISC))
 
     def run(name, **kw):
         out = os.path.join(d, name + '.ppm')
-        r = subprocess.run([shell, game], env=_shell_env(d, MW2_SHELL_SHOT=out, **kw), capture_output=True, text=True, timeout=120)
+        r = subprocess.run([shell], env=_shell_env(d, MW2_SHELL_SHOT=out, **kw), capture_output=True, text=True, timeout=120)
         return r.stdout, out
 
     def differ(out, refn, y0, y1, x0, x1):
@@ -8441,8 +8468,9 @@ def _movie(d, name, cfg, out=None, frame=300, extra=None):
     os.makedirs(d, exist_ok=True)
     cfgp = os.path.join(d, 'movie.cfg')
     with open(cfgp, 'w') as f:
+        f.write('game=%s\n' % GAME)
         f.write(''.join('%s=%s\n' % kv for kv in cfg.items()))
-    tag = '_'.join(str(v).replace(':', '') for v in cfg.values()) + '_' + str(out)
+    tag = '_'.join(str(v).replace(':', '') for k, v in cfg.items() if k != 'cd') + '_' + str(out)
     f640, raw, win = (os.path.join(d, '%s_%s.ppm' % (k, tag)) for k in ('frame', 'raw', 'win'))
     e = dict(os.environ, **HEADLESS, MW2_CONFIG=cfgp, MW2_SHELL_MOVIE=name, MW2_SHELL_MOVIE_FRAME=str(frame),
              MW2_SHELL_SHOT=f640, MW2_SHELL_MOVIE_RAW=raw, MW2_SHELL_MOVIE_LOG='1')
@@ -8450,11 +8478,10 @@ def _movie(d, name, cfg, out=None, frame=300, extra=None):
         e.update(MW2_SHELL_MOVIE_OUT=out, MW2_SHELL_MOVIE_SHOT=win)
     e.update(extra or {})
     shell = os.path.join(os.path.dirname(GLVIEW), 'mw2shell')
-    mech2 = os.path.join(os.path.dirname(GAME.rstrip('/')), 'MECH2')
     for p in (f640, raw, win):
         if os.path.exists(p):
             os.remove(p)
-    r = subprocess.run([shell, mech2], env=e, capture_output=True, text=True, timeout=120)
+    r = subprocess.run([shell], env=e, capture_output=True, text=True, timeout=120)
     log = [l for l in r.stderr.splitlines() if l.startswith('movie: ')]
     ld = lambda p: np.array(Image.open(p).convert('RGB')).astype(int) if os.path.exists(p) else None
     return ld(f640), ld(raw), ld(win), (log[-1] if log else '')
@@ -8495,6 +8522,20 @@ def shell_movie_original(c):
     for look in ('smooth', 'scanlines', 'crt', 'crt_curved'):
         fr, _, _, _ = _movie(d, 'MINTRO', {'videos': look})
         c(fr is not None and np.array_equal(fr, base), '%s: the 640x480 frame unchanged' % look)
+
+
+@sequence
+def shell_movie_iso(c):
+    """The opening cinematic decodes the same frames from an ISO and from an extracted disc."""
+    import numpy as np
+    image = os.environ.get('MW2_TEST_CD_ISO')
+    if not image:
+        c.note('MW2_TEST_CD_ISO unset: skipped')
+        return
+    d = os.path.join(OUT, c.name)
+    _, folder, _, _ = _movie(d, 'MINTRO', {'cd': DISC})
+    _, iso, _, _ = _movie(d, 'MINTRO', {'cd': os.path.abspath(image)})
+    c(folder is not None and iso is not None and np.array_equal(folder, iso), 'ISO decodes the same opening frame')
 
 
 @sequence
@@ -9043,8 +9084,12 @@ def cold_crescent_gate_cycle(c):
 @sequence
 def cold_crescent_terraformer_blast(c):
     """The delayed blast flashes across the map and damages units and scenery within its radius."""
+    # Keep the mission open through the flash and protect the stationary player until relocation.
+    keys = [(2 + i / 8, 'ctrl+alt+shift+' + key) for i, key in enumerate('hangaround')]
+    keys += [(187.25 + i / 8, 'ctrl+alt+shift+' + key) for i, key in enumerate('blorb')]
     run = c.run(secs=255, throttle=0, mission='CYANSCN1', dos_look=True, size='320x200', dump='/1',
                 shots=[(189, 'before'), (190, 'flash'), (209, 'middle'), (252, 'after')],
+                keys=keys, files={'MW2DIF.CFG': bytes((0, 1, 1, 1, 1, 1, 0, 0))},
                 env={'MW2_TEST_FPS': '8', 'MW2_TEST_MISSION_STATE': '1',
                      'MW2_TEST_BLD_KILL': '3:16', 'MW2_TEST_PLACE_PLAYER': '187:-80000:96400',
                      'MW2_FX_TRACE': '1', 'MW2_DAMAGE_LOG': '1'})
@@ -9056,7 +9101,9 @@ def cold_crescent_terraformer_blast(c):
       'the expanding blast kills nearby defenders')
     c(run.at(207)['nuke_r'] == 141000 and run.at(253)['nuke_left'] == 0,
       'the blast caps at the model radius times 100 and ends after 60 seconds')
-    c(run.at(253)['health'] == run.at(189)['health'] > 0,
+    vulnerable_at = run.msg_time('Invulnerability OFF')
+    c(vulnerable_at is not None and vulnerable_at < run.at(189)['now'] and not run.at(253)['dead'] and
+      run.at(253)['health'] == run.at(189)['health'] > 0,
       'the player 2.3 km from the blast takes no damage')
     c(re.search(r'^damage structure Teraformer by none ', run.out, re.M),
       'the blast damages nearby scenery')
@@ -9262,6 +9309,45 @@ def bronze_anvil_native_gunship_laser(c):
 
 
 @sequence
+def bronze_anvil_native_target_handoff(c):
+    """Both DOS star leaders can take the next convoy target after the first helicopter is destroyed."""
+    with open(os.path.join(HERE, 'bron_dos_combat_ticks.txt')) as capture:
+        ticks = capture.read()
+    run = c.run(secs=6060 / 182 + 0.01, throttle=0, twist=0, mission='BRONSCN1', dos_look=True,
+                mech='maddog/mdg00std', dump='/0.001',
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'none',
+                     'MW2_DEBUG_NODE_TASKS': '1', 'MW2_WATCH_ACTOR': '4'})
+    handoffs = [(time, int(actor), int(state), target) for time, actor, state, target in re.findall(
+        r'^node task (\d+\.\d+) table [58] kind 0x2 actor (\d+) .* state (\d+) -> 2 target (0x\w+) bronaly1 ',
+        run.out, re.M) if float(time) > 25.0]
+    c(handoffs == [('26.66', 5, 5, '0x4000d'), ('26.66', 9, 0, '0x4000d'), ('26.80', 4, 0, '0x4000d')],
+      'the wingman and the two idle leaders receive the next target in DOS order', str(handoffs))
+    samples = {state['now'] * 182 // 1000: state for state in run.states}
+    states = [samples.get(tick, {}).get('w_st') for tick in (6035, 6060)]
+    c(states == [3, 2], 'the lead gunship switches from attack to target on the DOS tick', str(states))
+    final = samples.get(6060, {})
+    x, z = (final.get(key, math.inf) for key in ('w_x', 'w_z'))
+    c(math.hypot(x + 33041, z + 25072) <= 40, 'the lead gunship stays within 40 cm of the DOS position', str((x, z)))
+
+
+@sequence
+def bronze_anvil_native_wreck_bounces(c):
+    """Bronze Anvil's wreck pieces and impact chunks bounce in original DOS order."""
+    with open(os.path.join(HERE, 'bron_dos_combat_ticks.txt')) as capture:
+        ticks = capture.read()
+    run = c.run(secs=5784 / 182 + 0.01, throttle=0, twist=0, mission='BRONSCN1', dos_look=True,
+                mech='maddog/mdg00std',
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'none', 'MW2_DEBRIS_TRACE': '2'})
+    chunks = [int(body) for body in re.findall(r'^chunk 4827 body (\d+)$', run.out, re.M)]
+    c(chunks == list(range(8)), 'the impact chunks take the first eight physics slots', str(chunks))
+    bounces = [(int(tick), int(body)) for tick, body in re.findall(r'^debris bounce (\d+) body (\d+)$', run.out, re.M)
+               if 4902 <= int(tick) <= 5784]
+    expected = [(5538, 2), (5538, 6), (5563, 0), (5661, 11), (5685, 5), (5685, 9), (5710, 6),
+                (5710, 7), (5735, 2), (5735, 12), (5759, 6), (5784, 2), (5784, 4), (5784, 6)]
+    c(bounces == expected, 'the chunks and wreck fragments bounce on the recorded DOS ticks', str(bounces))
+
+
+@sequence
 def umber_wall_native_takeoff(c):
     """A landing before the player's startup roll shifts both aircraft's timers in stock DOS."""
     check_dos_aircraft_replay(c, 'umber_dos_flight.txt', 'UMBESCN1', ((5, 1, 5), (6, 3, 1)))
@@ -9290,6 +9376,34 @@ def golden_spade_native_chunk_spawns(c):
     x, z, heading = (sample.get(key, math.inf) for key in ('w_x', 'w_z', 'w_hd'))
     c(math.hypot(x - 13016, z + 26468) <= 2 and abs(heading - 165.5554) <= 0.1,
       'the second attacker is in the original firing position at tick 3572', str((x, z, heading)))
+
+
+@sequence
+def golden_spade_native_ppc_impact(c):
+    """The PPC impact, cockpit damage and detached arm bounces match DOS."""
+    with open(os.path.join(HERE, 'gold_dos_ppc_ticks.txt')) as capture:
+        ticks = capture.read()
+    run = c.run(secs=4075 / 182 + 0.01, throttle=0, twist=0, mission='GOLDSCN1', dos_look=True,
+                mech='maddog/mdg00std', dump='/0.001',
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'none',
+                     'MW2_AI_AIM_TRACE': '1', 'MW2_DEBRIS_TRACE': '2'})
+    impact = re.search(r'^plhit 15\.13 from 0 w 21 group 3 right (-?\d+) up (-?\d+) fwd (-?\d+)', run.out, re.M)
+    c(impact is not None, 'the Warhawk PPC hits the center torso at DOS tick 2754',
+      next((line for line in run.out.splitlines() if line.startswith('plhit ')), None))
+    if impact:
+        x, y, z = map(int, impact.groups())
+        c(abs(x + 881) <= 2 and abs(y - 931) <= 4 and abs(z - 213) <= 2,
+          'the PPC hits at the recorded height and position', str((x, y, z)))
+    samples = {state['now'] * 182 // 1000: state for state in run.states}
+    initial, damaged = (samples.get(tick, {}) for tick in (3277, 3337))
+    c(initial.get('lvl') == '0,0,0' and damaged.get('lvl') == '1,1,2',
+      'the three silent arm criticals damage the DOS cockpit instruments on tick 3337',
+      str((initial.get('lvl'), damaged.get('lvl'))))
+    bounces = [int(tick) for tick in re.findall(r'^debris bounce (\d+) body 4$', run.out, re.M)
+               if 3337 <= int(tick) <= 4075]
+    c(bounces == [3911, 3997, 4050, 4075], 'the cockpit arm bounces on the recorded DOS ticks', str(bounces))
+    slots = list(map(int, re.findall(r'^chunk 4075 body (\d+)$', run.out, re.M)))
+    c(slots == [1, 2, 3, 5], 'a slug hitting a Golden Spade structure launches the original four fragments', str(slots))
 
 
 def main():

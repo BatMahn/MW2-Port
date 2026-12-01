@@ -199,24 +199,28 @@ int dp_add_root(const char *dir)
 
 void dp_clear_roots(void) { g_root_count = 0; }
 
+void dp_add_disc_roots(const char *disc)
+{
+    struct stat st;
+    if (!disc || !disc[0] || stat(disc, &st) != 0) return;
+    if (S_ISDIR(st.st_mode)) {
+        char mech2[2048];
+        if (dp_resolve_in(disc, "MECH2", mech2, sizeof mech2) == 0) dp_add_root(mech2);
+        dp_add_root(disc);
+    } else if (S_ISREG(st.st_mode)) {
+        dp_add_iso_root(disc, "MECH2");
+        dp_add_iso_root(disc, NULL);
+    }
+}
+
 void dp_add_roots_from_env(void)
 {
     static int done;
     if (done) return;   /* idempotent: the mission loader and the sim both call it */
     done = 1;
-    const char *img = getenv("MW2_CD_IMAGE");
-    const char *cd = getenv("MW2_CD_DIR");
     dp_add_root(getenv("MW2_INSTALL_DIR"));
-    if (cd) {
-        char sub[1100];
-        snprintf(sub, sizeof sub, "%s/MECH2", cd);
-        dp_add_root(sub);      /* game files live in \\MECH2 on the disc */
-        dp_add_root(cd);
-    }
-    if (img) {
-        dp_add_iso_root(img, "MECH2");
-        dp_add_iso_root(img, NULL);
-    }
+    dp_add_disc_roots(getenv("MW2_CD_DIR"));
+    dp_add_disc_roots(getenv("MW2_CD_IMAGE"));
 }
 
 int dp_resolve(const char *dos_path, char *out, size_t outlen)

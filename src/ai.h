@@ -81,7 +81,7 @@ typedef struct {
     float weapon_range;      /* cm */
     float heading, speed_kmh, heat;
     float twist_limit;       /* MGEO, degrees */
-    int   is_leader;
+    int   is_leader;         /* this unit currently leads its group */
     int   skill;             /* GPS fire interval base */
     int   dos_clock;         /* current DOS mission tick */
     int   enemy_is_player;   /* the enemy is the player (0x100231a0: other targets need rand(3) == 0) */
@@ -215,6 +215,7 @@ void ai_post(ai_mind *m, int cond);
 /* the target of a guided launch reacts (engine 0x10020ac0): shooter_level = the shooter's pilot level (player 1).
  * side_free(ctx, side) reports whether a 50 m sidestep that way (-1 left, +1 right) is clear. */
 void ai_set_class(ai_mind *m, int unit_class, int tons);   /* DOS: the manoeuvre record by class (MW2.EXE 0x2c880) */
+void ai_dos_attack_exit(ai_mind *m);
 void ai_dos_missile_react(ai_mind *m, const ai_view *v, int in_view, float shooter_rel,
                           int (*side_free)(void *ctx, int side), void *ctx);
 void ai_missile_warning(ai_mind *m, const ai_view *v, int shooter_level, int in_view, float shooter_rel,

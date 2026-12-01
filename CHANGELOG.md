@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.25 (2026-11-30)
+
+- **DOS cockpit damage.** Apply instrument damage when a critical hit occurs, including silent criticals from losing a limb. The lower viewport and target display now use the original static timing, even with no target selected. Faster screen refreshes leave the mission's random sequence unchanged.
+- **DOS combat timing.** Count PPC splash and effect lifetimes in whole DOS ticks, restore the original walking heat calculation, and aim vertically from unit centres where the original does. The Golden Spade replay matches the original through the first Warhawk PPC hit, the Mad Dog's arm loss, and the resulting cockpit damage.
+- **DOS debris and wrecks.** Detach limbs using the active model and its collision sphere. Slug impacts throw four fragments from structures and eight from terrain. Impact chunks take their original physics slots before wreck pieces are created. Wreck fragments use the original placement vertices.
+- **DOS AI.** Clear steering and aim when an AI unit leaves attack mode. The Cadet Training instructor now reaches the recorded collision positions to the centimetre. Bronze Anvil's leaders take the next convoy target after the first helicopter is destroyed, and both Falcon DropShips in Sable Flame start their power-up timers while under REST orders.
+- **Disc media.** Load shell movies, Mech Lab turntables, and mission launch artwork from configured ISO images or extracted disc folders, including folders with lowercase names.
+
+The OpenGL suite passed 353 sequences. Vulkan passed 12 focused checks, including Sable Flame's DropShip return fire and Cold Crescent's flash duration and damage radius. All 59 DOS missions passed the objective sweep under sanitizers with zero fallbacks.
+
 ## v2.24 (2026-11-30)
 
 - **Pause and cockpit controls.** In DOS and Enhanced modes, opening the in-mission menu now freezes cockpit pan and glance, preserves the selected weapon, and keeps autopilot engaged. Fire, steering, and glance inputs during the pause no longer affect those controls. Normal combat input resumes when the menu closes.

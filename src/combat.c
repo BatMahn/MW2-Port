@@ -290,10 +290,18 @@ void combat_tick(combat_unit *u, float dt, int clock_ticks)
             release_due(u, cw);
         }
     }
-    /* walking heat, engine 0x1001aac8: (c13 - 1/64) x dissipation x 6.4 added once per frame (not per tick):
-     * c13 - 1/64 = throttle / 64; 30 frames a second assumed */
-    if (!u->shutdown && u->throttle_frac > 0)
-        u->heat += u->throttle_frac * 0.015625f * u->sink_per_tick * 6.4f * (dt * 30.0f);
+    if (!u->shutdown && u->throttle_frac > 0) {
+        if (combat_dos) {
+            /* DOS 0x28070 adds walking heat once per controller update.
+             * The throttle is in 1024ths and the dissipation is in 16.16. */
+            const int throttle = (int)lroundf(u->throttle_frac * 1024.0f);
+            const int dissipation = (int)lroundf(u->sink_per_tick * 65536.0f);
+            u->heat += (float)((int64_t)throttle * dissipation / 10240) / 65536.0f;
+        } else {
+            /* 0x1001aac8: account for the 3D editions' nominal 30 Hz updates. */
+            u->heat += u->throttle_frac * 0.015625f * u->sink_per_tick * 6.4f * (dt * 30.0f);
+        }
+    }
     /* engine 0x10015f50 */
     if (u->no_heat) { u->heat = 0; u->heat_mark = 0; return; }   /* Combat Variables: heat tracking off */
     net = (u->heat - u->heat_mark) - u->sink_per_tick * (u->shutdown ? 2.0f : 1.0f) * ticks;   /* this frame's gain */
@@ -433,6 +441,19 @@ static void destroy_location(combat_unit *t, int loc)   /* 1-8, engine 0x1001664
     t->destroyed = 1;
 }
 
+static void display_critical(combat_unit *t, int chance)
+{
+    if (combat_dos) {
+        /* DOS 0x32f70 applies to the player, including silent criticals during location loss.
+         * The 24 rolls use the mission's random table before the damage loop continues. */
+        if (!t->human) return;
+        for (int i = 0; i < 24; i++)
+            if (damage_roll(t, &t->rng, 10) < chance) t->display_damage[i]++;
+    }
+    if (chance == 2) t->display_hits++;
+    else t->display_hits5++;
+}
+
 /* engine 0x100167b0: entry `idx` of location `loc`'s item list takes a critical (silent: a location being destroyed);
  * the entry is then removed from the list */
 static void crit_item(combat_unit *t, int loc, int idx, int silent)
@@ -515,8 +536,8 @@ static void crit_item(combat_unit *t, int loc, int idx, int silent)
             if (t->jets > 0) t->jets--;
             if (t->jets == 0) t->jet_fuel = -2;
         }
-        else if (eq >= 5300 && eq <= 5450) t->display_hits++;   /* cockpit displays: 0x1001e670(flag 0), each instrument 2 in 10 */
-        else if (eq == 5700) t->display_hits5++;                /* 0x10016e33: 0x1001e670(flag 1), each instrument 5 in 10 */
+        else if (eq >= 5300 && eq <= 5450 && (!combat_dos || eq % 50 == 0)) display_critical(t, 2);
+        else if (eq == 5700) display_critical(t, 5);
         else if ((eq == 8000 || eq == 9000) && !silent) {      /* endo steel / ferro: another entry takes it, silently */
             idx = damage_roll(t, &t->rng, t->slot_count[i]);
             silent = 1;

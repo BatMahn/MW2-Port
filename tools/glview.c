@@ -528,9 +528,8 @@ static void msg_text(int k, int sw, int sh, const float *col)
 #define INST_RADAR 0
 #define INST_AUX   2
 #define INST_TGT   13
-static short     g_inst_lvl[26];
 static int       g_snow_flag[2], g_snow_show[2];   /* [0] the viewport window (0x1024b444), [1] the target viewer (0x1024d05c) */
-static int32_t   g_snow_t0 = -1, g_snow_step = -1;  /* the animation's first draw; the last 1/30 s roll */
+static int32_t   g_snow_t0 = -1, g_snow_step = -1;  /* the animation's first draw and the last static update */
 static hud_sprite g_hs_snow[10];                    /* SNOWCLR(6/K) frames */
 static int       g_snow_n[2], g_snow_on_n[2], g_snow_flips[2];   /* TEST counters: rolled frames, static frames, changes */
 static int       g_last_display_hits, g_last_display_hits5, g_last_override;
@@ -3256,19 +3255,15 @@ static rb_tex g_drop_tex, g_drop_texs[5];   /* the picture; with each LAUNCH6 fr
 static int    g_drop_dos;                  /* the DOS edition: the overlay where the DOS capture has it */
 static Uint64 g_drop_t0;
 static float  g_drop_level = 1.0f;         /* the drop screen's brightness (its fade-out) */
-static int drop_shp(const char *disc, const char *name, shp_frame *fr, uint8_t pal[256][3])
+static int drop_shp(const char *name, shp_frame *fr, uint8_t pal[256][3])
 {
-    char path[1200];
-    FILE *f;
-    long n;
+    char path[48];
+    size_t n;
     uint8_t *d;
     uint32_t po, cnt, i2;
-    snprintf(path, sizeof path, "%s/LAUNCH/%s.SHP", disc, name);
-    if (!(f = fopen(path, "rb"))) return -1;
-    fseek(f, 0, SEEK_END); n = ftell(f); fseek(f, 0, SEEK_SET);
-    if (n < 32 || !(d = malloc((size_t)n))) { fclose(f); return -1; }
-    if (fread(d, 1, (size_t)n, f) != (size_t)n || shp_decode(d, (size_t)n, 0, fr) != 0) { fclose(f); free(d); return -1; }
-    fclose(f);
+    snprintf(path, sizeof path, "LAUNCH/%s.SHP", name);
+    if (dp_read_file(path, &d, &n) != 0) return -1;
+    if (n < 32 || shp_decode(d, n, 0, fr) != 0) { free(d); return -1; }
     memset(pal, 0, 768);
     po = (uint32_t)d[12] | (uint32_t)d[13] << 8 | (uint32_t)d[14] << 16 | (uint32_t)d[15] << 24;
     if (po + 4 <= (uint32_t)n) {
@@ -3283,11 +3278,10 @@ static int drop_shp(const char *disc, const char *name, shp_frame *fr, uint8_t p
 }
 static void drop_screen_build(prj_archive *ma, const char *mission)
 {
-    char brf[16], sups[16] = "", nm[24], disc[1024];
-    const char *cd = getenv("MW2_CD_DIR");
+    char brf[16], sups[16] = "", nm[24];
     prj_record r;
-    shp_frame pic, txt;
-    uint8_t pal[256][3], tpal[256][3];
+    shp_frame pic;
+    uint8_t pal[256][3];
     uint32_t *rgba;
     int x, y;
     if (getenv("MW2_NO_LOADING") || !mission || !mission[0]) return;
@@ -3299,16 +3293,8 @@ static void drop_screen_build(prj_archive *ma, const char *mission)
         prj_record_free(&r);
     }
     if (!sups[0]) snprintf(sups, sizeof sups, "supanm");   /* 0x100073b0: no SUPS name -> supanm6 */
-    if (cd && cd[0]) snprintf(disc, sizeof disc, "%s", cd);
-    else {   /* the game folder's cd/ beside the models archive */
-        portcfg pc;
-        const char *bp = SDL_GetBasePath();
-        portcfg_load(NULL, &pc); portcfg_resolve(&pc, bp, NULL);
-        if (pc.cd[0]) snprintf(disc, sizeof disc, "%s", pc.cd); else return;
-    }
     snprintf(nm, sizeof nm, "%s6", sups);
-    for (x = 0; nm[x]; x++) if (nm[x] >= 'a' && nm[x] <= 'z') nm[x] = (char)(nm[x] - 32);
-    if (drop_shp(disc, nm, &pic, pal) != 0) return;
+    if (drop_shp(nm, &pic, pal) != 0) return;
     rgba = calloc(640 * 480, 4);
     if (!rgba) { shp_frame_free(&pic); return; }
     for (y = 0; y < pic.h && y < 480; y++)
@@ -3321,22 +3307,17 @@ static void drop_screen_build(prj_archive *ma, const char *mission)
         static const uint8_t UI[16][3] = {{0, 0, 0}, {207, 211, 219}, {158, 162, 174}, {130, 130, 142}, {109, 113, 121}, {93, 101, 109},
                                           {85, 85, 93}, {20, 20, 20}, {0, 0, 0}, {0, 0, 0}, {158, 162, 174}, {0, 0, 0}, {0, 0, 0},
                                           {207, 211, 219}, {16, 16, 20}, {0, 0, 0}};
-        char path[1200];
-        FILE *f;
-        snprintf(path, sizeof path, "%s/LAUNCH/LAUNCH6.SHP", disc);
-        (void)tpal; (void)txt;
-        if ((f = fopen(path, "rb"))) {
-            long n;
-            uint8_t *d;
-            fseek(f, 0, SEEK_END); n = ftell(f); fseek(f, 0, SEEK_SET);
-            if (n > 16 && (d = malloc((size_t)n)) && fread(d, 1, (size_t)n, f) == (size_t)n) {
+        size_t n;
+        uint8_t *d;
+        if (dp_read_file("LAUNCH/LAUNCH6.SHP", &d, &n) == 0) {
+            if (n > 16) {
                 int fr;
                 for (fr = 0; fr <= 4; fr++) {   /* one texture per frame: 0x10007730 cycles all five, 0 included */
                     shp_frame sf;
                     uint32_t *img = malloc(640 * 480 * 4);
                     if (!img) break;
                     memcpy(img, rgba, 640 * 480 * 4);
-                    if (shp_decode(d, (size_t)n, fr, &sf) == 0) {
+                    if (shp_decode(d, n, fr, &sf) == 0) {
                         for (y = 0; y < sf.h; y++)
                             for (x = 0; x < sf.w; x++) {
                                 /* 3D editions: x = trunc(639 x 0.55) = 351 (0x102470e0), y 0, by the hotspot; DOS: as captured */
@@ -3351,9 +3332,8 @@ static void drop_screen_build(prj_archive *ma, const char *mission)
                     rb_tex_filter(g_drop_texs[fr], RB_LINEAR, RB_LINEAR);
                     free(img);
                 }
-                free(d);
             }
-            fclose(f);
+            free(d);
         }
     }
     shp_frame_free(&pic);
@@ -5258,7 +5238,6 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
                         }
                         hud_sprite_free(&g_hs_msgbar); hud_sprite_load(g_hud, ma, HB("MSGBAR"), 0, &g_hs_msgbar);
                         hud_sprite_free(&g_hs_mbar); hud_sprite_load(g_hud, ma, HB("MBAR"), 0, &g_hs_mbar);
-                        memset(g_inst_lvl, 0, sizeof g_inst_lvl);
                         memset(g_snow_flag, 0, sizeof g_snow_flag); memset(g_snow_show, 0, sizeof g_snow_show);
                         g_snow_t0 = g_snow_step = -1;
                         g_last_display_hits = g_last_display_hits5 = 0; g_msg_t = 0;
@@ -5889,22 +5868,28 @@ static int32_t sim_ms(float dt)
 static void inst_update(int aux_on, int tgt_on)
 {
     const combat_unit *pu = &g_sim.player_unit;
-    int q, k;
-    while (g_last_display_hits < pu->display_hits || g_last_display_hits5 < pu->display_hits5) {
+    int k;
+    while (!msim_dos_int && (g_last_display_hits < pu->display_hits || g_last_display_hits5 < pu->display_hits5)) {
         int lim = g_last_display_hits < pu->display_hits ? 2 : 5;
-        for (q = 0; q < 26; q++) if (rand() % 10 < lim) g_inst_lvl[q]++;
+        for (int q = 0; q < 26; q++)
+            if (rand() % 10 < lim) g_sim.player_unit.display_damage[q]++;
         if (lim == 2) g_last_display_hits++; else g_last_display_hits5++;
     }
-    if (g_snow_step < 0 || g_sim.now - g_snow_step > 1000) g_snow_step = g_sim.now - 34;
-    while (g_sim.now - g_snow_step >= 33) {   /* one engine frame */
-        g_snow_step += 33;
+    const int interval = msim_dos_int ? 1 : 33;
+    if (msim_dos_int) {
+        /* DOS draws from the mission stream once per game frame, with the viewport first. */
+        if (g_snow_step != g_sim.now) g_snow_step = g_sim.now - 1;
+    } else if (g_snow_step < 0 || g_sim.now - g_snow_step > 1000) g_snow_step = g_sim.now - 34;
+    while (g_sim.now - g_snow_step >= interval) {
+        g_snow_step += interval;
         for (k = 0; k < 2; k++) {
-            int lvl = g_inst_lvl[k ? INST_TGT : INST_AUX], on = k ? tgt_on : aux_on;
+            int lvl = g_sim.player_unit.display_damage[k ? INST_TGT : INST_AUX], on = k ? tgt_on : aux_on;
             if (!on) continue;                                          /* the draw routine returns before the roll */
             if (lvl == 1) {
                 g_snow_show[k] = g_snow_flag[k];
-                if (g_snow_flag[k]) { if (rand() % 10 < 7) g_snow_flag[k] = 0; }
-                else if (rand() % 10 < 3) g_snow_flag[k] = 1;
+                const unsigned roll = msim_dos_int && pu->dos_roll
+                    ? pu->dos_roll(pu->dos_roll_context, 10) : (unsigned)rand() % 10;
+                if (roll < (g_snow_flag[k] ? 7u : 3u)) g_snow_flag[k] = !g_snow_flag[k];
             } else g_snow_show[k] = lvl >= 3;
             {   /* TEST counters (tests/sequences) */
                 static int prev[2];
@@ -6082,7 +6067,7 @@ static void test_disarm(const char *r)
  * ends and `man` starts (attack state only) */
 static void test_man(const char *r) { int a = -1, mn = -1; if (sscanf(r, "%d:%d", &a, &mn) == 2 && a >= 0 && a < g_actor_count && g_sim.minds) g_sim.minds[a].forced_man = mn; }
 static void test_immobile(const char *r) { int a = atoi(r); if (a >= 0 && a < g_actor_count && g_sim.armed[a]) { g_sim.units[a].immobile = 1; if (g_sim.minds) g_sim.minds[a].speed = 0; } }
-static void test_display(const char *r) { int i = -1, l = 0; if (sscanf(r, "%d:%d", &i, &l) == 2 && i >= 0 && i < 26) g_inst_lvl[i] = (short)l; }
+static void test_display(const char *r) { int i = -1, l = 0; if (sscanf(r, "%d:%d", &i, &l) == 2 && i >= 0 && i < 26) g_sim.player_unit.display_damage[i] = (short)l; }
 static void test_rng(const char *r) { g_sim.rng = (unsigned)strtoul(r, NULL, 0); }
 static void test_kill_all(const char *r) { int i; (void)r; for (i = 0; i < g_actor_count; i++) if (g_sim.armed[i] && !g_actors[i].friendly && g_actors[i].alliance != 2) g_sim.units[i].destroyed = 1; }
 /* MW2_TEST_APOWER="t:actor:up"  power the actor down (up 0: a node's power-down, 0x10014520) or wake it (1) at t */
@@ -6212,7 +6197,7 @@ static void test_dump(const char *tag)
     printf(" orb=%.0f,%.0f,%.1f orbtilt=%.2f campitch=%.2f pilot=%d fog=%g", (double)g_orb_d, (double)g_orb_h, (double)g_orb_ang, (double)g_orb_tilt, (double)g_cam_pitch,
            g_pilot, g_view ? (double)g_view->fog_density : -1.0);
     printf(" contact=%d", g_pl_contact);
-    printf(" lvl=%d,%d,%d dhits=%d,%d snow=%d,%d snow_n=%d,%d snow_on=%d,%d snow_flips=%d,%d", g_inst_lvl[INST_RADAR], g_inst_lvl[INST_AUX], g_inst_lvl[INST_TGT],
+    printf(" lvl=%d,%d,%d dhits=%d,%d snow=%d,%d snow_n=%d,%d snow_on=%d,%d snow_flips=%d,%d", g_sim.player_unit.display_damage[INST_RADAR], g_sim.player_unit.display_damage[INST_AUX], g_sim.player_unit.display_damage[INST_TGT],
            pu->display_hits, pu->display_hits5, g_snow_show[0], g_snow_show[1], g_snow_n[0], g_snow_n[1], g_snow_on_n[0], g_snow_on_n[1], g_snow_flips[0], g_snow_flips[1]);
     {   /* spawn overlap (training report) and the scrub billboards: units within 10 m of the player, the player's mech */
         int near = 0;
@@ -6862,18 +6847,9 @@ int main(int argc, char **argv)
         dp_add_roots_from_env();
         if ((!cd_dir || !cd_dir[0]) && (!cd_image || !cd_image[0])) {
             portcfg pc;
-            size_t n;
             portcfg_load(NULL, &pc);
             portcfg_resolve(&pc, SDL_GetBasePath(), NULL);
-            n = strlen(pc.cd);
-            if (n > 4 && strcasecmp(pc.cd + n - 4, ".iso") == 0) {
-                dp_add_iso_root(pc.cd, "MECH2");
-                dp_add_iso_root(pc.cd, NULL);
-            } else if (n) {
-                char sub[2048];
-                if (dp_resolve_in(pc.cd, "MECH2", sub, sizeof sub) == 0) dp_add_root(sub);
-                dp_add_root(pc.cd);
-            }
+            dp_add_disc_roots(pc.cd);
         }
         hk = dp_resolve_in(dir, "GAMEKEY.MAP", gk, sizeof gk) == 0 || dp_resolve("GAMEKEY.MAP", gk, sizeof gk) == 0;
         hi = dp_resolve_in(dir, "INPUT.MAP", in, sizeof in) == 0 || dp_resolve("INPUT.MAP", in, sizeof in) == 0;
@@ -7160,7 +7136,7 @@ int main(int argc, char **argv)
                         int it = -act;
                         if (it <= 2) {   /* as INFRARED / ENHANCED_VISION (0x10007a50) */
                             int want = it, was = g_vision;
-                            if (want == 1 && g_inst_lvl[INST_RADAR] > 0 && g_vision != 1) want = 0;
+                            if (want == 1 && g_sim.player_unit.display_damage[INST_RADAR] > 0 && g_vision != 1) want = 0;
                             if (want) g_vision = g_vision == want ? 0 : want;
                             if (g_vision == 1 && was != 1 && g_sfx) sfx_play(g_sfx, 0xb2, SFX_V64, 0.0f);   /* 0x10007aa0: volume 0x64 */
                             if (g_vision == 1 && was != 1) hud_message_v2("Light amplification engaged.", 77, 80);
@@ -7303,7 +7279,7 @@ int main(int argc, char **argv)
                 }
                 else if (g_world && (A("INFRARED") || A("ENHANCED_VISION")) && g_pilot) {
                     int want = A("INFRARED") ? 1 : 2;
-                    if (want == 1 && g_inst_lvl[INST_RADAR] > 0 && g_vision != 1) want = 0;   /* refused with the radar (instrument 0) damaged (0x10007a50) */
+                    if (want == 1 && g_sim.player_unit.display_damage[INST_RADAR] > 0 && g_vision != 1) want = 0;   /* refused with the radar (instrument 0) damaged (0x10007a50) */
                     int was = g_vision;
                     if (want) g_vision = g_vision == want ? 0 : want;
                     if (g_vision == 1 && was != 1 && g_sfx) sfx_play(g_sfx, 0xb2, SFX_V64, 0.0f);   /* 0x10007a99: IREDMODE on engaging (volume 0x64, priority 0x50) */
@@ -8555,6 +8531,7 @@ int main(int argc, char **argv)
             if (g_sim_ok) {   /* leave destroyed pieces out; add the player's mech (not in the cockpit) */
                 int k, total = 0, show_pl = g_pl_ok && g_pilot && !VIEW_IN_COCKPIT && (!g_sim.player_unit.destroyed || g_sim.player_unit.intact_out || g_camode == 1);   /* state 5: it stands; state 4 seen from the orbit: standing too (DOSBox) */
                 static wtb_model ti_debris_models[MSIM_MAX_DEBRIS];   /* also read by the inset's re-upload of g_frame_layer */
+                static wtb_object dos_debris_shapes[MSIM_MAX_DEBRIS];
                 float player_eye[3];
                 if (show_pl && g_camode == 1 && player_render_eye(player_eye)) {
                     /* the death camera gliding out of the cockpit: inside the mech, the engines draw only front faces (the
@@ -8715,6 +8692,11 @@ int main(int argc, char **argv)
                         if (d->object >= pp.model.object_count) continue;
                         pp.model.objects += d->object;
                         pp.model.object_count = 1;
+                        if (msim_dos_int && wtb_dos_split_piece(&pp.model, pp.model.objects)) {
+                            dos_debris_shapes[k] = *pp.model.objects;
+                            dos_debris_shapes[k].vert_count--;
+                            pp.model.objects = &dos_debris_shapes[k];
+                        }
                         if (pp.ti_model && d->object < pp.ti_model->object_count) {
                             wtb_model *fragment = &ti_debris_models[k];
                             *fragment = *pp.ti_model;
@@ -8724,8 +8706,9 @@ int main(int argc, char **argv)
                         } else pp.ti_model = NULL;
                         pp.hidden = 0; pp.moving = 0;
                     }
+                    else if (d->kind == 2 && d->dos_limb) pp = *d->dos_limb;
                     else pp = d->kind == 2 ? (d->actor < 0 ? g_pl.parts[d->part] : g_actors[d->actor].mech.parts[d->part]) : projm[7 + d->kind];
-                    if (d->kind == 2) {   /* TEXTURES TITANIUM: the Titanium mech's own piece */
+                    if (d->kind == 2 && !msim_dos_int) {   /* TEXTURES TITANIUM: the Titanium mech's own piece */
                         const mech3d_part *tp = ti_debris_part(d->actor < 0 ? 64 : d->actor, d->actor < 0 ? &g_pl : &g_actors[d->actor].mech, d->part);
                         if (tp) {
                             static int said;   /* (tests) */
@@ -9488,8 +9471,16 @@ int main(int argc, char **argv)
             prev_st = st;
         }
         if (g_sim_ok && g_world) {   /* display damage: levels and the per-frame static rolls (0x1001e670, 0x10011720, 0x10021300) */
-            int tv_has = g_tgt_sel >= 0 || g_tgt_thing >= 0 || (g_nav_sel >= 0 && current_nav(NULL) >= 0);   /* 0x10021300 returns with nothing to show */
-            inst_update(g_vport != 0 && !g_hud_off, !g_tgtdisp_off && !g_hud_off && tv_has);
+            if (msim_dos_int) {
+                float wf, hf;
+                const int shown = g_hud && g_pl_ok && g_pilot && HUD_VIEW && !g_hud_off &&
+                                  !dorcs_hides_hud() && pow_window(1, &wf, &hf);
+                /* 0x30220 rolls before looking up the selected target. */
+                inst_update(shown && g_vport && g_layout_n > 2, shown && !g_tgtdisp_off && g_layout_n > 13);
+            } else {
+                int tv_has = g_tgt_sel >= 0 || g_tgt_thing >= 0 || (g_nav_sel >= 0 && current_nav(NULL) >= 0);
+                inst_update(g_vport != 0 && !g_hud_off, !g_tgtdisp_off && !g_hud_off && tv_has);
+            }
         }
         int wcam = -1;   /* F9 weapon camera: the followed missile in flight */
         if (g_world && HUD_VIEW && g_vport == 3 && g_sim_ok) {
@@ -9710,7 +9701,7 @@ int main(int argc, char **argv)
             const int rad_on = pow_window(0, &rad_wf, &rad_hf) && rad_wf > 0;
             HUD_BEGIN(g_hud, w, h);
             if (g_satmap && g_sim_ok) sat_draw(w, h);   /* the satellite map first (its own picture, then the readouts) */
-            if (g_vision == 1 && g_inst_lvl[INST_RADAR] > 0) g_vision = 0;   /* 0x10007900: off when the radar (instrument 0) is damaged */
+            if (g_vision == 1 && g_sim.player_unit.display_damage[INST_RADAR] > 0) g_vision = 0;   /* 0x10007900: off when the radar (instrument 0) is damaged */
             /* light amplification, 3D editions: the world's fade (world_fade); the DOS edition fades its palette
              * (dos_time_of_day) */
 

@@ -26,6 +26,7 @@ typedef struct {
     int     kind;            /* 0 / 1: CHUNKER1 / CHUNKER2; 2: a blown-off part (actor, part); 3: a world debris node (world part) */
     int     object;          /* WTB fragment index for a world debris node */
     int     actor, part;     /* kind 2: actor index (-1 = the player) and its part index */
+    const mech3d_part *dos_limb; /* kind 2: shape in the representation active when it detached */
     float   p[3], v[3];      /* cm, cm/tick */
     float   ang[3], spin[3]; /* degrees, degrees/tick */
     int32_t until;           /* ticks */
@@ -35,6 +36,7 @@ typedef struct {
     unsigned dos_rot_left;
     int32_t dos_rot[9];
     int32_t dos_velocity[3], dos_spin[3], dos_bottom;
+    int32_t dos_centre[3];   /* sphere centre relative to the model origin */
 } msim_debris;
 
 typedef struct {
@@ -108,7 +110,7 @@ typedef struct {
     int          shot_count;
     unsigned     dos_chunk_left[MSIM_DOS_CHUNK_COUNT];
     int          dos_chunk_kind[MSIM_DOS_CHUNK_COUNT];
-    int32_t      dos_chunk_rot[MSIM_DOS_CHUNK_COUNT][9], dos_chunk_radius[2];
+    int32_t      dos_chunk_rot[MSIM_DOS_CHUNK_COUNT][9], dos_chunk_sphere[2][4];
     int          dos_chunk_count;
     unsigned     dos_anim_phase;   /* DOS local-matrix normalization period */
     struct msim_spin_seed *dos_spin_seeds;
