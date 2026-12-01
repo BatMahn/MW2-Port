@@ -141,8 +141,9 @@ typedef struct {
                                         0x100318a0 "Critical hit : <part>"; not silent, the weapon still working, a heat sink
                                         still dissipating); the front end says them and clears crit_said_n */
     int           crit_said_n;
-    int           display_hits;      /* criticals 5300-5450: cockpit displays damaged, 2 in 10 per instrument (0x1001e670) */
-    int           display_hits5;     /* critical 5700: the same roll at 5 in 10 per instrument (0x1001e670 flag 1) */
+    int           display_hits;      /* criticals with a 2 in 10 chance of damaging each display */
+    int           display_hits5;     /* criticals with a 5 in 10 chance of damaging each display */
+    short         display_damage[26]; /* per-instrument damage levels. DOS uses the first 24. */
     float         throttle_frac;     /* current throttle 0..1 of full, set by the mover: walking heats the mech by
                                         frac/64 x dissipation x 6.4 once per frame (0x1001aac8; 30 fps assumed) */
     float         hold_fire_above;  /* 0 = fire freely (a human pilot); AI: 65 (assumed) */

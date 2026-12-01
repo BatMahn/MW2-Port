@@ -166,21 +166,25 @@ smk *smk_open_mem(const uint8_t *d, size_t len)
     return s;
 }
 
+smk *smk_open_owned(uint8_t *data, size_t len)
+{
+    smk *s = smk_open_mem(data, len);
+    if (s) s->own = data;
+    else free(data);
+    return s;
+}
+
 smk *smk_open_file(const char *path)
 {
     FILE *f = fopen(path, "rb");
     long n;
     uint8_t *buf;
-    smk *s;
     if (!f) return NULL;
     fseek(f, 0, SEEK_END); n = ftell(f); fseek(f, 0, SEEK_SET);
     buf = n > 0 ? malloc((size_t)n) : NULL;
     if (!buf || fread(buf, 1, (size_t)n, f) != (size_t)n) { free(buf); fclose(f); return NULL; }
     fclose(f);
-    s = smk_open_mem(buf, (size_t)n);
-    if (!s) { free(buf); return NULL; }
-    s->own = buf;
-    return s;
+    return smk_open_owned(buf, (size_t)n);
 }
 
 void smk_close(smk *s)

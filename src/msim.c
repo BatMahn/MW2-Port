@@ -49,6 +49,9 @@ static unsigned startup_ticks(msim *s)
     return DOS_STARTUP_BASE_TICKS + ms_roll(s, 0x16c);   /* 0x2823f waits through the deadline. */
 }
 
+/* Negative entries in online_at represent controller states before a timer is assigned. */
+enum { DOS_STARTUP_PENDING = -1, DOS_TURRET_RESET = -2 };
+
 static float startup_deadline(const msim *s, unsigned delay, int initial)
 {
     if (!msim_dos_int) return (float)s->now + (float)delay * 1000.0f / 182.0f;
@@ -603,10 +606,15 @@ static void dos_init_anim_order(msim *s, const bwd_mission *mission)
         if (prj_read(s->arch, type, models[kind], &model) != PRJ_OK) continue;
         wtb_model mesh;
         if (wtb_parse(model.data, model.size, &mesh) == 0) {
-            int32_t sphere[4];
             if (mesh.object_count > 0) {
-                mech3d_dos_model_sphere(&mesh.objects[0], sphere);
-                s->dos_chunk_radius[kind] = sphere[3] * 2;   /* DOS pool OBJ scale */
+                wtb_object *shape = &mesh.objects[0];
+                /* The pool OBJ has scale 2. DOS computes bounds on the scaled vertices. */
+                for (int i = 0; i < shape->vert_count; i++) {
+                    shape->verts[i].x = (int32_t)((uint32_t)shape->verts[i].x * 2);
+                    shape->verts[i].y = (int32_t)((uint32_t)shape->verts[i].y * 2);
+                    shape->verts[i].z = (int32_t)((uint32_t)shape->verts[i].z * 2);
+                }
+                mech3d_dos_model_sphere(shape, s->dos_chunk_sphere[kind]);
             }
             wtb_free(&mesh);
         }
@@ -701,7 +709,7 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
     s->seen_node = malloc((size_t)(count > 0 ? count : 1) * sizeof *s->seen_node);
     for (i = 0; s->seen_node && i < count; i++) s->seen_node[i] = -2;
     for (i = 0; s->online_at && i < count; i++)
-        s->online_at[i] = msim_dos_int ? -1.0f : (float)startup_ticks(s) * 1000.0f / 182.0f;
+        s->online_at[i] = msim_dos_int ? DOS_STARTUP_PENDING : (float)startup_ticks(s) * 1000.0f / 182.0f;
     if (msim_dos_int) s->dos_boot_ticks = DOS_FIRST_CONTROL_TICK;
     /* DOS chooses the delay in the first controller pass. Until then the
      * base delay keeps the player's controls in the startup state. */
@@ -1064,7 +1072,13 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
  * *who = actor index, or -1 for the player. */
 /* power down (0x10014520 states 10 / 11: object +0x14 |= 0x10, mech +0xa0 |= 3) and wake (0x10013790: a new state entry
  * clears it and the start-up runs again - 0x43e + rand(0x16a) ticks; NONPSTRT 0x104 at the mech once the player is up) */
-static void ai_power_down(msim *s, int i) { if (s->powered_down) s->powered_down[i] = 1; }
+static void ai_power_down(msim *s, int i)
+{
+    if (!s->powered_down || s->powered_down[i]) return;
+    s->powered_down[i] = 1;
+    if (msim_dos_int && s->online_at && s->actors[i].unit_class == 3)
+        s->online_at[i] = DOS_TURRET_RESET;   /* 0x22d3d sets the controller to state 3. */
+}
 static void startup_sound(msim *s, int sound, const float pos[3])
 {
     if (s->on_sound) {
@@ -1108,7 +1122,10 @@ static void ai_wake(msim *s, int i)
 {
     if (!s->powered_down || !s->powered_down[i]) return;
     s->powered_down[i] = 0;
-    if (msim_dos_int && s->online_at && s->online_at[i] < 0.0f) return;
+    if (msim_dos_int && s->online_at && s->online_at[i] < 0.0f) {
+        s->online_at[i] = DOS_STARTUP_PENDING;
+        return;
+    }
     if (s->online_at) s->online_at[i] = startup_deadline(s, startup_ticks(s), 0);
     unit_startup(s, i);
 }
@@ -1465,6 +1482,7 @@ static void sync_unit_node(msim *s, int i, int cur)
     m->lock_bits = node && node->lock == 1 ? 2 : node && node->lock == 2 ? 1 : 0;
     /* DOS 0x23c34: a node change leaves a pushed state alone. */
     if (msim_dos_int && m->counter) return;
+    if (msim_dos_int && m->state == AI_ATTACK) ai_dos_attack_exit(m);
     if (kind & 0x400) {
         m->state = AI_REST;
         m->target = 0;
@@ -1477,6 +1495,7 @@ static void sync_unit_node(msim *s, int i, int cur)
         ai_wake(s, i);
         if (m->state == AI_FOLLOW || m->state == AI_PATROL) guard_drop(m);
         m->state = ac->leader ? AI_IDLE : AI_FOLLOW;
+        if (msim_dos_int && m->state == AI_IDLE) m->throttle = 0;   /* 0x23c48 enters idle through 0x22d44. */
         m->target = 0;
         m->node_tgt = 0;
     }
@@ -1657,6 +1676,7 @@ static void debris_start_motion(msim *s, msim_debris *d, int32_t radius, const m
     d->moving = 1;
     memset(d->ang, 0, sizeof d->ang);
     if (msim_dos_int) {
+        memset(d->dos_centre, 0, sizeof d->dos_centre);
         int gravity = dos_gravity(s->planet.gravity_g);
         int divisor = (int)((int64_t)gravity * 1024 / 0x794);
         if (divisor < 1) divisor = 1;
@@ -1721,7 +1741,9 @@ static void spawn_debris(msim *s, int count, const float p[3])
             break;
         }
         memcpy(d->p, p, sizeof d->p);
-        debris_start_motion(s, d, s->dos_chunk_radius[d->kind], NULL);
+        const int32_t *sphere = s->dos_chunk_sphere[d->kind];
+        debris_start_motion(s, d, sphere[3], NULL);
+        if (msim_dos_int) memcpy(d->dos_centre, sphere, sizeof d->dos_centre);
         d->until = now + (msim_dos_int ? 1820 : 1810);
     }
 }
@@ -1748,6 +1770,7 @@ static int missile_fx(int weapon) { int v = combat_weapon_visual(weapon); return
 /* effect types whose live effect damages the units round it (0x1025b180: +0x18 of the 0x1025b168 rows) */
 static const unsigned char AREA_TYPE[32] = {0,0,0,1, 1,0,1,1, 0,0,0,0, 1,1,0,0, 0,1,0,1, 1,1,1,0, 0,0,0,0, 0,0,0,0};
 static void blow_off_unit(msim *s, int unit);
+static mech3d *player_hull(msim *s);
 static void effect(msim *s, int type, const float p[3], int chunks)
 {
     s->fx_refused = 0;
@@ -1927,25 +1950,34 @@ static void ammo_booms(msim *s)
  * chunks, 0xe24 ticks, 128 bodies), each part once: those under a location in `mask` and under none in `old` */
 static void blow_off(msim *s, int unit, unsigned mask, unsigned old)
 {
+    const mech3d *m = unit < 0 ? &s->pl_mech : &s->actors[unit].mech;
+    if (msim_dos_int) {
+        /* 0x1e850 detaches the live shape, including the player's cockpit arm meshes. */
+        m = unit < 0 ? player_hull(s) : msim_unit_hull(s, unit);
+    }
     if (msim_dos_int && unit >= 0 && (mask & ~old)) {
         /* Movement has already updated the root and servos. Keep the current
          * local animation keys and detach from their new world transform. */
         mech3d *mech = &s->actors[unit].mech;
         mech3d_pose(mech, (const anim_set *)mech->pose_anim, mech->pose_t);
+        if (m != mech) mech3d_pose_like((mech3d *)m, mech);
     }
-    const mech3d *m = unit < 0 ? &s->pl_mech : &s->actors[unit].mech;
     int32_t now = (int32_t)((int64_t)s->now * 182 / 1000);
     int q, k;
     for (q = 0; q < m->part_count && s->debris_count < MSIM_MAX_DEBRIS; q++) {
         msim_debris *d;
-        if (m->parts[q].model.object_count < 1 || !mech3d_fly_loc(m, q, mask) || mech3d_fly_loc(m, q, old)) continue;
+        const mech3d_part *part = &m->parts[q];
+        if (part->model.object_count < 1 || !mech3d_fly_loc(m, q, mask) || mech3d_fly_loc(m, q, old)) continue;
         d = &s->debris[s->debris_count++];
         d->dos_chunk = 0;
         d->kind = 2; d->actor = unit; d->part = q;
-        for (k = 0; k < 3; k++) d->p[k] = (float)m->parts[q].pos[k];
-        debris_start_motion(s, d, m->parts[q].dos_sphere[3], &m->parts[q]);
+        d->dos_limb = msim_dos_int ? part : NULL;
+        for (k = 0; k < 3; k++) d->p[k] = (float)part->pos[k];
+        debris_start_motion(s, d, part->dos_sphere[3], part);
         if (msim_dos_int) {
-            unsigned countdown = mech3d_dos_part_countdown(m, (const anim_set *)m->pose_anim, m->parts[q].node);
+            /* DOS 0x2b96a tests the sphere centre after rotating it with the detached part. */
+            memcpy(d->dos_centre, part->dos_sphere, sizeof d->dos_centre);
+            unsigned countdown = mech3d_dos_part_countdown(m, (const anim_set *)m->pose_anim, part->node);
             if (countdown) d->dos_rot_left = countdown;
         }
         d->until = now + (msim_dos_int ? 0xe38 : 0xe24);
@@ -1974,13 +2006,19 @@ static int dos_debris_step(msim *s, msim_debris *d, int ticks, int32_t angles[3]
 {
     int32_t *v = d->dos_velocity;
     int32_t old_vy = v[1], dv = -dos_gravity(s->planet.gravity_g) * ticks;
-    int32_t bottom = (int32_t)d->p[1] - d->dos_bottom;
+    dos_matrix pose = {.p = {(int32_t)d->p[0], (int32_t)d->p[1], (int32_t)d->p[2]}};
+    int32_t centre[3];
+    memcpy(pose.r, d->dos_rot, sizeof pose.r);
+    dos_matrix_point(&pose, d->dos_centre, centre);
+    int32_t bottom = centre[1] - d->dos_bottom;
     int32_t y = bottom + (int32_t)(((int64_t)(old_vy + (dv >> 1)) * ticks) >> 16);
     int rest = 0;
     v[1] += dv;
     if (v[1] <= 0) {
-        int32_t floor = (int32_t)msim_ground(s, d->p[0], d->p[2], (float)bottom);
+        int32_t floor = (int32_t)msim_ground(s, (float)centre[0], (float)centre[2], (float)bottom);
         if (y <= floor) {
+            if (mw2_development_env("MW2_DEBRIS_TRACE"))
+                fprintf(stderr, "debris bounce %d body %d\n", msim_dos_frame_ticks(0, s->now), d->dos_body);
             y = floor;
             rest = old_vy > 0 || v[1] > -36008;
             v[1] = -(v[1] >> 2);
@@ -1993,7 +2031,7 @@ static int dos_debris_step(msim *s, msim_debris *d, int ticks, int32_t angles[3]
         }
     }
     d->p[0] += (float)dos_projectile_mul(v[0], ticks);
-    d->p[1] = (float)(y + d->dos_bottom);
+    d->p[1] = (float)(pose.p[1] + (y - bottom));
     d->p[2] += (float)dos_projectile_mul(v[2], ticks);
     for (int axis = 0; axis < 3; axis++) {
         angles[axis] = d->dos_spin[axis] * ticks;
@@ -3029,7 +3067,7 @@ void msim_step(msim *s, int32_t dt_ms)
                                                           * jump manoeuvres never saw a landing */
         v.pilot_level = ac->ai_level >= 1 && ac->ai_level <= 4 ? ac->ai_level : 1;   /* 0x1001ee30: outside 1-4 -> 1 */
         v.weapon_range = combat_max_range(&s->units[i]);
-        v.is_leader = ac->leader;
+        v.is_leader = !in_star && l == ac;
         dx = v.enemy_x - (float)ac->mech.origin[0];
         dz = v.enemy_z - (float)ac->mech.origin[2];
         v.enemy_dist = sqrtf(dx * dx + dz * dz);
@@ -3220,9 +3258,9 @@ void msim_step(msim *s, int32_t dt_ms)
                 int32_t y = (int32_t)lroundf(v.target_world_height - ac->mech.eye_pos[1]);
                 v.enemy_bearing = (float)dos_atan2(x, z) / 65536.0f;
                 v.enemy_elev = (float)dos_atan2(y, dos_level_distance(x, z)) / 65536.0f;
-            } else if (msim_dos_int && !starmate && (ac->unit_class == 3 || ac->unit_class == 4 ||
-                                                    ac->unit_class == 5 || ac->unit_class == 8)) {
-                /* 0x22850 / 0x229a0 use object centres for the controller's aim.
+            } else if (msim_dos_int && !starmate && (ac->unit_class == 1 || ac->unit_class == 3 ||
+                                                    ac->unit_class == 4 || ac->unit_class == 5 || ac->unit_class == 8)) {
+                /* 0x2a210 / 0x229a0 use object centres for the controller's aim.
                  * The projectile convergence ray still starts at the eye. */
                 int32_t target_y = (int32_t)lroundf(v.target_world_height);
                 int32_t own_y = (int32_t)lroundf(v.world_height);
@@ -3336,10 +3374,15 @@ void msim_step(msim *s, int32_t dt_ms)
             }
             /* Native non-player controllers start on their second visit.
              * The startup draw follows that unit's AI pass (0x27812, 0x28187). */
-            if (!first_frame && s->online_at && s->online_at[i] < 0.0f &&
-                !(s->powered_down && s->powered_down[i])) {
-                s->online_at[i] = startup_deadline(s, startup_ticks(s), 1);
-                unit_startup(s, i);
+            if (s->online_at && s->online_at[i] < 0.0f) {
+                const int turret = ac->unit_class == 3;
+                if (s->online_at[i] == DOS_TURRET_RESET) {
+                    s->online_at[i] = DOS_STARTUP_PENDING;   /* 0x2eed2 clears state 3. */
+                } else if (turret || !(s->powered_down && s->powered_down[i])) {
+                    /* The turret can start its timer while waiting in a REST order (0x2ee85). */
+                    s->online_at[i] = startup_deadline(s, startup_ticks(s), 1);
+                    unit_startup(s, i);
+                }
             }
         }
         if (!msim_dos_int && s->avoid_turn && m->state != AI_ATTACK) {   /* 0x100201c0 runs in states 2, 4-8, not 3 */
@@ -4036,15 +4079,36 @@ static void building_swap(msim *s, int b)
                     unsigned split_flag = c->model.extended ? 0x1000u : 0x2000u;
                     int pieces = c->model.object_count;
                     if (pieces > 0 && !(c->model.objects[0].flags & split_flag)) pieces = 1;
-                    for (int piece = 0; s->chunky && piece < pieces && s->debris_count < MSIM_MAX_DEBRIS; piece++) {
+                    for (int i = 0; s->chunky && i < pieces && s->debris_count < MSIM_MAX_DEBRIS; i++) {
+                        const int piece = msim_dos_int ? pieces - 1 - i : i;
                         msim_debris *dd = &s->debris[s->debris_count++];
-                        int k;
                         dd->dos_chunk = 0;
                         dd->kind = 3; dd->actor = -2; dd->part = q; dd->object = piece;
-                        for (k = 0; k < 3; k++) dd->p[k] = (float)c->pos[k];
+                        for (int k = 0; k < 3; k++) dd->p[k] = (float)c->pos[k];
+                        wtb_object shape = c->model.objects[piece];
+                        const int split = msim_dos_int && wtb_dos_split_piece(&c->model, &shape);
+                        if (split) shape.vert_count--;   /* the placement vertex is outside the geometry (DOS 0x500cc) */
                         int32_t sphere[4] = {0};
-                        if (msim_dos_int) mech3d_dos_model_sphere(&c->model.objects[piece], sphere);
+                        if (msim_dos_int) mech3d_dos_model_sphere(&shape, sphere);
                         debris_start_motion(s, dd, sphere[3], c);
+                        if (split) {
+                            memcpy(dd->dos_centre, sphere, sizeof dd->dos_centre);
+                            /* The first shape stays on the wreck's origin. The attached shapes face back along
+                             * its local axes and take their offset from the final vertex (DOS 0x50423). */
+                            if (piece > 0) {
+                                const wtb_vertex *marker = &shape.verts[shape.vert_count];
+                                const int32_t offset[3] = {marker->x, marker->y, marker->z};
+                                dos_matrix pose = {.p = {c->pos[0], c->pos[1], c->pos[2]}};
+                                int32_t origin[3];
+                                for (int row = 0; row < 3; row++) {
+                                    dd->dos_rot[row * 3] = -dd->dos_rot[row * 3];
+                                    dd->dos_rot[row * 3 + 2] = -dd->dos_rot[row * 3 + 2];
+                                }
+                                memcpy(pose.r, dd->dos_rot, sizeof pose.r);
+                                dos_matrix_point(&pose, offset, origin);
+                                for (int k = 0; k < 3; k++) dd->p[k] = (float)origin[k];
+                            }
+                        }
                         dd->until = now + (msim_dos_int ? 0xe38 : 0xe24);
                     }
                 } else {
@@ -4054,6 +4118,18 @@ static void building_swap(msim *s, int b)
                 changed = 1;
             }
         }
+    }
+}
+
+static void building_blast(msim *s, const struct msim_building *bd, const float at[3])
+{
+    const mech3d_part *part = &s->world->parts[bd->intact];
+    float p[3] = {at ? at[0] : (float)part->pos[0], at ? at[1] : (float)part->pos[1] + 200.0f,
+                  at ? at[2] : (float)part->pos[2]};
+    if ((bd->type & 0xf0) == 0xb0 || (part->objtype & 0xf0) == 0xb0) effect(s, 0x0d, p, 1);
+    else {
+        effect(s, 3, p, 1);
+        spawn_debris(s, 4, p);   /* 0x20b: (0x200 >> 8) & 2 -> four chunks */
     }
 }
 
@@ -4076,6 +4152,9 @@ static void building_damage(msim *s, int b, float dmg, int owner, const float at
     if (mw2_development_env("MW2_BLD_TRACE")) fprintf(stderr, "bld hit %s (%s) %.1f -> hp %d at %.0f,%.0f,%.0f by %d\n", bd->name, bd->sub, (double)dmg, bd->hp - (int)dmg, at ? (double)at[0] : 0.0, at ? (double)at[1] : 0.0, at ? (double)at[2] : 0.0, owner);
     bd->hp -= (int)dmg;   /* __ftol: truncated */
     if (bd->hp > 0) return;
+    /* The impact chunks take their physics slots and Gaussian draws before
+     * the swap can launch any wreck pieces, as captured in DOS. */
+    if (msim_dos_int) building_blast(s, bd, at);
     building_swap(s, b);
     pi = (mech3d_part *)&s->world->parts[bd->intact];
     while (changed) {   /* 0x10025310: children of destroyed entries */
@@ -4096,12 +4175,7 @@ static void building_damage(msim *s, int b, float dmg, int owner, const float at
             }
         }
     }
-    {   /* at the impact point (0x10046c20): class 0xb0 things one explosion 0x0d, everything else effect 3 and a debris
-         * chunk (0x20b -> 0x10045d00 case 0xb -> 0x10046d40) */
-        float p[3] = {at ? at[0] : (float)pi->pos[0], at ? at[1] : (float)pi->pos[1] + 200.0f, at ? at[2] : (float)pi->pos[2]};
-        if ((bd->type & 0xf0) == 0xb0 || (pi->objtype & 0xf0) == 0xb0) effect(s, 0x0d, p, 1);
-        else { effect(s, 3, p, 1); spawn_debris(s, 4, p); }   /* 0x20b: (0x200 >> 8) & 2 -> four chunks */
-    }
+    if (!msim_dos_int) building_blast(s, bd, at);
     s->buildings_destroyed++;
     s->world_dirty = 1;
     s->world_rebuild = 1;                        /* the collision surfaces without it: rebuilt once per step */
@@ -4671,9 +4745,9 @@ static void combat_step(msim *s, int32_t dt_ms, int dos_ticks)
 {
     int i, w;
     float dt = (float)dt_ms / 1000.0f;
-    /* BATTLE.DLL registers the 182 Hz timer with a PIT divisor of 6556. */
-    float ticks = combat_titanium ? (float)dos_ticks : dt * COMBAT_TICKS_PER_S;
-    float lock_ticks = msim_dos_int ? (float)dos_ticks : ticks;
+    /* DOS uses whole PIT ticks for effect damage and expiry (0x51684 / 0x51871).
+     * BATTLE.DLL also counts whole ticks. */
+    const float ticks = msim_dos_int || combat_titanium ? (float)dos_ticks : dt * COMBAT_TICKS_PER_S;
     const float pl_h = 950.0f;          /* Timber Wolf muzzle / aim height, cm (approx.) */
 
     /* the player's collision model follows the player */
@@ -4774,7 +4848,7 @@ static void combat_step(msim *s, int32_t dt_ms, int dos_ticks)
 
     /* In DOS, AI controllers launch from their own update. Keep the fallback for missions without AI programs. */
     if (!msim_dos_int || !s->minds || !s->ai_ok)
-        for (i = 0; i < s->actor_count; i++) combat_actor_shots(s, i, lock_ticks);
+        for (i = 0; i < s->actor_count; i++) combat_actor_shots(s, i, ticks);
     if (!msim_dos_int) player_lock_step(s, pl_h, ticks);
     /* the player fires at the crosshair target, or with none along the aim line (engine 0x100448e0: shots follow the
      * aim line; the trigger needs no target) */
@@ -4863,7 +4937,7 @@ static void combat_step(msim *s, int32_t dt_ms, int dos_ticks)
 
     /* DOS 0x27780 calls weapon dispatch (0x27836) before target upkeep and lock (0x27a55). */
     if (msim_dos_int) {
-        player_lock_step(s, pl_h, lock_ticks);
+        player_lock_step(s, pl_h, ticks);
         s->dos_warning_target = s->player_lock_target;
     }
 
@@ -4952,9 +5026,13 @@ static void projectile_step(msim *s, float ticks, int dos_ticks)
                     for (int axis = 0; axis < 3; axis++) hp3[axis] = o[axis] + dv[axis] * tb;
                 /* A thing (+2 & 0x200) uses a structure impact; regular scenery uses the ground effect. */
                 const int b2 = shot_thing(s, part);
-                const int ft = fx_impact_type(combat_weapon_visual(sh->weapon), b2 >= 0 || (s->world->parts[part].objtype & 0x600) ? FX_HIT_STRUCT : FX_HIT_GROUND);
+                const int structure = b2 >= 0 || (s->world->parts[part].objtype & 0x600);
+                const int visual = combat_weapon_visual(sh->weapon);
+                const int ft = fx_impact_type(visual, structure ? FX_HIT_STRUCT : FX_HIT_GROUND);
                 if (ft >= 0) effect(s, ft, hp3, missile_fx(sh->weapon));
                 if (b2 >= 0) building_damage(s, b2, combat_weapon_damage(sh->weapon), sh->owner, hp3);
+                /* DOS 0x512dc emits four chunks for a slug on a structure, eight on terrain. */
+                if (msim_dos_int && visual == 0x0b) spawn_debris(s, structure ? 4 : 8, hp3);
                 if (sh->owner == -1 && sh->homing != -2 && mw2_development_env("MW2_MISSILE_TRACE"))   /* TEST ONLY: a guided shot's end */
                     fprintf(stderr, "mhit %.3f object %s %.0f %.0f %.0f\n", s->now / 1000.0, s->world->parts[part].model_name, hp3[0], hp3[1], hp3[2]);
                 gone = 1;
@@ -5004,9 +5082,11 @@ static void projectile_step(msim *s, float ticks, int dos_ticks)
                      * Ground above zero is checked as terrain polygons along the segment. */
                     float gy = msim_dos_int && sh->y >= 0.0f ? sh->y : msim_ground(s, sh->x, sh->z, sh->y);
                     if (sh->y < gy) {
+                        const int visual = combat_weapon_visual(sh->weapon);
+                        float gp[3] = {sh->x, gy, sh->z};
+                        if (msim_dos_int && visual == 0x0b) spawn_debris(s, 8, gp);
                         if (s->on_effect) {
-                            float gp[3] = {sh->x, gy, sh->z};
-                            int ft = fx_impact_type(combat_weapon_visual(sh->weapon), FX_HIT_GROUND);
+                            int ft = fx_impact_type(visual, FX_HIT_GROUND);
                             if (ft >= 0) effect(s, ft, gp, missile_fx(sh->weapon));
                             if (sh->owner == -1) aim_trace(s, sh, "ground", gp);   /* TEST ONLY */
                             if (sh->owner == -1 && sh->homing != -2 && mw2_development_env("MW2_MISSILE_TRACE"))   /* TEST ONLY: a guided shot's end */

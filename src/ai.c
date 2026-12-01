@@ -510,6 +510,13 @@ static void end_manoeuvre(ai_mind *m, const ai_view *v)
     m->man_phase = 0;
 }
 
+void ai_dos_attack_exit(ai_mind *m)
+{
+    /* DOS 0x22b0d clears the steering and both aiming inputs on attack exit. */
+    m->turn = 0;
+    m->twist_demand = m->pitch_demand = 0;
+}
+
 /* one attack manoeuvre step (engine 0x1001ea40 / 0x1001f950...): sets the throttle range R
  * (R < 0 = full throttle) and switches manoeuvres when one finishes */
 static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R, float *dist, float *weave, int *avoiding)
@@ -825,6 +832,7 @@ void ai_missile_warning(ai_mind *m, const ai_view *v, int shooter_level, int in_
 void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int dos_ticks)
 {
     int s, i, k, fired = 0;
+    int was_attacking = m->state == AI_ATTACK;
     float ticks = ai_dos_int ? (float)dos_ticks : dt * 182.0f;
     m->c7_fired = 0;
     m->entered = 0;
@@ -848,10 +856,16 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
                 if (r->cond == 3 && m->to_navref) m->nav_ok = 0;            /* 0x10014f60: the nav reached is released */
                 if (r->cond == 7) m->c7_fired = 1;                          /* ref2 0x25: the condition's pick */
                 int allowed = program_allows(lib, m, r->next_state);
-                if (ai_dos_int && allowed) m->counter = 0;   /* DOS 0x21750 -> 0x232c0: clear the saved slot */
-                if (r->next_state != m->state && allowed) {
+                int next = r->next_state;
+                /* DOS 0x2334f: following your own group's leader means idle if you lead it. */
+                if (ai_dos_int && next == AI_FOLLOW && r->ref == 0x2201 && v->is_leader) next = AI_IDLE;
+                if (ai_dos_int && allowed) {
+                    m->counter = 0;   /* DOS 0x21750 -> 0x232c0: clear the saved slot */
+                    if (next == AI_IDLE) m->throttle = 0;   /* DOS 0x22d44 clears the input on entry. */
+                }
+                if (next != m->state && allowed) {
                     int from = m->state;
-                    m->state = r->next_state;
+                    m->state = next;
                     if (m->state == AI_TARGET || m->state == AI_ATTACK) m->target = 1;
                     else if (m->state != AI_GODIRECT) m->target = 0;
                     if (m->state == AI_GODIRECT && r->cond_ref == 0x2101 && r->ref == 0x25) { m->to_navref = 1; m->target = 0; }
@@ -870,6 +884,7 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
     m->rule_fired = fired;
     if (m->state != AI_GODIRECT) m->to_navref = 0;
     if (!v->has_enemy && (m->state == AI_TARGET || m->state == AI_ATTACK) && !fired) { m->entered = 1; m->entered_from = m->state; m->state = m->prev_state; m->target = 0; }
+    if (ai_dos_int && was_attacking && m->state != AI_ATTACK) ai_dos_attack_exit(m);
     if (m->state != AI_ATTACK && m->man >= 0) {
         if (ai_dos_int) end_manoeuvre(m, v);   /* the attack state's exit (DOS 0x22b05 -> 0x2ced0) */
         else { m->prev_man = m->man; m->man = -1; m->reverse = 0; m->jet_side = 0; }
@@ -878,7 +893,8 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
     m->wants_fire = 0;
     m->dos_fire_at_waypoint = 0;
     if (!ai_dos_int) m->next_fire -= ticks;
-    if (fired) return;   /* inputs hold (0x10011c50: the state's movement runs only when no rule fired) */
+    if (fired) return;   /* the state's movement runs only when no rule fired (0x10011c50) */
+    if (ai_dos_int && m->state == AI_IDLE) return;   /* DOS 0x224d0 leaves steering and drive inputs alone. */
 
     /* movement per state (engine 0x100130f0) */
     {
