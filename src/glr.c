@@ -1493,6 +1493,9 @@ static rb_tex sprite_texture(glr *r, const texture *t)
     r->spr_src[k] = t;
     r->spr_palette[k] = r->dos_palette;
     rb_tex_image_abgr(r->spr_tex[k], t->w, t->h, coloured ? coloured : t->rgba, !r->dos);
+#if defined(MW2_RB_GL12)
+    rb_gl12_tex_exact(r->spr_tex[k], t->indexed);
+#endif
     free(coloured);
     rb_tex_wrap(r->spr_tex[k], RB_CLAMP_TO_EDGE, RB_CLAMP_TO_EDGE);
     return r->spr_tex[k];

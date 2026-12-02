@@ -64,6 +64,11 @@ static void *grow(void *p, int *cap, int need, size_t elem)
 gl12_tex *gl12_T(rb_tex t) { return t > 0 && (int)t < g12_ntex && g12_tex[t].live ? &g12_tex[t] : NULL; }
 static gl12_buf *B(rb_buf b) { return b > 0 && (int)b < g_nbuf && g_buf[b].live ? &g_buf[b] : NULL; }
 static int pot(int v) { int p = 1; while (p < v) p <<= 1; return p; }
+int gl12_exact_extent(int size)
+{
+    const int padded = pot(size);
+    return padded <= g12_maxtex ? padded : size;
+}
 static void tex_gone(GLuint id);   /* (the video-memory count, below) */
 
 /* ---- the GL state cache (the calls made only on a change) */
@@ -509,6 +514,32 @@ static uint8_t *resample(const uint8_t *s, int w, int h, int W, int H)
     return o;
 }
 
+static uint8_t *pad_point_texture(const uint8_t *src, int w, int h, int padded_w, int padded_h)
+{
+    uint8_t *image = malloc((size_t)padded_w * (size_t)padded_h * 4);
+    if (!image) return NULL;
+    const int content_w = w < padded_w ? w : padded_w;
+    const int content_h = h < padded_h ? h : padded_h;
+    /* At the texture size limit, reduce oversized assets with point sampling.
+     * Otherwise keep the original texels and extend their clamped edges. */
+    for (int y = 0; y < padded_h; y++) {
+        const int sy = content_h < h ? (int)(((int64_t)y * h) / content_h) : y < h ? y : h - 1;
+        const uint8_t *row = src + (size_t)sy * (size_t)w * 4;
+        uint8_t *out = image + (size_t)y * (size_t)padded_w * 4;
+        if (content_w == w) {
+            memcpy(out, row, (size_t)w * 4);
+            for (int x = w; x < padded_w; x++)
+                memcpy(out + (size_t)x * 4, row + (size_t)(w - 1) * 4, 4);
+        } else {
+            for (int x = 0; x < padded_w; x++) {
+                const int sx = (int)(((int64_t)x * w) / content_w);
+                memcpy(out + (size_t)x * 4, row + (size_t)sx * 4, 4);
+            }
+        }
+    }
+    return image;
+}
+
 /* the next mip level (2 x 2 average, as SDL_GPU's linear blit halving) */
 static uint8_t *half(const uint8_t *s, int w, int h, int *W, int *H)
 {
@@ -630,8 +661,9 @@ static gl12_var *var_make(gl12_tex *t, int kind, int param, int tiled)
         if (W > g12_maxtex) W = g12_maxtex;
         if (H > g12_maxtex) H = g12_maxtex;
         if (W != w || H != h) {
-            uint8_t *r = resample(px, w, h, W, H);
-            if (MW2_DEVELOPMENT_LOGS && g12_trace) fprintf(stderr, "gl12: texture %d x %d resampled to %d x %d\n", w, h, W, H);
+            uint8_t *r = t->exact ? pad_point_texture(px, w, h, W, H) : resample(px, w, h, W, H);
+            if (MW2_DEVELOPMENT_LOGS && g12_trace) fprintf(stderr, "gl12: texture %d x %d %s to %d x %d\n", w, h, t->exact ? "padded" : "resampled", W, H);
+            if (!r && t->exact) { free(px); free(v); return NULL; }
             if (r) { free(px); px = cur = r; w = W; h = H; }
         }
         v->ntx = v->nty = 1;
@@ -944,6 +976,12 @@ void rb_frame(int w, int h)
     if (!G.target) G.target = g_win_tex;
 }
 void rb_samples(int samples) { (void)samples; }
+
+void rb_gl12_tex_exact(rb_tex handle, int exact)
+{
+    gl12_tex *texture = gl12_T(handle);
+    if (texture) texture->exact = exact;
+}
 void rb_target(rb_tex t) { gl12_flush(); G.target = t ? t : g_win_tex; }
 int rb_target_height(void) { return cur_target()->h; }
 

@@ -95,6 +95,11 @@ void rb_depth_bias(int on, float slope, float units);   /* glPolygonOffset(slope
 rb_tex rb_tex_new(void);
 void rb_tex_delete(rb_tex t);
 void rb_tex_image(rb_tex t, int w, int h, const void *rgba, int mipmaps);
+#if defined(MW2_RB_GL12)
+/* Keep the texels of a clamped, point-sampled world sprite when uploading to
+ * a power-of-two texture. Call after rb_tex_image and before the first draw. */
+void rb_gl12_tex_exact(rb_tex t, int exact);
+#endif
 
 /* The texture decoders and some CPU drawings store numeric 0xAABBGGRR
  * words. The GPU upload takes RGBA bytes on every architecture. */

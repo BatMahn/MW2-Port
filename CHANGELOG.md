@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.34 (2026-12-02)
+
+- **DOS damage and death flashes.** Use the mission's VGA palette for the red flash and preserve the gray message bar. Calculate the return fade at the frame that reaches full red, as DOS does. The recorded Pyre Light death flash matches all 256 palette entries at every update under both constant and changing frame cadence.
+- **DOS mission exit.** Finish the last simulation update before freezing the viewport, so scenery animations and lights reach their final frame. Fade the VGA colors used in that viewport over 90 retraces. Normal exits fade to black and ejections aborted by a hostile atmosphere fade to red. The Pyre Light ejection replay matches 364 original palette entry updates, including the radio text fade and steady gray message bar.
+- **DOS OpenGL effects.** Preserve source texels when padding effects to power-of-two texture sizes. This keeps fire and other effects within the DOS palette, including at peak red during the Pyre Light death flash.
+- **Windows packages.** Build both editions with development switches disabled and check every shipped EXE and SDL DLL for debug directories, debug sections, and COFF symbol tables.
+
 ## v2.33 (2026-12-02)
 
 - **DOS mission startup.** Use the mission's VGA palette for the fade from black. The cockpit and terrain take their colors from the same palette, which advances on simulation updates independently of display refresh. All 26 startup palette updates in the recorded Umber Wall replay match DOS.

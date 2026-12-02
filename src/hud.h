@@ -88,10 +88,7 @@ void hud_line(hud *h, float x0, float y0, float x1, float y1, float width_px, co
 void hud_lines(hud *h, const float *seg, int n, float width_px, const float rgba[4]);
 /* A circle outline (segments), radius in virtual units. */
 void hud_circle(hud *h, float cx, float cy, float r, float width_px, const float rgba[4]);
-void hud_tint(hud *h, int w, int hp, const float mul[3], const float add[3]);
-/* the palette flash for the HUD drawn from the next hud_begin on: every colour mixed toward (r, g, b) by k (0 off) */
-void hud_set_flash(hud *h, float r, float g, float b, float k);   /* takes effect at once (the HUD's program) */
-float hud_flash_level(const hud *h);
+/* A filled rectangle in virtual units. */
 void hud_rect(hud *h, float x, float y, float w, float hgt, const float rgba[4]);
 /* a filled convex polygon of n virtual points {x, y} */
 void hud_poly(hud *h, const float *xy, int n, const float rgba[4]);

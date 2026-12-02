@@ -13,7 +13,6 @@
 
 struct hud_s {
     rb_hud_draw U;         /* the program's uniforms (shaders/hud.frag: u_tint, u_flash, u_textured, u_smooth, u_sharp) */
-    float  flash[4];       /* the palette flash: every HUD colour mixed toward rgb by a (hud_set_flash) */
     uint8_t pal[256][3];
     int    have_pal, vw, vh;
     float  ox, k, ky;      /* 4:3 area: left edge (px) and px per virtual unit across (k) and down (ky) */
@@ -316,7 +315,6 @@ void hud_begin(hud *h, int w, int hp)
     rb_depth_test(0);
     rb_blend(RB_BLEND_ALPHA);
     rb_program(RB_PROG_HUD);
-    memcpy(h->U.u_flash, h->flash, sizeof h->flash);
     h->vw = w; h->vh = hp;
     h->k = (float)hp * 4.0f / 3.0f / 640.0f;
     if ((float)w < (float)hp * 4.0f / 3.0f) h->k = (float)w / 640.0f;
@@ -572,32 +570,6 @@ void hud_clip(hud *h, float x, float y, float w, float hg)
     rb_scissor(1, X0, h->vh - Yb, X1 - X0, Yb - Yt);
 }
 void hud_clip_off(hud *h) { (void)h; rb_scissor(0, 0, 0, 0, 0); }
-
-/* Whole-window colour pass: out = dst x mul + add (light amplification). Call right after hud_begin. */
-void hud_set_flash(hud *h, float r, float g, float b, float k)
-{
-    h->flash[0] = r; h->flash[1] = g; h->flash[2] = b; h->flash[3] = k < 0 ? 0 : k > 1 ? 1 : k;
-    memcpy(h->U.u_flash, h->flash, sizeof h->flash);
-}
-
-float hud_flash_level(const hud *h) { return h->flash[3]; }
-
-void hud_tint(hud *h, int w, int hp, const float mul[3], const float add[3])
-{
-    static const float none[4] = {0, 0, 0, 0};
-    float m4[4] = {mul[0], mul[1], mul[2], 1}, a4[4] = {add[0], add[1], add[2], 1};
-    memcpy(h->U.u_flash, none, sizeof none);
-    h->U.u_textured = 0;
-    h->U.u_smooth = 0;
-    rb_blend(RB_BLEND_MUL);
-    memcpy(h->U.u_tint, m4, sizeof m4);
-    quad_px(h, 0, 0, (float)w, (float)hp, 0, 0, 1, 1);
-    rb_blend(RB_BLEND_ADD);
-    memcpy(h->U.u_tint, a4, sizeof a4);
-    quad_px(h, 0, 0, (float)w, (float)hp, 0, 0, 1, 1);
-    rb_blend(RB_BLEND_ALPHA);
-    memcpy(h->U.u_flash, h->flash, sizeof h->flash);
-}
 
 int hud_layout(prj_archive *a, int rects[][4], int max)
 {

@@ -90,7 +90,7 @@ typedef struct gl12_var {
 } gl12_var;
 
 typedef struct {
-    int live, w, h, mips;
+    int live, w, h, mips, exact;
     uint8_t *rgba;         /* level 0 (rows top first, as uploaded); a target: NULL */
     int min, mag, ws, wt;  /* GL enums */
     uint32_t ver;
@@ -148,6 +148,7 @@ extern int g12_maxtex, g12_units, g12_lodok, g12_trace, g12_nofog, g12_exact_spa
 
 /* rb_gl12.c */
 gl12_tex *gl12_T(rb_tex t);
+int gl12_exact_extent(int size);
 const void *gl12_buf_ptr(rb_buf b, size_t *bytes);   /* a bound vertex buffer's data (RB_STREAM: the frame's) */
 const void *gl12_stream_ptr(size_t off);
 void gl12_batch(const gl12_key *k, const gl12_vtx *v, int n);   /* triangles (or lines), drawn in order */

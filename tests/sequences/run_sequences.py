@@ -2705,6 +2705,65 @@ def dos_end_prompt(c):
 
 
 @sequence
+def dos_exit_vga_palette(c):
+    """The Pyre Light ejection exit uses VGA steps and holds the last camera frame."""
+    from PIL import Image
+
+    samples = (
+        (2156, (125, 109, 73), 207), (2170, (117, 101, 69), 195),
+        (2198, (105, 89, 60), 170), (2240, (81, 73, 48), 134),
+        (2268, (65, 56, 36), 105), (2352, (20, 20, 12), 32), (2380, (8, 8, 4), 8),
+    )
+    shots = [((tick - 21) / 182, str(tick)) for tick, _, _ in samples]
+    run = c.run('', secs=13.4, throttle=0, mission='YELLSCN1', dos_look=True, size='640x480',
+                keys=[(959 / 182, 'ctrl+alt+e'), (2135 / 182, 'ctrl+q')],
+                shots=shots, dump=','.join(str(t) for t, _ in shots), files=voice_off_cfg(),
+                env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, range(168, 2801, 14))),
+                     'SDL_AUDIODRIVER': 'none'})
+    for index, (tick, ground, text) in enumerate(samples):
+        state = run.tag(f'at{index}') or {}
+        c(state.get('now', -1) * 182 // 1000 == 2156 and state.get('camode') == 4 and state.get('over') == 1,
+          f'the ejection view stays at DOS tick 2156 during the fade sample at {tick}')
+        with Image.open(run.shots[str(tick)]) as image:
+            c(image.getpixel((510, 260)) == ground, f'ground palette at DOS tick {tick}',
+              str(image.getpixel((510, 260))))
+            c(image.getpixel((35, 20)) == (101, 101, 101), f'the gray message bar stays visible at {tick}')
+            ink = image.crop((0, 0, 120, 24)).getcolors(120 * 24)
+            c(any(rgb == (0, text, 0) and count > 20 for count, rgb in ink),
+              f'the radio text follows the green palette entry at {tick}')
+    c((run.tag('over') or {}).get('exitfade') == 1, 'the exit completes after the palette fade')
+
+
+@sequence
+def dos_hostile_exit_palette(c):
+    """An automatic ejection into a hostile atmosphere uses the red exit palette."""
+    from PIL import Image
+
+    shots = [(10.08, 'start'), (10.35, 'mid'), (11.27, 'late')]
+    run = c.run('', secs=11.5, throttle=0, mission='CINDSCN1', dos_look=True, size='640x480', nostart=True,
+                keys=[(5, 'ctrl+e'), (10, 'ctrl+q')], files=voice_off_cfg(), shots=shots,
+                dump=','.join(str(t) for t, _ in shots), env={'MW2_TEST_FPS': '70', 'MW2_TEST_AMMO': '6',
+                                         'MW2_TEST_PLAYER_MECH': 'TIMBRWLF,TBR00STD', 'SDL_AUDIODRIVER': 'none'})
+    c(run.msg_time('Atmosphere hostile') is not None, 'the ejection fails in the hostile atmosphere')
+    colours = []
+    for index, (_, tag) in enumerate(shots):
+        state = run.tag(f'at{index}') or {}
+        c(state.get('ejected') == 2 and state.get('over') == 1 and state.get('now') == 10033,
+          f'the hostile ejection view is held at the {tag} sample')
+        with Image.open(run.shots[tag]) as image:
+            colours.append(image.getpixel((510, 260)))
+            c(image.getpixel((35, 20)) == (101, 101, 101), f'the gray message bar is intact at the {tag} sample')
+    c(colours[0][0] < colours[1][0] < colours[2][0] and colours[2][0] >= 240 and max(colours[2][1:]) <= 8,
+      'the world fades toward the red palette', str(colours))
+    path = os.path.join(OUT, run.name, 'game', 'MW2MSN.CFG')
+    with open(path, 'rb') as f:
+        status = struct.unpack_from('<i', f.read(20), 16)[0]
+    stats = career(run)
+    c(status == 3 and stats is not None and stats[0x1d] == 4,
+      'the debrief records mission failure and the career records the aborted ejection', str(status))
+
+
+@sequence
 def scrub_patch_follow(c):
     """the scrub patch (TNJ1SCRI's SCRG: 3 x 3 tiles of TNJ1SCR1) follows the camera on a 16384 cm grid (engine
     0x100113f0 / 0x10011570, DOS 0x1f120 / 0x1f270): started 40 km out it moves to the nearest grid point; TERRAIN
@@ -4440,6 +4499,41 @@ def red_flash_hud(c):
             # (0.8: the weapon list itself loses ~500 green px between the two frames - recycling / hit states, not a
             # fade - and the nav arrows are red now (DOSBox), 34 px less green: 0.8515 -> 0.85 had sat on the old 0.85)
             c(g0 > 300 and g1 > g0 * 0.8, '3D: the HUD keeps its colours', 'green px %d -> %d' % (g0, g1))
+
+
+@sequence
+def dos_death_vga_palette(c):
+    """The Pyre Light death flash uses the DOS palette and preserves the gray ramp."""
+    from PIL import Image
+
+    cases = (
+        ('_steady', list(range(168, 2059, 14)),
+         [(1820, (125, 109, 73)), (1834, (134, 101, 69)), (1946, (215, 36, 24)),
+          (2002, (255, 0, 0)), (2016, (125, 109, 73))]),
+        ('_variable', [*range(168, 1920, 14), *range(1924, 1992, 6)],
+         [(1954, (255, 0, 0)), (1960, (190, 52, 36)), (1966, (125, 109, 73))]),
+    )
+    for name, frames, samples in cases:
+        # The screenshot trigger reads the clock before the current update.
+        previous = {tick: (a + b) / 364 for a, b, tick in zip(frames, frames[1:], frames[2:])}
+        shots = [(previous[tick], str(tick)) for tick, _ in samples]
+        run = c.run(name, secs=(frames[-1] - 2) / 182, throttle=0, mission='YELLSCN1', dos_look=True, size='640x480',
+                    keys=[(1561 / 182, 'f3'), (1813 / 182, 'ctrl+alt+x')],
+                    shots=shots, dump=','.join(str(t) for t, _ in shots),
+                    env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, frames)), 'SDL_AUDIODRIVER': 'none'})
+        for index, (tick, expected) in enumerate(samples):
+            state = run.tag(f'at{index}') or {}
+            c(state.get('now', -1) * 182 // 1000 == tick and state.get('dead') == int(tick >= 1834),
+              f'death camera replay at DOS tick {tick}')
+            with Image.open(run.shots[str(tick)]) as image:
+                ground, message = image.getpixel((510, 260)), image.getpixel((35, 20))
+                if expected == (255, 0, 0):
+                    colours = image.getcolors(image.width * image.height)
+                    off_palette = sum(count for count, (r, g, b) in colours
+                                      if not (r == g == b or (r, g, b) == (255, 0, 0)))
+                    c(off_palette == 0, 'the explosion keeps the original palette colours at peak red', str(off_palette))
+            c(ground == expected, f'ground palette at DOS tick {tick}', str(ground))
+            c(message == (101, 101, 101), f'gray message bar at DOS tick {tick}', str(message))
 
 
 @sequence
