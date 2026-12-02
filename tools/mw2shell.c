@@ -2343,8 +2343,8 @@ static const uint8_t *chunk_find(const prj_record *r, const char *tag, uint32_t 
     size_t o = 12;
     while (o + 8 <= r->size) {
         uint32_t sz = r->data[o + 4] | r->data[o + 5] << 8 | r->data[o + 6] << 16 | (uint32_t)r->data[o + 7] << 24;
+        if (sz < 8 || sz > r->size - o) break;
         if (memcmp(r->data + o, tag, 4) == 0) { *len = sz - 8; return r->data + o + 8; }
-        if (sz < 8) break;
         o += sz;
     }
     return NULL;
@@ -5667,11 +5667,9 @@ static int brf_skip(int reg) { return reg >= 0 && strcmp(g_reg[reg].name, "FERRA
 static const int BRF_LX[4] = {480, 160, 320, 590};
 /* The shell's text substitutions (Win95 MW2SHELL.DLL 0x10002f00, run on every ORDR page before it is laid out; the
  * DOS shell the same): \r0 / \r1 / \r2 the selected pilot's rank title + 0 / 1 / 2 (pilot +0x10, the table 0x10086d98;
- * the original caps the index at 9, one past the table - the port at 8, Khan), \h the pilot's honor (%d, +0x14), \q the
- * caller's text (the debriefing's objectives table, 0x1000e9b6; empty for the briefing). Any other escape is kept for
- * the layout. The trial aftermaths ("You have displayed skill sufficient to acquire the rank of \r0") showed "0". */
+ * the original caps the index at 9, one past the table - the port at 8, Khan), \h the pilot's honor (%d, +0x14).
+ * The debriefing inserts its results at \q before laying out the prose. */
 static int  g_sub_title, g_sub_honor;
-static char g_sub_q[3000];
 static size_t ordr_expand(const char *in, size_t len, char *out, size_t cap)
 {
     size_t i = 0, o = 0;
@@ -5687,7 +5685,7 @@ static size_t ordr_expand(const char *in, size_t len, char *out, size_t cap)
             }
             if (c == 'r' || c == 'R') { i += 2; continue; }   /* (another digit: nothing, 0x10003195) */
             if (c == 'h' || c == 'H') { char v[16]; snprintf(v, sizeof v, "%d", g_sub_honor); PUT(v); i += 2; continue; }
-            if (c == 'q' || c == 'Q') { PUT(g_sub_q); i += 2; continue; }
+            if (c == 'q' || c == 'Q') { i += 2; continue; }
         }
         out[o++] = in[i++];
     }
@@ -5800,7 +5798,7 @@ static int run_briefing(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fra
                 size_t o = 12;
                 while (o + 8 <= r.size) {
                     uint32_t sz = r.data[o + 4] | r.data[o + 5] << 8 | r.data[o + 6] << 16 | (uint32_t)r.data[o + 7] << 24;
-                    if (memcmp(r.data + o, "ORDR", 4) == 0) { static char ex[32768]; size_t el; g_sub_title = g_reg[reg].title; g_sub_honor = g_reg[reg].honor; g_sub_q[0] = 0; el = ordr_expand((const char *)r.data + o + 8, sz - 8, ex, sizeof ex);
+                    if (memcmp(r.data + o, "ORDR", 4) == 0) { static char ex[32768]; size_t el; g_sub_title = g_reg[reg].title; g_sub_honor = g_reg[reg].honor; el = ordr_expand((const char *)r.data + o + 8, sz - 8, ex, sizeof ex);
                         {   /* the \s mark: the briefing before it, the SITUATION page after it */
                             size_t k, cut = el;
                             for (k = 0; k + 1 < el; k++) if (ex[k] == '\\' && (ex[k + 1] == 's' || ex[k + 1] == 'S')) { cut = k; break; }
@@ -5920,57 +5918,99 @@ static int run_briefing(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fra
 static const int DEB_HS[3][4] = {{270, 450, 369, 474}, {110, 450, 209, 474}, {430, 450, 529, 474}};
 static const char *DEB_LABEL[3] = {"EXIT", "AFTERMATH", "REPLAY"};
 static const int DEB_LX[3] = {320, 160, 480};
-typedef struct { char label[64]; char value[48]; int centre; } deb_line;
+typedef struct {
+    char label[96], value[48], time[12], direct[8], total[8];
+    const char *type;    /* set for the objective table, empty on wrapped continuation rows */
+    int centre;
+} deb_line;
 static int u16at(const unsigned char *b, int o) { return b[o] | b[o + 1] << 8; }
-/* a text page (AFTERMATH): ORDR of <mission><suffix>, scrollable, any button / Esc returns */
-static void text_page(SDL_Renderer *rd, SDL_Texture *tx, int headless, int clan, const char *scen, const char *suffix)
+
+static size_t ordr_marker(const char *text, size_t len, char marker)
 {
-    static char lines[600][96];
-    static int centre[600];
-    int n = 0, top = 0, done = 0, i;
-    int bx = clan == 1 ? 98 : 88, by = clan == 1 ? 51 : 30, bw = clan == 1 ? 403 : 454, bh = clan == 1 ? 372 : 400, lh = 12;
-    prj_record r;
-    uint32_t len;
-    const uint8_t *p;
-    if (mission_record(scen, suffix, &r) == 0) {
-        if ((p = chunk_find(&r, "ORDR", &len))) { static char ex[32768]; const size_t el = ordr_expand((const char *)p, len, ex, sizeof ex); n = brf_lines(ex, el, lines, centre, 600, bw); }
-        prj_record_free(&r);
-    }
+    for (size_t i = 0; i + 1 < len; i++)
+        if (text[i] == '\\' && tolower((unsigned char)text[i + 1]) == marker) return i;
+    return len;
+}
+
+static int debrief_prose(const char *text, size_t len, char lines[][96], int *centre, int cap, int width)
+{
+    static char expanded[32768];
+    const size_t expanded_len = ordr_expand(text, len, expanded, sizeof expanded);
+    int count = brf_lines(expanded, expanded_len, lines, centre, cap, width);
+    while (count > 0 && lines[count - 1][strspn(lines[count - 1], " \t")] == 0) count--;
+    return count;
+}
+
+/* The aftermath is the story section after the ORDR's \s marker. */
+static int debrief_aftermath(SDL_Renderer *rd, SDL_Texture *tx, int headless, int clan,
+                             char lines[][96], const int *centre, int n, int *mx, int *my)
+{
+    int top = 0, done = 0;
+    int bx = clan == 1 ? 98 : 88, by = clan == 1 ? 51 : 30, bw = clan == 1 ? 403 : 454;
+    int rows = (clan == 1 ? 372 : 400) / 12;
     while (!done) {
         SDL_Event e;
         if (!headless) {
             while (shell_poll(&e)) {
-                if (e.type == SDL_EVENT_QUIT || (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) done = 1;
+                if (e.type == SDL_EVENT_QUIT) return -3;
+                if (e.type == SDL_EVENT_MOUSE_MOTION) { *mx = e.motion.x; *my = e.motion.y; }
+                if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT &&
+                    e.button.x >= SIT_HS[0][0] && e.button.x <= SIT_HS[0][2] &&
+                    e.button.y >= SIT_HS[0][1] && e.button.y <= SIT_HS[0][3]) done = 1;
                 if (e.type == SDL_EVENT_MOUSE_WHEEL) top -= e.wheel.y * 3;
-                if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_DOWN) top++;
-                if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_UP) top--;
+                if (e.type == SDL_EVENT_KEY_DOWN) {
+                    const SDL_Keycode key = e.key.key;
+                    if (key == SDLK_ESCAPE) done = 1;
+                    if (key == SDLK_DOWN) top++;
+                    if (key == SDLK_UP) top--;
+                    if (key == SDLK_PAGEDOWN) top += rows - 2;
+                    if (key == SDLK_PAGEUP) top -= rows - 2;
+                }
             }
         } else done = 1;
-        if (top > n - bh / lh) top = n - bh / lh;
+        if (top > n - rows) top = n - rows;
         if (top < 0) top = 0;
         draw_bg();
-        for (i = 0; i < bh / lh && top + i < n; i++) {
+        for (int i = 0; i < rows && top + i < n; i++) {
             const char *ln = lines[top + i];
-            brf_draw(centre[top + i] ? bx + (bw - brf_w(ln)) / 2 : bx, by + i * lh, ln, (const uint8_t (*)[3])g_bg.pal);   /* (the briefing's text box) */
+            brf_draw(centre[top + i] ? bx + (bw - brf_w(ln)) / 2 : bx, by + i * 12, ln, (const uint8_t (*)[3])g_bg.pal);
         }
-        draw_text(&g_flabel, 320 - text_width(&g_flabel, "EXIT") / 2, 455, "EXIT", (const uint8_t (*)[3])g_bg.pal, -1);
+        const int hover = *mx >= SIT_HS[0][0] && *mx <= SIT_HS[0][2] && *my >= SIT_HS[0][1] && *my <= SIT_HS[0][3];
+        draw_text(&g_flabel, SIT_LX[0] - text_width(&g_flabel, "EXIT") / 2, 455, "EXIT",
+                  (const uint8_t (*)[3])g_bg.pal, hover ? -1 : 6);
         if (!headless) {
             SDL_UpdateTexture(tx, NULL, g_fb, W * 3);
             SDL_RenderClear(rd); SDL_RenderTexture(rd, tx, NULL, NULL); text_layer_draw(rd); SDL_RenderPresent(rd);
             SDL_Delay(10);
         }
     }
+    return -1;
 }
 static int run_debrief(SDL_Renderer *rd, SDL_Texture *tx, int headless, int frames, int clan, int *mx, int *my)
 {
+    enum {
+        DEB_OBJECTIVES = (MISSION_RESULT_SIZE - 20) / 52,
+        DEB_WRAP = 4,
+        DEB_LINES = DEB_WRAP * DEB_OBJECTIVES + 24,
+        DEB_PROSE = 32,
+        DEB_STORY = 600
+    };
     int mission_done, mission_status, altered_reality;
-    static deb_line L[64];
+    static deb_line L[DEB_LINES];
+    static char intro[DEB_PROSE][96], closing[DEB_PROSE][96], story[DEB_STORY][96];
+    static int intro_centre[DEB_PROSE], closing_centre[DEB_PROSE], story_centre[DEB_STORY];
+    int n_intro = 0, n_closing = 0, n_story = 0;
     int n = 0, i, next = -1, f = 0, reg, success, total = 0, final = 0, top = 0, primary_won = 0;
     unsigned char msn[MISSION_RESULT_SIZE], car[80], dif[8];
     char path[800];
     FILE *fp;
     pilot_rec before;
-    int bx = clan == 1 ? 98 : 88, by = clan == 1 ? 51 : 30, bw = clan == 1 ? 403 : 454, lh = 14;
+    int bx = clan == 1 ? 98 : 88, by = clan == 1 ? 51 : 30, bw = clan == 1 ? 403 : 454;
+    const int lh = 12, rows = (clan == 1 ? 372 : 400) / lh;
+    const int time_x = bx + 4, type_x = time_x + text_width(&g_fthin, "00:00") + 18;
+    const int label_x = type_x + text_width(&g_fthin, "Secondary Objective") + 12;
+    const int right_x = bx + bw - 6, label_width = right_x - text_width(&g_fthin, "Successful") - 12 - label_x;
+    const int direct_x = bx + bw * 53 / 100, total_x = direct_x + 38;
     memset(msn, 0, sizeof msn); memset(car, 0, sizeof car); memset(dif, 0, sizeof dif);
     dif[3] = 1; dif[4] = 1; dif[5] = 1;   /* (no file: the install's defaults - collision damage, heat tracking on) */
     {
@@ -5992,25 +6032,51 @@ static int run_debrief(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fram
     mission_status = (int)rd32le(msn + 16);
     success = mission_status == 2;
     altered_reality = dif[0] == 1 || dif[1] == 1 || dif[3] == 0;
-#define LINE(lbl, ...) do { if (n < 64) { snprintf(L[n].label, sizeof L[n].label, "%s", lbl); snprintf(L[n].value, sizeof L[n].value, __VA_ARGS__); L[n].centre = 0; n++; } } while (0)
-#define TEXT(lbl) do { if (n < 64) { snprintf(L[n].label, sizeof L[n].label, "%s", lbl); L[n].value[0] = 0; L[n].centre = 1; n++; } } while (0)
+#define LINE(lbl, ...) do { \
+        L[n] = (deb_line){0}; \
+        snprintf(L[n].label, sizeof L[n].label, "%s", lbl); \
+        snprintf(L[n].value, sizeof L[n].value, __VA_ARGS__); \
+        n++; \
+    } while (0)
+#define TEXT(lbl) do { LINE(lbl, "%s", ""); L[n - 1].centre = 1; } while (0)
     {   /* the objectives */
         uint32_t no = rd32le(msn + 4);
         int primary_failed = 0, sec = 0, ter = 0;
-        g_sub_q[0] = 0;
-        static const char *TY[9] = {"Default", "Primary", "Secondary", "", "Tertiary", "", "", "", "Return"};
-        TEXT("OBJECTIVES");
-        for (uint32_t k = 0; k < no && k < (sizeof msn - 20) / 52; k++) {
+        static const char *TY[9] = {"Default Objective", "Primary Objective", "Secondary Objective", NULL,
+                                   "Tertiary Objective", NULL, NULL, NULL, "Return Objective"};
+        L[n++] = (deb_line){.label = "Objective", .value = "Status", .time = "Time", .type = "Type"};
+        for (uint32_t k = 0; k < no && k < DEB_OBJECTIVES; k++) {
             const unsigned char *e = msn + 20 + k * 52;
             uint32_t st = rd32le(e), ty = rd32le(e + 4);
-            char txt[40];
-            snprintf(txt, sizeof txt, "%.31s", (const char *)e + 20);
-            { int q = (int)strlen(txt); while (q > 0 && txt[q - 1] == ' ') txt[--q] = 0; }
-            LINE(txt, "%s %s", ty <= 8 && TY[ty][0] ? TY[ty] : "Unknown", st == 1 ? "Successful" : "Failed");
-            if (k == 0) snprintf(g_sub_q, sizeof g_sub_q, "%s", "");
-            {   /* the aftermath's \q: the same table (0x1000e9b6, "Type Objective Status" rows) */
-                const size_t ql = strlen(g_sub_q);
-                snprintf(g_sub_q + ql, sizeof g_sub_q - ql, "%s Objective: %s - %s\\n", ty <= 8 && TY[ty][0] ? TY[ty] : "Unknown", txt, st == 1 ? "Successful" : "Failed");
+            int32_t time = (int32_t)rd32le(e + 12);
+            char txt[61], wrapped[DEB_WRAP][96];
+            int unused_centre[DEB_WRAP];
+            size_t len = 0, limit = 32;
+            if (k + 1 == no) {
+                const size_t remaining = (size_t)(msn + sizeof msn - (e + 20));
+                limit = remaining < sizeof txt - 1 ? remaining : sizeof txt - 1;
+            }
+            /* The data pads some captions to align their contents elsewhere in the UI. */
+            for (size_t j = 0; j < limit; j++) {
+                const unsigned char ch = e[20 + j];
+                if (isspace(ch)) {
+                    if (len && txt[len - 1] != ' ') txt[len++] = ' ';
+                } else if (isprint(ch)) txt[len++] = (char)ch;
+                else break;
+            }
+            while (len > 0 && txt[len - 1] == ' ') txt[--len] = 0;
+            txt[len] = 0;
+            const int n_wrapped = brf_lines(txt, len, wrapped, unused_centre, DEB_WRAP, label_width);
+            LINE(n_wrapped ? wrapped[0] : txt, "%s", st == 1 ? "Successful" : "Failed");
+            L[n - 1].type = ty < sizeof TY / sizeof TY[0] && TY[ty] ? TY[ty] : "Unknown";
+            if (time >= 0) {
+                snprintf(L[n - 1].time, sizeof L[n - 1].time, "%02d:%02d", time / 60, time % 60);
+            } else {
+                snprintf(L[n - 1].time, sizeof L[n - 1].time, "DNF");
+            }
+            for (int wrap = 1; wrap < n_wrapped; wrap++) {
+                LINE(wrapped[wrap], "%s", "");
+                L[n - 1].type = "";
             }
             if (ty == 1 && st == 1) primary_won++;
             if (ty == 1 && st == 0) primary_failed = 1;
@@ -6030,8 +6096,14 @@ static int run_debrief(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fram
             total -= wing * 4000;
             LINE("Wingman Deaths:", "%d x-4000 = %d", wing, -wing * 4000);
         }
-        if (mt) { total += mt * 250; LINE("Enemy Mechs Destroyed (direct / total):", "%d / %d = %d", md, mt, mt * 250); }
-        if (vt) { total += vt * 125; LINE("Enemy Vehicles Destroyed (direct / total):", "%d / %d = %d", vd, vt, vt * 125); }
+        total += mt * 250 + vt * 125;
+        L[n++] = (deb_line){.direct = "direct", .total = "total"};
+        LINE("Enemy Mechs Destroyed:", "%d", mt * 250);
+        snprintf(L[n - 1].direct, sizeof L[n - 1].direct, "%d", md);
+        snprintf(L[n - 1].total, sizeof L[n - 1].total, "%d", mt);
+        LINE("Enemy Vehicles Destroyed:", "%d", vt * 125);
+        snprintf(L[n - 1].direct, sizeof L[n - 1].direct, "%d", vd);
+        snprintf(L[n - 1].total, sizeof L[n - 1].total, "%d", vt);
         if (g_last_limit > 0 && g_last_tons >= 0 && g_last_tons < g_last_limit) {   /* 25 per ton under the limit */
             int under = g_last_limit - g_last_tons;
             total += under * 25;
@@ -6074,19 +6146,43 @@ static int run_debrief(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fram
         if (g_reg[reg].title < 0) g_reg[reg].title = 0;
     }
     g_sub_title = g_reg[reg].title; g_sub_honor = g_reg[reg].honor;
-    {   /* \q ends with the career honor line (0x1000ee6d) */
-        const size_t ql = strlen(g_sub_q);
-        snprintf(g_sub_q + ql, sizeof g_sub_q - ql, "\\nCareer Honor: %d\\n", g_reg[reg].honor);
+    if (mission_done >= 0 && mission_done < 16) {
+        prj_record report;
+        if (mission_record(CAMPAIGN_SCEN[clan][mission_done], success ? "DBFS" : "DBFF", &report) == 0) {
+            uint32_t size;
+            const char *text = (const char *)chunk_find(&report, "ORDR", &size);
+            if (text) {
+                const char *end = memchr(text, 0, size);
+                const size_t len = end ? (size_t)(end - text) : size;
+                const size_t story_at = ordr_marker(text, len, 's');
+                const size_t table_at = ordr_marker(text, story_at, 'q');
+                n_intro = debrief_prose(text, table_at, intro, intro_centre, DEB_PROSE, bw - 10);
+                if (table_at < story_at)
+                    n_closing = debrief_prose(text + table_at + 2, story_at - table_at - 2, closing, closing_centre, DEB_PROSE, bw - 10);
+                if (story_at < len)
+                    n_story = debrief_prose(text + story_at + 2, len - story_at - 2, story, story_centre, DEB_STORY, bw);
+            }
+            prj_record_free(&report);
+        }
+    }
+    if (!n_intro) {
+        snprintf(intro[0], sizeof intro[0], "Mission Results");
+        intro_centre[0] = 1;
+        n_intro = 1;
     }
 #undef LINE
 #undef TEXT
     reg_save();
     load_bg(clan == 1 ? 22 : 15);
     if (headless && mw2_development_env("MW2_SHELL_AFTERMATH") && mission_done >= 0 && mission_done < 16) {   /* tests: the AFTERMATH page -> MW2_SHELL_SHOT */
-        text_page(rd, tx, headless, clan, CAMPAIGN_SCEN[clan][mission_done], success ? "DBFS" : "DBFF");
         printf("aftermath: title %d (%s) honor %d\n", g_reg[reg].title, RANK_TITLE[g_reg[reg].title >= 0 && g_reg[reg].title < 9 ? g_reg[reg].title : 0], g_reg[reg].honor);
-        return -2;
+        if (n_story) {
+            debrief_aftermath(rd, tx, headless, clan, story, story_centre, n_story, mx, my);
+            return -2;
+        }
     }
+    const int table_start = n_intro + 1, closing_start = table_start + n;
+    const int line_count = closing_start + n_closing;
     while (next == -1) {
         SDL_Event e;
         if (!headless) {
@@ -6095,6 +6191,8 @@ static int run_debrief(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fram
                 if (e.type == SDL_EVENT_MOUSE_MOTION) { *mx = e.motion.x; *my = e.motion.y; }
                 if (menu_opens(&e)) { int r = global_menu(rd, tx, headless, *mx, *my); if (r != -1) next = r; continue; }   /* FUN_00023890 -> 0x258e0 */
                 if (e.type == SDL_EVENT_MOUSE_WHEEL) top -= e.wheel.y;
+                if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_DOWN) top++;
+                if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_UP) top--;
                 if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {
                     int x = e.button.x, y = e.button.y;
                     for (i = 0; i < 3; i++) {
@@ -6102,9 +6200,9 @@ static int run_debrief(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fram
                         if (i == 0) next = success && g_reg[reg].rank >= 16 ? 16 : 11;   /* EXIT: the Ready Room; after the last
                                                                      * mission won, the ending at once (0x23890: 0x10 when
                                                                      * the next mission's index reaches 16) */
-                        else if (i == 1 && mission_done >= 0 && mission_done < 16) {   /* AFTERMATH: DBFS / DBFF */
-                            text_page(rd, tx, headless, clan, CAMPAIGN_SCEN[clan][mission_done], success ? "DBFS" : "DBFF");
-                            load_bg(clan == 1 ? 22 : 15);
+                        else if (i == 1 && n_story) {
+                            next = debrief_aftermath(rd, tx, headless, clan, story, story_centre, n_story, mx, my);
+                            if (next == -1) load_bg(clan == 1 ? 22 : 15);
                         }
                         else if (i == 2) {   /* REPLAY (0x23890, 0x25000): to the briefing (state 0); after a success only
                                               * when "Are you Sure?#Yes|No" (No by default) says Yes, and then the pilot's
@@ -6116,20 +6214,33 @@ static int run_debrief(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fram
                 }
             }
         }
-        if (top > n - 25) top = n - 25;
+        if (top > line_count - rows) top = line_count - rows;
         if (top < 0) top = 0;
         draw_bg();
         {
             const uint8_t (*pal)[3] = (const uint8_t (*)[3])g_bg.pal;
-            for (i = 0; i < 28 && top + i < n; i++) {
-                const deb_line *l = &L[top + i];
-                if (l->centre) draw_text(&g_flist, bx + (bw - text_width(&g_flist, l->label)) / 2, by + i * lh, l->label, pal, -1);
-                else {
-                    draw_text(&g_flist, bx + 4, by + i * lh, l->label, pal, -1);
-                    draw_text(&g_flist, bx + bw - 6 - text_width(&g_flist, l->value), by + i * lh, l->value, pal, -1);   /* \g350 \b: right-aligned */
+            for (i = 0; i < rows && top + i < line_count; i++) {
+                const int row = top + i, y = by + i * lh;
+                if (row < n_intro || row >= closing_start) {
+                    const int index = row < n_intro ? row : row - closing_start;
+                    const char *text = row < n_intro ? intro[index] : closing[index];
+                    const int centre = row < n_intro ? intro_centre[index] : closing_centre[index];
+                    brf_draw(centre ? bx + (bw - brf_w(text)) / 2 : time_x, y, text, pal);
+                } else if (row >= table_start) {
+                    const deb_line *l = &L[row - table_start];
+                    if (l->type) {
+                        draw_text(&g_fthin, time_x, y, l->time, pal, -1);
+                        draw_text(&g_fthin, type_x, y, l->type, pal, -1);
+                    }
+                    int lx = l->type ? label_x : l->centre ? bx + (bw - text_width(&g_fthin, l->label)) / 2 : time_x;
+                    draw_text(&g_fthin, lx, y, l->label, pal, -1);
+                    if (l->direct[0]) draw_text(&g_fthin, direct_x, y, l->direct, pal, -1);
+                    if (l->total[0]) draw_text(&g_fthin, total_x, y, l->total, pal, -1);
+                    draw_text(&g_fthin, right_x - text_width(&g_fthin, l->value), y, l->value, pal, -1);
                 }
             }
-            for (i = 0; i < 3; i++) draw_text(&g_flabel, DEB_LX[i] - text_width(&g_flabel, DEB_LABEL[i]) / 2, 455, DEB_LABEL[i], pal, -1);
+            for (i = 0; i < 3; i++)
+                if (i != 1 || n_story) draw_text(&g_flabel, DEB_LX[i] - text_width(&g_flabel, DEB_LABEL[i]) / 2, 455, DEB_LABEL[i], pal, -1);
         }
         f++;
         if (headless) { if (f >= frames) next = -2; }

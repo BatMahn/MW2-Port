@@ -307,10 +307,10 @@ void mtbl_logic_step(mtbl_logic *ml, int32_t now, const mtbl_world *w, int dos)
         if (guard >= 0 && !objective_done) all = 0;
         if (all || ml->force_win) ml->result[t] = 2;
         else if (failed) ml->result[t] = 3;
-        /* the time limit (0x1000a9b0: limit <= now_s - star start, now_s = clock / 181; DOS 0x16e80 the same, clock / 182): the star's
-         * start (+4) is -1 from the load (0x1003f97e; DOS 0x4d10e) and set to the clock only by 0x1000acd0 in a network
-         * game (DAT_1024ffcc) - so in single play the elapsed time counts one second more: out of time at limit - 1 s */
-        else if ((int32_t)ml->tables[t].time_limit > 0 && (int64_t)(now / 1000) + 1 >= (int64_t)(int32_t)ml->tables[t].time_limit) ml->result[t] = 4;   /* signed: -1 = none */
+        /* DOS 0x1600e stamps the star's start again during mission setup.
+         * In single play this is zero. The 3D logic retains its -1 start. */
+        else if ((int32_t)ml->tables[t].time_limit > 0 &&
+                 now / 1000 + !dos >= (int32_t)ml->tables[t].time_limit) ml->result[t] = 4;
         if (ml->result[t]) ml->result_time[t] = now;
     }
     pick_current(ml);

@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.32 (2026-12-02)
+
+- **Mission debrief and Aftermath.** Restore the original introduction and closing text, separate objective time, type, description and status columns, and show DNF for unfinished objectives. Display direct and total ’Mech and vehicle kills, including zero counts. Preserve the full final objective caption in Pyre Light. Missions with an Aftermath story now open it on a separate scrollable page with Exit on the left.
+- **DOS mission clock.** Start the countdown from the original mission timestamp so time limits expire at the correct second. The F12 objectives screen displays the final outcome and its finish time.
+- **Temper Edge DropShip.** Eliminate the duplicate flight-height offset so the departing Wolf DropShip appears in the target display. Use each DOS unit’s object centre when showing range and selecting the nearest enemy. The DropShip’s displayed range matches DOS at all 17 sampled updates in the paired replay.
+- **Satellite View geometry and collision.** Draw Hazen Arena’s floor and entrance apron when their mesh origins are offscreen. Keep the Cadet Training ramps and platforms visible and use the authored overhead detail levels for structures such as Bone Machine’s firebase. Apply the overhead camera’s collision detail in DOS mode, restoring the recorded Bronze Anvil tank hit to the player’s left leg.
+- **Satellite View and cockpit interfaces.** F11 keeps the map, range and bearing visible while hiding the cockpit instruments. Radio messages persist when returning to the cockpit. Pause and Graphics menus remain visible with the instruments hidden. Draw shaded target and rear-camera insets over the map, including at 320 × 200. Ejection and destruction close the map so the end camera takes over. The unarmed Cadet Training Fire Moth now shows the original yellow inoperative reticle.
+- **DOS palettes and effects.** Apply the active palette to the Umber Wall Hovertrain’s alternating point lights and to fires and other effects in Satellite View. Restore each mission’s nuclear flash palette, including white in Cold Crescent and black in Pyre Light. The palette fades on simulation updates independently of the 60-second blast.
+- **Satellite View performance.** Keep cached terrain when moving scenery is outside the map raster. In a 1280 × 720 software Vulkan destruction replay, median texture and buffer uploads fell from 1.87 MB to 231 KB per frame during the explosion. Paired OpenGL and Vulkan captures were pixel-identical across the tested views.
+- **Release verification.** The four-hour playtest covered 59 scenario openings and all 12 training launches in the stripped Linux build. All 410 regression sequences passed, including dedicated media and renderer checks. Both Windows packages use release builds with development switches disabled. Packaging checks the executables and bundled SDL DLLs for debug directories, debug sections and COFF symbol tables.
+
 ## v2.31 (2026-12-02)
 
 - **Umber Wall.** Centre the gunships in the target display using their posed models. Render the two alternating red and blue point lights on the first Hovertrain carriage. Keep the Stormcrow on its assigned mission when it takes fire.

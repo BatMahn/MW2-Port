@@ -38,6 +38,7 @@ enum { TEX_ATI, TEX_3DFX_555, TEX_3DFX_4444, TEX_PVR, TEX_DOS, TEX_MGA, TEX_TITA
 typedef struct {
     int       w, h;
     uint32_t *rgba;   /* 0xAABBGGRR, malloc'd */
+    int       indexed;   /* TEX_DOS: the RGB channels hold a VGA palette index */
     int       type;   /* TEX_TITANIUM: the record's u16 type (mercsw keeps it at +0x14 of its texture entry, 0x100029cc;
                          0x1000219e returns it); 0 for the other encodings */
     /* TEX_3DFX_555 / TEX_3DFX_4444: the same texels read the other way (malloc'd; NULL for the other encodings). The 3Dfx
@@ -55,6 +56,8 @@ typedef struct {
 } texture;
 
 int  tex_decode(const uint8_t *data, size_t len, int encoding, texture *out);
+/* Expand indexed texels to ABGR using RGB entries with the supplied byte stride. */
+uint32_t *tex_palette_image(const texture *t, const uint8_t *palette, size_t stride);
 void tex_free(texture *t);
 
 #endif

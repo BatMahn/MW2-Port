@@ -51,6 +51,7 @@ typedef struct {
     int       wire_dmg;      /* image enhancement: a mech location's damage colour, 0 unset, 1 blue, 2 red, 3 yellow, 4 colour 8 (dark red, a wreck) */
     int       shadow;        /* a flat shadow piece on the ground: drawn as a translucent darkening */
     int       ground_draw_lift; /* depth-buffer offset added to the loaded pose, in centimetres */
+    float     bounds_radius; /* world mesh extent from the local origin, across all detail levels */
     int       coll;          /* world objects: OBJ collision type (0 box, 1 XZ box, 4 none, 5 terrain...); -1 none */
     /* (unused since the shots' test became sphere-only: kept for the struct's users) */
     float    *hull;
@@ -120,6 +121,7 @@ typedef struct {
     unsigned     mount_local_ok;
     int          mgeo_id;        /* DOS MGDF reference, 0 when no numeric reference was loaded */
     int32_t      centre_h;       /* MGEO int[0], the unit's centre above its feet */
+    int          unit_class;     /* GP chunk +2 of the skeleton record */
 } mech3d;
 /* the mount slot for a weapon in MEK location loc (H, LT, CT, RT, LA, RA, LL, RL), -1 if none */
 int  mech3d_mount_slot(int loc);

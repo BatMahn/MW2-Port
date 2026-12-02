@@ -156,9 +156,10 @@ void glr_texture_average(const texture *t, float out[3]);
  * explosion: 0x1002a4b0 -> 0x10026e80 -> 0x1002c880): its four corners qv (world, game coordinates) with texel
  * coordinates quv (0-1 of the bitmap), as they are - not turned to the camera. */
 /* ti: a TEXTURES TITANIUM card drawn by mercsw's billboard 0x1004ef4c (mode 0): its corners and UVs (bb = 1) and the
- * texels x the vertex colour 0xc8 (200 / 255, 0x1004f33a..0x1004f356; D3D's default MODULATE). */
+ * texels x the vertex colour 0xc8 (200 / 255, 0x1004f33a..0x1004f356; D3D's default MODULATE).
+ * colour: optional ABGR tint for a point light drawn with a shared white texel. */
 typedef struct { float pos[3]; float half_w, half_h; const texture *tex; float top[3]; int bb; int wire_code, has_tri; float tri[3][3];
-                 int quad; float qv[4][3], quv[4][2]; int ti; } glr_sprite;
+                 int quad; float qv[4][3], quv[4][2]; int ti; uint32_t colour; } glr_sprite;
 void glr_set_sprites(glr *r, const glr_sprite *s, int n);
 
 /* The Titanium particles (mercsw particle.PID, 0x1004d7ba): screen squares of size_px pixels (at 640 x 480; scaled to the

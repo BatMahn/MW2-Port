@@ -134,6 +134,7 @@ struct glr {
     int    spr_n;
     const texture *spr_src[64];
     rb_tex spr_tex[64];
+    unsigned spr_palette[64], dos_palette;
     int    spr_next;
     /* Colour kind 2 (0x2xxx) outlines in the 3D editions: sensor domes, lattices and rotor blades.
      * The engine's face colour hook returns ((w & 0xff0) >> 4) | 0x2000 (0x1002a4b0).
@@ -1481,11 +1482,18 @@ void glr_set_sprites(glr *r, const glr_sprite *s, int n)
 static rb_tex sprite_texture(glr *r, const texture *t)
 {
     int k;
-    for (k = 0; k < 64; k++) if (r->spr_src[k] == t) return r->spr_tex[k];
-    k = r->spr_next;
-    r->spr_next = (r->spr_next + 1) & 63;
+    for (k = 0; k < 64; k++) if (r->spr_src[k] == t) break;
+    if (k < 64 && (!t->indexed || r->spr_palette[k] == r->dos_palette)) return r->spr_tex[k];
+    uint32_t *coloured = t->indexed ? tex_palette_image(t, &r->dos_img[16][0][0], sizeof r->dos_img[16][0]) : NULL;
+    if (t->indexed && !coloured) return 0;
+    if (k == 64) {
+        k = r->spr_next;
+        r->spr_next = (r->spr_next + 1) & 63;
+    }
     r->spr_src[k] = t;
-    rb_tex_image_abgr(r->spr_tex[k], t->w, t->h, t->rgba, !r->dos);
+    r->spr_palette[k] = r->dos_palette;
+    rb_tex_image_abgr(r->spr_tex[k], t->w, t->h, coloured ? coloured : t->rgba, !r->dos);
+    free(coloured);
     rb_tex_wrap(r->spr_tex[k], RB_CLAMP_TO_EDGE, RB_CLAMP_TO_EDGE);
     return r->spr_tex[k];
 }
@@ -1597,6 +1605,7 @@ void glr_set_dos_palette(glr *r, const uint8_t pal[256][3])
 {
     int x;
     for (x = 0; x < 256; x++) { r->dos_img[16][x][0] = pal[x][0]; r->dos_img[16][x][1] = pal[x][1]; r->dos_img[16][x][2] = pal[x][2]; }
+    r->dos_palette++;
     rb_tex_image(r->dos_tex, 256, 17, r->dos_img, 0);   /* (the whole table: a backend upload replaces it all) */
 }
 
@@ -2735,12 +2744,22 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
             rb_blend(RB_BLEND_ALPHA);
             rb_depth_write(0);
         }
+        float effect_tint[3];
+        UV(effect_tint, r->D.u_tint, 3);
         for (k = 0; k < r->spr_n; k++) {
-            glr_bind(sprite_texture(r, r->spr[k].tex), minf, magf);
-            U2(r->D.u_texsize, (float)r->spr[k].tex->w, (float)r->spr[k].tex->h);
-            if (r->spr[k].ti) U3(r->D.u_tint, 200.0f / 255.0f, 200.0f / 255.0f, 200.0f / 255.0f);   /* mercsw 0x1004f33a: diffuse 0xc8 */
+            const glr_sprite *sp = &r->spr[k];
+            glr_bind(sprite_texture(r, sp->tex), minf, magf);
+            U2(r->D.u_texsize, (float)sp->tex->w, (float)sp->tex->h);
+            if (sp->colour) {
+                for (int channel = 0; channel < 3; channel++) {
+                    const float value = (float)((sp->colour >> (8 * channel)) & 255) / 255.0f;
+                    r->D.u_tint[channel] = value * effect_tint[channel];
+                }
+            } else if (sp->ti) {   /* mercsw 0x1004f33a: diffuse 0xc8 */
+                U3(r->D.u_tint, 200.0f / 255.0f, 200.0f / 255.0f, 200.0f / 255.0f);
+            }
             glr_draw_arrays(r, k * 6, 6);
-            if (r->spr[k].ti) { if (r->tint_on && !r->dos) UV(r->D.u_tint, r->tint, 3); else U3(r->D.u_tint, 1, 1, 1); }
+            if (sp->colour || sp->ti) UV(r->D.u_tint, effect_tint, 3);
         }
         if (v->fx_blend) { r->D.u_blend = 0; rb_blend(RB_BLEND_OFF); rb_depth_write(1); }
         r->D.u_unlit = 0;

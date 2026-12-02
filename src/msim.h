@@ -434,6 +434,8 @@ int msim_roof_overhead(const msim *s, float x, float y, float z, int sky_root);
  * centre height - DOSBox TAUPSCN1: the dropship hovers about 75 m up (DROPA int[0] 7500), UMBE's gunships (AIRCRFTX/Y,
  * ground-level geometry, int[0] 7500 / 5000) fly */
 float msim_draw_y(const msim *s, int i);
+/* The DOS controller's object position, including the centre above its feet. -1 is the player. */
+float msim_dos_object_y(const msim *s, int unit);
 /* First world part struck along a shot segment, or -1. */
 int msim_shot_obstruction(msim *s, const float from[3], const float to[3]);
 /* jump-jet flames for a unit jetting at (x, y, z) facing heading (via on_effect) */
@@ -474,6 +476,7 @@ typedef struct {
 } msim_camera;
 
 void msim_camera_lods(msim *s, const msim_camera *camera);
+void msim_dos_satellite_lods(msim *s, const float eye[3]);
 int  msim_scenery_draw_lods(const msim *s, mech3d *world);
 int  msim_unit_repr(const msim *s, int k);
 const mech3d *msim_unit_hull(const msim *s, int k);

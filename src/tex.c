@@ -22,6 +22,19 @@ static size_t twiddle(unsigned x, unsigned y)
     return r;
 }
 
+uint32_t *tex_palette_image(const texture *t, const uint8_t *palette, size_t stride)
+{
+    const size_t count = (size_t)t->w * (size_t)t->h;
+    uint32_t *image = malloc(count * sizeof *image);
+    if (!image) return NULL;
+    for (size_t i = 0; i < count; i++) {
+        const uint32_t pixel = t->rgba[i];
+        const uint8_t *rgb = palette + (pixel & 0xff) * stride;
+        image[i] = pack(rgb[0], rgb[1], rgb[2], pixel >> 24);
+    }
+    return image;
+}
+
 int tex_decode(const uint8_t *d, size_t len, int enc, texture *t)
 {
     size_t hdr, n, i;
@@ -35,6 +48,7 @@ int tex_decode(const uint8_t *d, size_t len, int enc, texture *t)
         if (!n || n > len - 4) return -1;
         if (!(t->rgba = malloc(n * sizeof *t->rgba))) return -1;
         for (i = 0; i < n; i++) t->rgba[i] = pack(d[4 + i], d[4 + i], d[4 + i], d[4 + i] == 0xff ? 0 : 255);
+        t->indexed = 1;
         return 0;
     }
     if (enc == TEX_TITANIUM) {   /* see tex.h */
