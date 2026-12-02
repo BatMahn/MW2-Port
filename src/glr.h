@@ -124,6 +124,10 @@ void glr_destroy(glr *r);
  * slots[(colour & 0xFF) + offset], offset = camo for slot 0x00 and clan for
  * slot 0x14 (as the 3D editions' engine does). Missing slots, and DOS-format
  * models, fall back to palette[colour >> 8]. */
+/* Select the models to use for parts from a different renderer family.
+ * The archive belongs to the caller and remains open until replaced. */
+void glr_set_visual_archive(glr *r, prj_archive *archive);
+const wtb_model *glr_visual_model(glr *r, const mech3d_part *part);
 int  glr_set_mech(glr *r, const mech3d *m, const uint8_t palette[256][3],
                   texture *const slots[GLR_SLOTS], int camo, int clan);
 /* Second layer for moving/posed actors drawn alongside the main mesh (world).

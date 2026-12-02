@@ -366,12 +366,28 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   records mission failure and an aborted ejection in their respective results files.
 - DOS checks the exit flag after the last scenery update (0x15de4). With that
   ordering, the Pyre Light cockpit abort shows the DropShip light at index 0x2d
-  and uses 52 palette steps, matching DOS. The port's viewport mask still lacks
-  the cockpit's 0x4d shade. Earlier DOS loading fades leave accumulator bytes that
-  the next fade reuses (0x58ecd). A trace-based reconstruction using those bytes
-  matches every original palette write in the normal and forced-red cockpit abort
-  captures. The port currently starts that accumulator empty. A native
-  hostile-atmosphere ejection still needs an end-to-end comparison.
+  and uses 52 palette steps, matching DOS. The palette probe uses one sample
+  per pixel because an MSAA resolve can mix markers into a spurious index.
+  Vulkan's viewport mask now includes all 52 native entries. The OpenGL 1.2
+  mask still lacks the cockpit's 0x4d shade. A native hostile-atmosphere ejection
+  still needs an end-to-end comparison.
+- The DOS loading fades at 0x153e7 and 0x3eb78 seed the same accumulator used by
+  mission exit (0x58ecd). The port derives the seed from the backdrop and the
+  final frame of the loading overlay. In Pyre Light with the mission's LWOCOLM
+  artwork, the backdrop uses 242 entries and the overlay composite uses 250 or
+  252, depending on the spinner frame. The native indexed loading image matches
+  the clipped SHP composition with the backdrop at (1, 1) and the overlay
+  hotspot at (351, 1). Vulkan matches all 5,408 palette entry updates in two
+  paired cockpit abort captures using the text-only frame and a spinner frame.
+  Four OpenGL 1.2 captures match all 10,608 updates to their 51 shared entries.
+  The loading screen fades the backdrop in before the overlay starts, then
+  holds the last overlay frame during fade-out. Both fades use the original
+  60-retrace VGA steps. At 640 × 480, all 99 sampled OpenGL 1.2 frames and all
+  55 sampled Vulkan frames match the native indexed artwork and captured
+  palette values pixel for pixel, including the fully lit overlay. At 320 × 200
+  the port uses the original un-suffixed artwork and DOS placements. After
+  removing the 4:3 presentation scaling, all 97 OpenGL 1.2 and 101 Vulkan
+  samples match the native 320 × 200 indexed backdrop and palette values.
 - Aquiline Fire's wreck in AQUAARE2 uses a colour task on the S_1DUMMY model for the wing light.
   The VCDDROPX debris record has five WTB objects marked 0x2000. Its destruction now launches five independently
   moving fragments and four small chunks. The mission's wreck is named Hermione in the GT record.

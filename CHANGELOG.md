@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.35 (2026-12-02)
+
+- **In-flight renderer selection.** Open **Esc → Graphics → Renderer** to switch between DOS, Enhanced and Titanium during a mission. The flight keeps its current simulation and collisions, and the selected look is saved for the next launch. The menu offers additional looks when their game data is available.
+- **Ultrawide cockpit.** Centre the cockpit and instruments in a 16:9 area at wider native resolutions. External cameras and Satellite View still use the full display width.
+- **DOS loading screen.** Restore the original indexed fades, spinner placement and fade timing. The 320 × 200 mode now uses its own launch artwork. Sampled launch fade frames at 320 × 200 and 640 × 480 match DOS on OpenGL and Vulkan.
+- **DOS mission exit.** Carry the VGA fade state from the launch screen into the cockpit exit fade. Determine the exit palette from the original indexed viewport colours, even when the player has multisampling enabled.
+- **Windows packages.** Build both editions with development switches disabled. Check shipped executables and SDL DLLs for debug directories, debug sections and COFF symbol tables.
+
 ## v2.34 (2026-12-02)
 
 - **DOS damage and death flashes.** Use the mission's VGA palette for the red flash and preserve the gray message bar. Calculate the return fade at the frame that reaches full red, as DOS does. The recorded Pyre Light death flash matches all 256 palette entries at every update under both constant and changing frame cadence.
