@@ -347,7 +347,7 @@ static hud_win cpit_window(int k, int fx, int fy)
 static void mfd_camera_rect(int window, int side, int w, int h, int lowres, int rect[4])
 {
     const int *r = g_layout[window];
-    const float width = fminf((float)w, (float)h * 4.0f / 3.0f);
+    const float width = lowres ? (float)w : fminf((float)w, (float)h * 4.0f / 3.0f);
     const float margin = ((float)w - width) * 0.5f;
     const float ox = margin * (float)(1 + (g_hud_wide ? side : 0));
     const float scale = h > 768 ? (float)h / 768.0f : 1.0f;
@@ -525,6 +525,23 @@ static void msg_text(int k, int sw, int sh, const float *col)
         y = win[1] + (win[3] - win[1] + 1 - fh) / 2;
     }
     hud_text(g_hud, hud_left_x(g_hud) + (float)x / kx, (float)y / ky, g_msg_line[k].text, col);
+}
+
+static void draw_message_lines(int w, int h, const float *color)
+{
+    if (g_msg_t <= 0) return;
+    int active = 0;
+    for (int k = 0; k < 2; k++) {
+        if (g_msg_line[k].until <= g_sim.now) continue;
+        active = 1;
+        /* The red flash leaves the grey message bar alone. */
+        const float flash = hud_flash_level(g_hud);
+        hud_set_flash(g_hud, 1, 0, 0, 0);
+        msg_bar(k, w, h);
+        hud_set_flash(g_hud, 1, 0, 0, flash);
+        msg_text(k, w, h, color);
+    }
+    if (!active) g_msg_t = 0;
 }
 /* display damage (engine 0x1001e670): each of the 26 cockpit instruments (0x101de800..0x101de868) has a damage level
  * (+6), raised by one when a display critical picks it. Only three instruments read it (engine draws 0x10004710,
@@ -892,13 +909,6 @@ static texture *fx_texture(int cel)
         /* ATi: one format; 3dfx/S3: effect frames carry transparency (ARGB4444) */
         if (tex_decode(r.data, r.size, g_fx_ati == 1 ? TEX_ATI : g_fx_ati == 2 ? TEX_PVR : g_fx_ati == 3 ? TEX_DOS : g_fx_ati == 4 ? TEX_MGA : TEX_3DFX_4444, t) != 0) t->rgba = NULL;
         else if (t->alt) { free(t->alt); t->alt = NULL; }   /* (drawn as cards: the ARGB4444 reading only) */
-        if (t->rgba && g_fx_ati == 3) {   /* DOS: the effect frames in the mission's palette (index 0xff transparent) */
-            size_t q;
-            for (q = 0; q < (size_t)t->w * (size_t)t->h; q++) {
-                unsigned ix = t->rgba[q] & 0xff, al = t->rgba[q] >> 24;
-                t->rgba[q] = (uint32_t)g_scene.palette[ix][0] | ((uint32_t)g_scene.palette[ix][1] << 8) | ((uint32_t)g_scene.palette[ix][2] << 16) | ((uint32_t)al << 24);
-            }
-        }
         prj_record_free(&r);
     }
     return t->rgba ? t : NULL;
@@ -1560,7 +1570,7 @@ static int proj_slot_w(int w)
 }
 /* message + Betty's voice line (message table 0x1024f144: text, voice SNDS index) */
 /* ---- the original resolutions (render=320x200 / 640x480 / 1024x768): an off-screen frame, then shown in blocks */
-/* g_lr_fbo[0]: the frame (colour and depth), [1]: the 320 x 200 frame (colour) - render targets of the backend */
+/* g_lr_fbo[0]: the full frame, [1]: the 320 x 200 frame - render targets of the backend */
 static rb_tex g_lr_fbo[2];
 static rb_tex g_frame_tgt;   /* the frame's render target: 0 the window, or g_lr_fbo[0] at the original resolutions */
 static int g_vsync = 1;
@@ -1646,13 +1656,19 @@ static float target_distance(float dx, float dy, float dz)
     return (float)dos_spatial_range(x, y, z, glr_dos_atan2(x, z));
 }
 
+static float target_unit_y(int unit)
+{
+    if (msim_dos_int) return msim_dos_object_y(&g_sim, unit);
+    return unit < 0 ? g_sim.player_unit.y : g_sim.units[unit].y;
+}
+
 /* DOS 0x3017a: the viewer displays the selected target's full distance, including elevation. */
 static float target_viewer_range(int unit, int thing, int nav)
 {
     float pos[3];
     if (unit >= 0 && unit < g_actor_count) {
         pos[0] = (float)g_actors[unit].mech.origin[0];
-        pos[1] = g_sim.units[unit].y;
+        pos[1] = target_unit_y(unit);
         pos[2] = (float)g_actors[unit].mech.origin[2];
     } else if (thing >= 0 && thing < g_sim.bld_count) {
         if (!msim_dos_int || !msim_thing_point(&g_sim, thing, pos)) {
@@ -1665,13 +1681,13 @@ static float target_viewer_range(int unit, int thing, int nav)
         pos[2] = g_sim.navs[nav].z;
     } else return -1.0f;
     float dx = pos[0] - (float)g_pl.origin[0], dz = pos[2] - (float)g_pl.origin[2];
-    return msim_dos_int ? target_distance(dx, pos[1] - g_sim.player_unit.y, dz) : sqrtf(dx * dx + dz * dz);
+    return msim_dos_int ? target_distance(dx, pos[1] - target_unit_y(-1), dz) : sqrtf(dx * dx + dz * dz);
 }
 
 /* may the player target thing b (engine 0x1001d2d0 for the player, DOS 0x2a4xx the same)? not destroyed (record flag 4,
  * the runtime destroyed bit - no GT record carries it), flag 0x400 or 0x1000 unless g_tgt_any, never flag 0x800 (TNJ4's
  * 16 "none" markers), its object there (0x10025760 / 0x10025780), and within 1750 m (0x482ae600 / DOS 0x2ab98) of the
- * player's feet (+0x50) at its object's position (0x100257a0) unless flagged 0x1000. Game data: 0x400 on the dropships,
+ * player's position (+0x50) at its object's position (0x100257a0) unless flagged 0x1000. Game data: 0x400 on the dropships,
  * gunships and engagement spheres (65 GT records), 0x1000 on PLUM's shielded dropships and UMBE's hovertrain (3), 0x800
  * on 16; every other thing is 0. dist: the range (the 3D distance; 0x1001d970's range ASSUMED 3D) */
 static int thing_targetable(int b, float *dist)
@@ -1683,7 +1699,7 @@ static int thing_targetable(int b, float *dist)
     if (!g_tgt_any && !(fl & 0x1400)) return 0;
     if (fl & 0x800) return 0;
     if (!msim_thing_point(&g_sim, b, p)) return 0;
-    dx = p[0] - g_sim.player[0]; dy = p[1] - g_sim.player_unit.y; dz = p[2] - g_sim.player[2];
+    dx = p[0] - g_sim.player[0]; dy = p[1] - target_unit_y(-1); dz = p[2] - g_sim.player[2];
     d = target_distance(dx, dy, dz);
     if (!(fl & 0x1000) && d > 175000.0f) return 0;
     if (dist) *dist = d;
@@ -1711,7 +1727,7 @@ static int unit_targetable(int q, int side, float *dist)
     if (!g_tgt_any && !(g_actors[q].unit_flags & 0x1400)) return 0;   /* +0x15 & 0x14 */
     if (g_actors[q].unit_flags & 0x800) return 0;                     /* +0x15 & 8 */
     dx = (float)g_actors[q].mech.origin[0] - (float)g_pl.origin[0]; dz = (float)g_actors[q].mech.origin[2] - (float)g_pl.origin[2];
-    dy = g_sim.units[q].y - g_sim.player_unit.y;
+    dy = target_unit_y(q) - target_unit_y(-1);
     d = target_distance(dx, dy, dz);
     if (d > 175000.0f && !(g_actors[q].unit_flags & 0x1000)) return 0;   /* +0x15 & 0x10 */
     if (dist) *dist = d;
@@ -1947,6 +1963,7 @@ static void player_upkeep(void)
         else if (pu->ejected == 2) hud_message_v("Atmosphere hostile : ejection aborted", 63);
     }
     if (pu->intact_out && !last_out) g_camode = 4;
+    if (pu->destroyed) g_satmap = 0;   /* Both end cameras take over the picture from the satellite map. */
     /* destroyed (state 4, 0x1001a180): the end flag, then 0x1002df20 - with the flag set the camera goes to mode 1, the
      * external orbit (DAT_1024e67c, -1 -> 1), which spins by itself (0x1002dc90); DOSBox: the view leaves the cockpit at
      * once and circles the player's (standing) mech through the explosions; the HUD goes, the message lines stay */
@@ -2452,7 +2469,10 @@ static int sat_is_shield_generator(int thing)
 
 static int sat_thing_visible(int thing)
 {
-    return strcasecmp(g_sim.bld[thing].name, "none") != 0 && !sat_is_shield_generator(thing);
+    const struct msim_building *building = &g_sim.bld[thing];
+    /* Unnamed DOS scenery with no target class includes the training ramps and platforms. */
+    return (strcasecmp(building->name, "none") != 0 || (g_tex_kind == 3 && building->type == 0)) &&
+           !sat_is_shield_generator(thing);
 }
 
 static int sat_rubble_part(const mech3d *world, int part)
@@ -2464,33 +2484,31 @@ static int sat_rubble_part(const mech3d *world, int part)
     }
     return 0;
 }
-static struct { const texture *t; hud_sprite s; } g_sat_spr[64];
+static struct { const texture *t; hud_sprite s; unsigned palette; } g_sat_spr[64];
 static int g_sat_spr_next;
+static unsigned g_sat_palette;
 static const hud_sprite *sat_sprite(const texture *t)
 {
     int k;
     if (!t || !t->rgba || t->w <= 0 || t->h <= 0) return NULL;
-    for (k = 0; k < 64; k++) if (g_sat_spr[k].t == t && g_sat_spr[k].s.tex) return &g_sat_spr[k].s;
-    k = g_sat_spr_next; g_sat_spr_next = (g_sat_spr_next + 1) & 63;
-    hud_sprite_free(&g_sat_spr[k].s);
-    g_sat_spr[k].t = t;
-    if (g_tex_kind == 3) {   /* the DOS look's bitmaps hold palette indices (0xff clear): coloured through the mission's palette
-                              * (user report: the fires showed as nothing / a line in the DOS look's satellite view) */
-        const size_t n = (size_t)t->w * (size_t)t->h;
-        uint8_t *rgba = malloc(n * 4);
-        size_t i;
-        int rc;
-        if (!rgba) return NULL;
-        for (i = 0; i < n; i++) {
-            const uint32_t px = t->rgba[i];
-            const uint8_t *pc = g_scene.palette[px & 0xff];
-            rgba[i * 4] = pc[0]; rgba[i * 4 + 1] = pc[1]; rgba[i * 4 + 2] = pc[2]; rgba[i * 4 + 3] = (uint8_t)(px >> 24);
+    for (k = 0; k < 64; k++) if (g_sat_spr[k].t == t && g_sat_spr[k].s.tex) break;
+    if (k < 64 && (!t->indexed || g_sat_spr[k].palette == g_sat_palette)) return &g_sat_spr[k].s;
+    uint32_t *coloured = t->indexed ? tex_palette_image(t, &g_scene.palette[0][0], sizeof g_scene.palette[0]) : NULL;
+    if (t->indexed && !coloured) return NULL;
+    if (k == 64) {
+        k = g_sat_spr_next;
+        g_sat_spr_next = (g_sat_spr_next + 1) & 63;
+        hud_sprite_free(&g_sat_spr[k].s);
+        if (hud_sprite_abgr(&g_sat_spr[k].s, coloured ? coloured : t->rgba, t->w, t->h) != 0) {
+            free(coloured);
+            return NULL;
         }
-        rc = hud_sprite_rgba(&g_sat_spr[k].s, rgba, t->w, t->h);
-        free(rgba);
-        return rc == 0 ? &g_sat_spr[k].s : NULL;
+        g_sat_spr[k].t = t;
+    } else {
+        rb_tex_image_abgr(g_sat_spr[k].s.tex, t->w, t->h, coloured, 0);
     }
-    if (hud_sprite_abgr(&g_sat_spr[k].s, t->rgba, t->w, t->h) != 0) return NULL;
+    free(coloured);
+    g_sat_spr[k].palette = g_sat_palette;
     return &g_sat_spr[k].s;
 }
 static const texture *sat_poly_texture(const wtb_poly *q)
@@ -2633,6 +2651,17 @@ static int sat_dos_ground(const sat_item *items, int count, int range, const flo
     return 1;
 }
 
+static void sat_readouts(void)
+{
+    char label[32];
+    const double range = 500.0 / (1 << g_sat_i);
+    const double bearing = fmodf(g_pl.heading + g_pl.twist + 720.0f, 360.0f);
+    snprintf(label, sizeof label, "Range: %3.1fm", range);
+    hud_text(g_hud, 6.4f, 4.8f, label, HP(0xe));
+    snprintf(label, sizeof label, "Bearing: %3.1f", bearing);
+    hud_text(g_hud, 6.4f, 24.0f, label, HP(0xe));
+}
+
 static void sat_draw(int w, int h, int radar_layout)
 {
     static sat_item *it;
@@ -2643,10 +2672,16 @@ static void sat_draw(int w, int h, int radar_layout)
     const int dos = g_tex_kind == 3;
     if (w <= 0 || h <= 0) return;
     float centre[3] = {(float)g_pl.origin[0], 0.0f, (float)g_pl.origin[2]};
-    if (dos) player_render_eye(centre);   /* DOS 0x119e7 uses the placed eye's horizontal coordinates. */
+    if (dos) {
+        player_render_eye(centre);   /* DOS 0x119e7 uses the placed eye's horizontal coordinates. */
+        centre[1] = range;
+        if (!mw2_development_env("MW2_HULL_FULL")) msim_dos_satellite_lods(&g_sim, centre);
+    }
     const float ex = centre[0], ez = centre[2];
     /* the view's half extents in world units (the window can be wider than 4:3) */
     const float hx = (float)w / ((float)h * 4.0f / 3.0f) * range * 0.5f + 2000.0f, hz = range * 0.375f + 2000.0f;
+    const float raster_x = range * (g_frame_320 ? 0.5f : fmaxf(0.5f, 0.375f * (float)w / h));
+    const float raster_z = range * (g_frame_320 ? 0.375f : fmaxf(0.375f, (float)h / w - 0.375f));
     int n = 0, src, i, k, ground_moves = 0;
     const int sky_root = sat_sky_root();
     const struct msim_building *generator = NULL;
@@ -2670,10 +2705,9 @@ static void sat_draw(int w, int h, int radar_layout)
              * Everything else in the record is the generator, its converters or their wreckage. */
             if (src == -2 && generator && !shield && pp->obj_index != 0 &&
                 strcmp(pp->rec, m->parts[generator->intact].rec) == 0) continue;
-            /* The Wolf arena walls and their walkable apron span about 1.6 km. Their geometry
-             * can cross the map long after their origins leave it. */
-            if (strcmp(pp->model_name, "S_1WALLA") != 0 && strcmp(pp->model_name, "S_1DFLOR") != 0 &&
-                (fabsf((float)pp->pos[0] - ex) > hx + 20000.0f || fabsf((float)pp->pos[2] - ez) > hz + 20000.0f)) continue;
+            /* Long walls, floors and aprons can cross the map while their origins are outside it. */
+            const float margin = fmaxf(pp->bounds_radius, 20000.0f);
+            if (fabsf((float)pp->pos[0] - ex) > hx + margin || fabsf((float)pp->pos[2] - ez) > hz + margin) continue;
             if (src != -2) col = SAT_COL[sd];   /* a unit: its side */
             else {
                 int b, thing = -1;
@@ -2708,9 +2742,15 @@ static void sat_draw(int w, int h, int radar_layout)
                 it[n++] = (sat_item){o, top, src, k, col, -1};
                 continue;
             }
-            if (dos && col == SAT_SHADED) {
+            if (dos && src == -2) {
                 o = sat_dos_scenery(pp, (int)range);
-                ground_moves |= pp->moving;
+                if (col == SAT_SHADED && pp->moving) {
+                    /* Only motion that can reach the raster invalidates the cached ground. */
+                    const float pad = pp->bounds_radius + range / 320.0f;
+                    if (pp->bounds_radius == 0.0f || fabsf((float)pp->pos[0] - ex) > raster_x + pad ||
+                        fabsf((float)pp->pos[2] - ez) > raster_z + pad) continue;
+                    ground_moves = 1;
+                }
             }
             for (v = 0; v < o->poly_count; v++) {
                 const wtb_poly *q = &o->polys[v];
@@ -2844,6 +2884,7 @@ static void sat_draw(int w, int h, int radar_layout)
         }
         /* The DOS line includes its first pixel at the shared endpoint. */
         hud_rect(g_hud, 320.0f, 240.0f, viewport.ux, viewport.uy, HP(1));
+        sat_readouts();
     }
 }
 /* the camera modes, after the cockpit / chase camera is set (engine 0x1002dc90) */
@@ -4168,6 +4209,11 @@ static int     g_dos_slot_ok[20], g_dos_t0, g_dos_day = 0, g_dos_group = -1, g_d
 static float   g_dos_band;
 static uint8_t g_dos_from[768], g_dos_to[768], g_dos_cur[768];
 static int32_t g_dos_fade_t0, g_dos_fade_len, g_dos_next_eval;
+static struct {
+    float blast_left;
+    int32_t frame;
+    int pending, steps, remaining;
+} g_dos_nuke_palette;
 static void dos_apply_palette(glr *r, const uint8_t *p6)
 {
     r_target holder = {0};
@@ -4175,6 +4221,7 @@ static void dos_apply_palette(glr *r, const uint8_t *p6)
     if (memcmp(g_scene.palette, holder.palette, sizeof g_scene.palette) != 0) {
         memcpy(g_scene.palette, holder.palette, sizeof g_scene.palette);
         glr_set_dos_palette(r, (const uint8_t (*)[3])g_scene.palette);
+        g_sat_palette++;
     }
     if (g_hud) {   /* the HUD is drawn in the same VGA palette (the time of day, light amplification) */
         int k;
@@ -4182,6 +4229,39 @@ static void dos_apply_palette(glr *r, const uint8_t *p6)
         for (k = 0; k < 256; k++) hud_pal_color(g_hud, k, g_hp[k]);
     }
 }
+
+/* DOS mode 2 presents the requested palette on the next frame and returns to
+ * the preceding one. Both 0x3e7d0 calls divide by the trigger frame's ticks.
+ * Advance on simulation updates so a faster display does not speed up the fade. */
+static int dos_nuke_palette(uint8_t out[768], const uint8_t base[768], int32_t now)
+{
+    if (!g_dos_slot_ok[18]) return 0;
+    const int ticks = g_sim.dos_frame_ticks > 0 ? g_sim.dos_frame_ticks : 1;
+    const int active = g_dos_nuke_palette.pending || g_dos_nuke_palette.remaining;
+    if (g_sim.nuke_left > g_dos_nuke_palette.blast_left) {
+        const int duration = 2 * fx_duration(0x16, msim_dos_int);
+        const int steps = duration / ticks / ticks;
+        g_dos_nuke_palette.steps = steps > 0 ? steps : 1;
+        g_dos_nuke_palette.pending = 1;
+        g_dos_nuke_palette.remaining = 0;
+    } else if (now != g_dos_nuke_palette.frame && active) {
+        if (g_dos_nuke_palette.pending) {
+            g_dos_nuke_palette.remaining = g_dos_nuke_palette.steps;
+            g_dos_nuke_palette.pending = 0;
+        } else g_dos_nuke_palette.remaining--;
+    }
+    g_dos_nuke_palette.blast_left = g_sim.nuke_left;
+    g_dos_nuke_palette.frame = now;
+    if (g_dos_nuke_palette.remaining) {
+        const int length = g_dos_nuke_palette.steps, left = g_dos_nuke_palette.remaining;
+        for (int i = 0; i < 768; i++)
+            out[i] = (uint8_t)((g_dos_slotpal[18][i] * left + base[i] * (length - left)) / length);
+    } else if (active && !g_dos_nuke_palette.pending) {
+        memcpy(out, base, 768);
+    } else return 0;
+    return 1;
+}
+
 /* every 0x71c ticks: t = (T0 + clock / 182) % day; hour = day / 24; groups: night before 5 h, dawn 5-7, day 7-17, dusk
  * 17-19, night after; group -> slot {dawn 4, day 0, dusk 4, night 8} faded over {2730, 2730, 3640, 2730} ticks; the first
  * evaluation fades over 0x16c ticks from slot 0's palette. The fade is linear in the 6-bit values, truncated. */
@@ -4202,7 +4282,6 @@ static void dos_time_of_day(glr *r, int32_t now_ms)
         if (!g_dos_evals) g_dos_evals = 1;
     }
     if (amp) g_dos_next_eval = now_ms + 0x71c * 1000 / 182;   /* the cycle frozen */
-    if (!g_dos_day && !amp && g_dos_fade_len <= 0) return;
     if (g_dos_day && now_ms >= g_dos_next_eval) {
         static const int SLOT[4] = {4, 0, 4, 8}, TICKS[4] = {2730, 2730, 3640, 2730};
         int tt = (g_dos_t0 + now_ms / 1000) % g_dos_day, H = g_dos_day / 24, grp;
@@ -4217,14 +4296,18 @@ static void dos_time_of_day(glr *r, int32_t now_ms)
         }
         g_dos_evals++;
     }
-    if (g_dos_fade_len > 0) {
+    const int fading = g_dos_fade_len > 0;
+    if (fading) {
         int32_t k = now_ms - g_dos_fade_t0;
         int i;
         if (k >= g_dos_fade_len) { k = g_dos_fade_len; }
         for (i = 0; i < 768; i++) g_dos_cur[i] = (uint8_t)((int)g_dos_from[i] + ((int)g_dos_to[i] - (int)g_dos_from[i]) * k / g_dos_fade_len);
-        dos_apply_palette(r, g_dos_cur);
         if (k >= g_dos_fade_len) g_dos_fade_len = 0;
     }
+    uint8_t flash[768];
+    const uint8_t *base = g_dos_evals ? g_dos_cur : g_dos_slotpal[0];
+    if (dos_nuke_palette(flash, base, now_ms)) dos_apply_palette(r, flash);
+    else if (fading) dos_apply_palette(r, g_dos_cur);
 }
 static void dos_scene(glr *r, prj_archive *ma, const char *mission)
 {
@@ -4237,6 +4320,8 @@ static void dos_scene(glr *r, prj_archive *ma, const char *mission)
     g_sat_max_y = 20000;
     snprintf(name, sizeof name, "%.4sSCN1", mission);
     g_dos_day = 0; g_dos_group = -1; g_dos_evals = 0; g_dos_band = 0; g_dos_next_eval = 0; g_dos_fade_len = 0; g_dos_t0 = 0;
+    memset(&g_dos_nuke_palette, 0, sizeof g_dos_nuke_palette);
+    memset(g_dos_slot_ok, 0, sizeof g_dos_slot_ok);
     if (bwd_mission_load(ma, name, &bm) == 0) {
         int band_off = 0;
         g_dos_band = 36.0f;   /* the band's height without an HRZM record: 0x24 (g_horizonBandHeight's initial value, MW2.DLL
@@ -5432,7 +5517,22 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
                 for (q = 0; q < 512; q++) if (g_fxd.tex[q].frames > 0) {
                     texture *t0 = fx_texture(g_fxd.tex[q].cel[0]);
                     fprintf(stderr, "fxtex %03x frames %d rate %d %dx%d\n", q, g_fxd.tex[q].frames, g_fxd.tex[q].rate, t0 ? t0->w : 0, t0 ? t0->h : 0);
-                    if (t0) { char pn[64]; FILE *tf; int i3; snprintf(pn, sizeof pn, "%s/fxtex_%03x.ppm", mw2_development_env("MW2_DUMP_FXTEX"), q); tf = fopen(pn, "wb"); fprintf(tf, "P6 %d %d 255\n", t0->w, t0->h); for (i3 = 0; i3 < t0->w * t0->h; i3++) { const unsigned char *px = (const unsigned char *)t0->rgba + i3 * 4; fputc(px[3] < 128 ? 255 : px[0], tf); fputc(px[3] < 128 ? 0 : px[1], tf); fputc(px[3] < 128 ? 255 : px[2], tf); } fclose(tf); }
+                    if (t0) {
+                        char pn[64];
+                        snprintf(pn, sizeof pn, "%s/fxtex_%03x.ppm", mw2_development_env("MW2_DUMP_FXTEX"), q);
+                        FILE *tf = fopen(pn, "wb");
+                        if (!tf) continue;
+                        fprintf(tf, "P6 %d %d 255\n", t0->w, t0->h);
+                        for (int i3 = 0; i3 < t0->w * t0->h; i3++) {
+                            const uint32_t pixel = t0->rgba[i3];
+                            for (int channel = 0; channel < 3; channel++) {
+                                const uint8_t color = t0->indexed ? g_scene.palette[pixel & 0xff][channel] :
+                                                      (uint8_t)(pixel >> (8 * channel));
+                                fputc((pixel >> 24) < 128 ? (channel == 1 ? 0 : 255) : color, tf);
+                            }
+                        }
+                        fclose(tf);
+                    }
                 }
             }
             g_fx_ta = ta; g_fx_ati = ati;
@@ -9629,7 +9729,7 @@ int main(int argc, char **argv)
                 g_frame_tgt = g_lr_fbo[0];
                 if (g_frame_320 && (!g_lr_fbo[1] || g_lr320_565 != g_lr_565)) {
                     if (g_lr_fbo[1]) rb_tex_delete(g_lr_fbo[1]);
-                    g_lr_fbo[1] = g_lr_565 ? rb_target_new_rgb565(320, 200, 0) : rb_target_new(320, 200, 0);
+                    g_lr_fbo[1] = g_lr_565 ? rb_target_new_rgb565(320, 200, 1) : rb_target_new(320, 200, 1);
                     g_lr320_565 = g_lr_565;
                 }
             }
@@ -9827,10 +9927,11 @@ int main(int argc, char **argv)
             {   /* point polygons (a single vertex: TEAL's roof lights, LIGHT, cycling 0x02c0 / 0x02e0 / 0x02f0 / 0 by their
                  * colour-frame task) - the engines draw them as a dot in the palette colour; glr skips polygons under three
                  * vertices, so they were missing (user report: Wolf 3's red / green roof lights). Drawn as small cards */
-                static texture dot[256];
-                static uint32_t dotpx[256];
+                static uint32_t white = UINT32_MAX;
+                static const texture dot = {.w = 1, .h = 1, .rgba = &white};
                 const mech3d *wm = g_sim.world;
                 int q2;
+                for (q2 = 0; q2 < n; q2++) spr[q2].colour = 0;
                 for (q2 = 0; wm && q2 < wm->part_count && n < GLR_MAX_SPRITES; q2++) {
                     const mech3d_part *pp = &wm->parts[q2];
                     const wtb_object *o = pp->model.object_count > 0 ? &pp->model.objects[0] : NULL;
@@ -9880,10 +9981,6 @@ int main(int argc, char **argv)
                         if (!beacon && pl->n != 1) continue;
                         ci = (pl->color >> 12) == 0 ? (pl->color >> 4) & 0xff : pl->color >> 8;
                         if (ci == 0) continue;   /* (the cycle's dark step: off) */
-                        if (!dot[ci].rgba) {
-                            dotpx[ci] = (uint32_t)g_scene.palette[ci][0] | (uint32_t)g_scene.palette[ci][1] << 8 | (uint32_t)g_scene.palette[ci][2] << 16 | 0xff000000u;
-                            dot[ci].w = dot[ci].h = 1; dot[ci].rgba = &dotpx[ci];
-                        }
                         if (beacon) {
                             /* Advance just past the beacon's own mesh to avoid fighting it for depth. */
                             for (int axis = 0; axis < 3; axis++)
@@ -9894,7 +9991,10 @@ int main(int argc, char **argv)
                             const float ex = spr[n].pos[0] - v.eye[0], ey = spr[n].pos[1] - v.eye[1], ez = spr[n].pos[2] - v.eye[2];
                             spr[n].half_w = spr[n].half_h = sqrtf(ex * ex + ey * ey + ez * ez) * dot_scale;
                         }
-                        spr[n].tex = &dot[ci];
+                        const uint8_t *colour = g_scene.palette[ci];
+                        spr[n].colour = 0xff000000u | (uint32_t)colour[0] |
+                                        (uint32_t)colour[1] << 8 | (uint32_t)colour[2] << 16;
+                        spr[n].tex = &dot;
                         spr[n].bb = 0; spr[n].quad = 0; spr[n].ti = 0; spr[n].wire_code = 0; spr[n].has_tri = 0;
                         n++;
                     }
@@ -10027,15 +10127,6 @@ int main(int argc, char **argv)
             last_zoom = zoom;
         }
         v.ortho_w = 0;
-        if (g_world && g_satmap && g_pl_ok) {   /* F3, radar mode 4 (0x100267d0): straight down, NORTH up, the window's width =
-                                                * the range (1 km, halved by the zoom down to 62.5 m), orthographic as the engine's */
-            float range = 100000.0f / (float)(1 << g_sat_i);
-            v.free_cam = 1;
-            v.eye[0] = (float)g_pl.origin[0]; v.eye[2] = (float)g_pl.origin[2];
-            v.eye[1] = g_sim.player_unit.y + 500000.0f;
-            v.look_yaw = 0.0f; v.look_pitch = -89.9f;
-            v.ortho_w = range * (float)w / ((float)h * 4.0f / 3.0f);   /* the 4:3 area's width = the range */
-        }
         if (mw2_development_env("MW2_VPORT") && g_vport == 0) g_vport = atoi(mw2_development_env("MW2_VPORT"));   /* tests: start with a viewport open */
         if (mw2_development_env("MW2_VISION")) g_vision = atoi(mw2_development_env("MW2_VISION"));   /* tests */
         if (mw2_development_env("MW2_TGTDISP")) { g_tgtdisp = atoi(mw2_development_env("MW2_TGTDISP")); g_tgtdisp_off = g_tgtdisp == 0; }   /* tests */
@@ -10139,6 +10230,27 @@ int main(int argc, char **argv)
                 int tv_has = g_tgt_sel >= 0 || g_tgt_thing >= 0 || (g_nav_sel >= 0 && current_nav(NULL) >= 0);
                 inst_update(g_vport != 0 && !g_hud_off, !g_tgtdisp_off && !g_hud_off && tv_has);
             }
+        }
+        const int hud_visible = g_hud && g_world && g_pl_ok && g_pilot && !g_hud_off && !dorcs_hides_hud() &&
+                                (HUD_VIEW || (mw2_development_env("MW2_HUD") && g_camode != 4));
+        const int dos_sat_picture = g_tex_kind == 3 && g_satmap && g_pl_ok && g_sim_ok;
+        const int draw_satellite = g_satmap && g_sim_ok &&
+                                   (hud_visible || (dos_sat_picture && g_hud && g_world && !dorcs_hides_hud()));
+        /* DOS keeps active radio lines on the map and in the cockpit with instruments hidden. */
+        const int messages_without_hud = MSG_ONLY_VIEW ||
+                                         (g_tex_kind == 3 && (dos_sat_picture || (g_hud_off && HUD_VIEW)));
+        if (g_frame_320) {
+            /* The main 3D picture is sampled down. The map, camera insets, and HUD use the 320 x 200 raster. */
+            rb_blit(g_lr_fbo[0], 0, 0, g_lr_w, g_lr_h, g_lr_fbo[1], 0, 0, 320, 200, 0);
+            rb_target(g_lr_fbo[1]);
+            w = 320;
+            h = 200;
+        }
+        if (draw_satellite) {
+            /* The map is the main picture. Draw it before the camera insets. */
+            HUD_BEGIN(g_hud, w, h);
+            sat_draw(w, h, g_layout_n > 0);
+            hud_end(g_hud);
         }
         int wcam = -1;   /* F9 weapon camera: the followed missile in flight */
         if (g_world && HUD_VIEW && g_vport == 3 && g_sim_ok) {
@@ -10306,14 +10418,6 @@ int main(int argc, char **argv)
                 target_camera_drawn = 1;
             }
         }
-        if (g_frame_320 && g_lr_fbo[0]) {
-            /* 320 x 200: the 3D picture (and the inset views) point-sampled down to the 320 x 200 frame; the HUD is then
-             * drawn into that frame with the original's 320x200 sprite set and font, 1:1, its layout stretched to the
-             * frame (320 across, 200 down: the VGA picture the 320x200 art was made for) */
-            rb_blit(g_lr_fbo[0], 0, 0, g_lr_w, g_lr_h, g_lr_fbo[1], 0, 0, 320, 200, 0);
-            rb_target(g_lr_fbo[1]);
-            w = 320; h = 200;
-        }
         if (g_hud && g_world && g_sim_ok) {   /* the red palette flash (red_flash): the world, then the HUD's colours */
             int in_ph;
             float k = flash_level(g_sim.now, &in_ph);
@@ -10331,7 +10435,7 @@ int main(int argc, char **argv)
              * by a fade (only reloaded with the same slot when the fade back ends, see pal3_upkeep): no HUD flash */
             hud_set_flash(g_hud, 1.0f, 0.0f, 0.0f, g_tex_kind == 3 ? k : 0.0f);
         }
-        if (g_hud && g_world && g_pl_ok && g_pilot && !g_hud_off && !dorcs_hides_hud() && (HUD_VIEW || (mw2_development_env("MW2_HUD") && g_camode != 4))) {   /* F11: TOGGLE_HUD */
+        if (hud_visible) {   /* F11: TOGGLE_HUD */
             /* The cockpit HUD, laid out as the original (PowerVR edition screenshots): layout values are
              * 320x200 units mapped x2 across and x2.4 down (480 / 200), as the engine scales them (0x10005db0). */
 #define LX(x) ((float)(x) * 2.0f)
@@ -10357,7 +10461,6 @@ int main(int argc, char **argv)
             float rad_wf = 1, rad_hf = 1;
             const int rad_on = pow_window(0, &rad_wf, &rad_hf) && rad_wf > 0;
             HUD_BEGIN(g_hud, w, h);
-            if (g_satmap && g_sim_ok) sat_draw(w, h, g_layout_n > 0);   /* the satellite map first (its own picture, then the readouts) */
             if (g_vision == 1 && g_sim.player_unit.display_damage[INST_RADAR] > 0) g_vision = 0;   /* 0x10007900: off when the radar (instrument 0) is damaged */
             /* light amplification, 3D editions: the world's fade (world_fade); the DOS edition fades its palette
              * (dos_time_of_day) */
@@ -10523,6 +10626,11 @@ int main(int argc, char **argv)
                         else if (dos) rs = &g_hs_reticle_dos;
                         g_rcl = rs >= R && rs < R + 6 ? (int)(rs - R) : -1;
                     }
+                } else if (g_sim_ok && g_tex_kind == 3) {
+                    /* DOS 0x29360 treats the empty weapon slot as inoperative.
+                     * The first Cadet Training lesson uses an unarmed Fire Moth. */
+                    rs = dos ? &g_hs_rcl_dos[0] : &g_hs_rcl[0];
+                    g_rcl = 0;
                 } else if (dos) rs = &g_hs_reticle_dos;
                 /* only from the cockpit camera: the HUD pass (0x1001e5f2 -> 0x10022230) draws it while DAT_1024e674 is set,
                  * which only mode 0 sets (0x1002e750); the external orbit, ordnance and ejection cameras clear it
@@ -10677,14 +10785,7 @@ int main(int argc, char **argv)
                 const int rcx = rw.x0 + ((rw.x1 - rw.x0 + 1) >> 1), rcy = rw.y0 + ((rw.y1 - rw.y0 + 1) >> 1), rr = (rw.x1 - rw.x0 + 1) / 2 - 1;
                 if (pxr) { cx = (float)rcx * rw.ux; cy = (float)rcy * rw.uy; rad = (float)rr * rw.ux; }
                 float px = cx, py = cy, cone = atanf(1.0f / (g_zoom > 1 ? g_zoom : 1.0f)), tw = (g_pl.twist + (g_satmap ? g_pl.heading : 0.0f)) * 3.14159265f / 180.0f;   /* +-45 deg, narrowed by the zoom (DOS); north-up map: heading + twist */
-                if (g_satmap) {   /* "Range: " (half the width) at (0.01, 0.01), "Bearing: %3.1lf" at (0.01, 0.05) */
-                    char lb[32];
-                    float hr = 500.0f / (float)(1 << g_sat_i), bh = fmodf(g_pl.heading + g_pl.twist + 720.0f, 360.0f);
-                    if (hr >= 1000.0f) snprintf(lb, sizeof lb, "Range: %3.1lfkm", (double)hr / 1000.0); else snprintf(lb, sizeof lb, "Range: %3.1lfm", (double)hr);
-                    hud_text(g_hud, 6.4f, 4.8f, lb, green);
-                    snprintf(lb, sizeof lb, "Bearing: %3.1lf", (double)bh);
-                    hud_text(g_hud, 6.4f, 24.0f, lb, green);
-                }
+                if (g_satmap && g_tex_kind != 3) sat_readouts();
                 if (!pxr && !g_satmap) hud_circle(g_hud, cx, cy, rad, 1.5f, HP(2));   /* colour 2 while powering up too: it had a
                                                                     * brighter yellow of its own until the mech came up
                                                                     * (user report, 1.1.37; DOSBox YELLSCN1: 190,146,0 all through) */   /* (pxr: the circle and label after the blips) */
@@ -11392,15 +11493,19 @@ int main(int argc, char **argv)
                  * title + h + h/2, h/2 before the 2, 4 and 8 groups (none before 0), h per row (2h for two lines), the
                  * time line h + h/2 below. DOSBox YELLSCN1 F12 (dustoff made visible in a PRJ copy): Primary x2,
                  * Secondary, Tertiary, Return, all "In progress" in green */
-                static const float oblue[4] = {0.15f, 0.25f, 0.85f, 1.0f};
+                static const float objective_blue[4] = {0.15f, 0.25f, 0.85f, 1.0f};
                 static const int ORDER[5] = {1, 2, 4, 0, 8};
                 const mtbl_table *t0 = &g_sim.logic.tables[0];
+                const int dos = g_tex_kind == 3;
+                const float *oblue = dos ? HP(6) : objective_blue;
+                const float *successful = dos ? HP(7) : objective_blue;
                 const float lh = hud_text_height(g_hud), half = floorf(lh * 0.5f);
                 const float tx = 60.0f + hud_text_width(g_hud, "Secondary: ");   /* text column (0x100176a0) */
-                float y = 165.0f;
+                float y = dos ? 168.0f : 165.0f;
                 int q2, pass;
                 hud_text(g_hud, 60.0f, y, "MISSION OBJECTIVES", oblue);
-                hud_line(g_hud, 60.0f, y + lh + 1.0f, 60.0f + hud_text_width(g_hud, "MISSION OBJECTIVES"), y + lh + 1.0f, 1.0f, oblue);
+                const float underline = y + lh + (dos ? 0.0f : 1.0f);
+                hud_line(g_hud, 60.0f, underline, 60.0f + hud_text_width(g_hud, "MISSION OBJECTIVES"), underline, 1.0f, oblue);
                 y += lh;
                 for (pass = 0; pass < 5; pass++) {
                     if (ORDER[pass] != 0) y += half;
@@ -11408,7 +11513,7 @@ int main(int argc, char **argv)
                         const mtbl_node *nd = &t0->nodes[q2];
                         int stv = g_sim.logic.state[0][q2];
                         const char *st = stv == MTBL_OK ? "Successful" : stv == MTBL_FAILED ? "Failed" : "In progress";
-                        const float *sc = stv == MTBL_OK ? oblue : stv == MTBL_FAILED ? red : green;
+                        const float *sc = stv == MTBL_OK ? successful : stv == MTBL_FAILED ? red : green;
                         if (!g_sim.logic.shown[0][q2] || nd->priority != ORDER[pass]) continue;
                         hud_text(g_hud, 60.0f, y, nd->priority == 1 ? "Primary:" : nd->priority == 2 ? "Secondary:" : nd->priority == 8 ? "Return:" : "Tertiary:", oblue);
                         if (strlen(nd->text) < 32) hud_text(g_hud, tx, y, nd->text, green);
@@ -11423,15 +11528,22 @@ int main(int argc, char **argv)
                     }
                 }
                 y += lh + half - 12.0f;   /* the time line h + h/2 below the next row (drawn at y + 12 below) */
-                if ((int32_t)t0->time_limit > 0) {
-                    char tr[48];
-                    /* DOS 0x31d65: (limit + star start) x 182 - clock, the start -1 in single play (mtbl_logic_step) */
-                    double left = (double)(int32_t)t0->time_limit - 1.0 - g_sim.now / 1000.0;
+                char tr[48] = "";
+                const int result = g_sim.logic.result[0];
+                if (dos && result >= 2 && result <= 4) {
+                    static const char *const labels[] = {"Successful", "Failed", "Out of time"};
+                    const int finish = g_sim.logic.result_time[0] / 1000;
+                    snprintf(tr, sizeof tr, "%s at %02d:%02d:%02d",
+                             labels[result - 2], finish / 3600, (finish / 60) % 60, finish % 60);
+                } else if ((int32_t)t0->time_limit > 0) {
+                    /* DOS 0x31f02 uses the star's zero start and the clock in 182 Hz ticks. */
+                    const double elapsed = dos ? msim_dos_frame_ticks(0, g_sim.now) / 182.0 : g_sim.now / 1000.0 + 1.0;
+                    double left = (double)(int32_t)t0->time_limit - elapsed;
                     if (left < 0) left = 0;
                     snprintf(tr, sizeof tr, "Time Remaining: %02d:%02d:%05.2f", (int)(left / 3600), (int)(left / 60) % 60, fmod(left, 60.0));
-                    hud_text(g_hud, 60.0f, y + 12.0f, tr, oblue);
                 }
-                if (g_sim.ending) {
+                if (tr[0]) hud_text(g_hud, 60.0f, y + 12.0f, tr, oblue);
+                if (!dos && g_sim.ending) {
                     const char *res = msim_outcome_text(&g_sim) ? msim_outcome_text(&g_sim) : "Mission over";
                     hud_text(g_hud, 60.0f, y + 34.0f, res, g_sim.outcome == 2 ? green : red);
                 }
@@ -11443,35 +11555,21 @@ int main(int argc, char **argv)
                          144.0f - hud_px_y(g_hud, (float)g_hs_paused.h) * 0.5f, NULL);
             /* message lines (engine 0x10003010 / 0x10002e40): line 0 an MSGBAR across the top (DOS capture: rows 0-48
              * at 1024x768, the text 17-27 px down), line 1 the same across the bottom; each drawn only while active */
-            if (g_msg_t > 0) {
-                int k, any = 0;
-                for (k = 0; k < 2; k++) {
-                    if (g_msg_line[k].until <= g_sim.now) continue;
-                    any = 1;
-                    { float fk = hud_flash_level(g_hud); hud_set_flash(g_hud, 1, 0, 0, 0); msg_bar(k, w, h); hud_set_flash(g_hud, 1, 0, 0, fk); }   /* the bar: the palette's grey ramp (0xf0-0xff), which the red flash leaves alone */
-                    msg_text(k, w, h, green);
-                }
-                if (!any) g_msg_t = 0;
-            }
+            draw_message_lines(w, h, green);
             (void)l; (void)ppd;
 #undef LX
 #undef LY
             hud_end(g_hud);
-        } else if (g_hud && g_world && !dorcs_hides_hud() && ((g_paused && g_hs_paused.tex) || (MSG_ONLY_VIEW && g_msg_t > 0) || (g_cc_page >= 0 && g_sim_ok))) {   /* HUD hidden / external view: PAUSED all the same */
-            const float *green2 = HP(0xe);
+        } else if (g_hud && g_world && !dorcs_hides_hud() &&
+                   (g_mm_depth || (g_paused && g_hs_paused.tex) ||
+                    (messages_without_hud && g_msg_t > 0) || (g_cc_page >= 0 && g_sim_ok))) {
             HUD_BEGIN(g_hud, w, h);
             if (g_cc_page >= 0 && g_sim_ok) cc_draw();   /* the menus are not part of the HUD (SYSTEMS STATUS: HUD Off) */
+            mm_draw();
             if (g_paused && g_hs_paused.tex)
                 hud_draw(g_hud, &g_hs_paused, 320.0f - hud_px_x(g_hud, (float)g_hs_paused.w) * 0.5f,
                          144.0f - hud_px_y(g_hud, (float)g_hs_paused.h) * 0.5f, NULL);
-            if (MSG_ONLY_VIEW) {   /* ejected / destroyed: the message lines stay (DOSBox: "Ejecting", "Press CTRL-Q to exit...") */
-                int k;
-                for (k = 0; k < 2; k++) {
-                    if (g_msg_line[k].until <= g_sim.now) continue;
-                    { float fk = hud_flash_level(g_hud); hud_set_flash(g_hud, 1, 0, 0, 0); msg_bar(k, w, h); hud_set_flash(g_hud, 1, 0, 0, fk); }   /* the bar: the palette's grey ramp (0xf0-0xff), which the red flash leaves alone */
-                    msg_text(k, w, h, green2);
-                }
-            }
+            if (messages_without_hud) draw_message_lines(w, h, HP(0xe));
             hud_end(g_hud);
         }
         if (g_hud && g_world && dorcs_hides_hud()) {   /* the "dorcs" sequence's outline, pictures and menu (the HUD off) */
@@ -11518,8 +11616,7 @@ int main(int argc, char **argv)
                 hud_end(g_hud);
             }
         }
-        if (g_hud && g_sim.nuke_left > 0.0f) {
-            /* DOS 0x51e90 requests palette 0x12 with mode 2: white, then fade back over twice the effect lifetime. */
+        if (g_hud && g_tex_kind != 3 && g_sim.nuke_left > 0.0f) {
             const float duration = 2.0f * (float)fx_duration(0x16, msim_dos_int);
             const float flash[4] = {1.0f, 1.0f, 1.0f, fminf(1.0f, g_sim.nuke_left / duration)};
             rb_viewport(0, 0, w, h);

@@ -63,6 +63,7 @@ void mech3d_use_skeleton(mech3d *dst, const mech3d *src)
     dst->eye_node = src->eye_node; dst->twist_node = src->twist_node; dst->pitch_node = src->pitch_node;
     dst->mgeo_id = src->mgeo_id;
     dst->centre_h = src->centre_h;
+    dst->unit_class = src->unit_class;
     memcpy(dst->pofo_node, src->pofo_node, sizeof src->pofo_node);
 }
 static int load_on_full_skeleton(prj_archive *a, const char *record, int repr, mech3d *out)
@@ -107,6 +108,11 @@ static int mech3d_load_repr(prj_archive *a, const char *record, int repr, mech3d
     root_set = calloc(MAX_NODES, sizeof *root_set);
     if (n <= 0 || !nodes || !root_set || !(chunks = calloc((size_t)n, sizeof *chunks))) goto done;
     bwd_chunks(rec.data, rec.size, chunks, n);
+
+    out->unit_class = 1;
+    for (k = 0; k < n; k++)
+        if (strcmp(chunks[k].tag, "GP") == 0 && chunks[k].size >= 4)
+            out->unit_class = (int16_t)(chunks[k].data[2] | chunks[k].data[3] << 8);
 
     /* Skeleton sets, sized by DTBL: the first holds N nodes (DTBL word 2), each
      * further detail level N-1 (they share the root), and the last, reduced set
@@ -417,12 +423,15 @@ static int world3d_append_chunks(prj_archive *a, const char *record, const bwd_c
              * 55 x 48 m), the training mountains 3 x taller (TRNJARE2 1 3 1), PROVMTN2's 0xc0 copies mirrored (1 -2 1) */
             int sx = nodes[i].scale[0] ? nodes[i].scale[0] : 1, sy = nodes[i].scale[1] ? nodes[i].scale[1] : 1;
             int sz = nodes[i].scale[2] ? nodes[i].scale[2] : 1, ob, q;
-            if (sx != 1 || sy != 1 || sz != 1)
-                for (ob = 0; ob < p->model.object_count; ob++)
-                    for (q = 0; q < p->model.objects[ob].vert_count; q++) {
-                        wtb_vertex *v = &p->model.objects[ob].verts[q];
-                        v->x *= sx; v->y *= sy; v->z *= sz;
-                    }
+            float radius_sq = 0.0f;
+            for (ob = 0; ob < p->model.object_count; ob++)
+                for (q = 0; q < p->model.objects[ob].vert_count; q++) {
+                    wtb_vertex *v = &p->model.objects[ob].verts[q];
+                    v->x *= sx; v->y *= sy; v->z *= sz;
+                    const float x = (float)v->x, y = (float)v->y, z = (float)v->z;
+                    radius_sq = fmaxf(radius_sq, x * x + y * y + z * z);
+                }
+            p->bounds_radius = sqrtf(radius_sq);
         }
         p->scrg = scrg_obj >= 0;   /* the patch object and its children (the 3 x 3 tiles) */
         if (i == scrg_obj && p->model.object_count) {   /* the grid step from the patch model's x / z extent (0x100113f0) */
@@ -851,21 +860,7 @@ int world3d_actors(prj_archive *a, const char *scene, world_actor **actors, int 
                     if (!piece.anim_id || anim_load_id(a, piece.anim_id, &ac->anim) != 0) ac->anim.key_count = 0;
                     ac->have_anim = ac->anim.key_count > 0 && ac->anim.track_count >= 3;
                     mech3d_pose(&ac->mech, NULL, 0);
-                    {   /* the unit's class: GP chunk +2 of the skeleton record (engine 0x1003e740) */
-                        prj_record sr;
-                        ac->unit_class = 1;
-                        if (prj_read_named(a, "BWD", skel, &sr) == PRJ_OK) {
-                            int nc = bwd_chunks(sr.data, sr.size, NULL, 0), q2;
-                            bwd_chunk *cc = nc > 0 ? calloc((size_t)nc, sizeof *cc) : NULL;
-                            if (cc) {
-                                bwd_chunks(sr.data, sr.size, cc, nc);
-                                for (q2 = 0; q2 < nc; q2++)
-                                    if (strcmp(cc[q2].tag, "GP") == 0 && cc[q2].size >= 4) ac->unit_class = (int16_t)(cc[q2].data[2] | cc[q2].data[3] << 8);
-                                free(cc);
-                            }
-                            prj_record_free(&sr);
-                        }
-                    }
+                    ac->unit_class = ac->mech.unit_class;
                     {   /* top speed for every class from the MEK (engine 0x10041410: controller +0x88 = walk MP x 105.49,
                          * whatever the unit) - vehicles have no walk animation but drive at their MEK's speed */
                         char up[16];
@@ -1047,7 +1042,8 @@ static void solve_nodes(const mech3d *m, const anim_set *anim, float t,
     if (fixed) {
         root = dos_matrix_rotation(0, dos_pose_angle(m->heading), 0);
         memcpy(root.p, m->origin, sizeof root.p);
-        if (dos_hips) root.p[1] += m->centre_h;
+        /* The DropShip controller already places its root at flight height. */
+        if (dos_hips && m->unit_class != 8) root.p[1] += m->centre_h;
     } else mat3_axis(hr, 1, m->heading);
     memset(done, 0, MECH3D_MAX_NODES * sizeof *done);
     /* Resolve parents first, including records whose nodes appear out of order. */

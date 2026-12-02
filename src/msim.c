@@ -291,7 +291,7 @@ static float actor_aim_base(const msim *s, int i)
     return s->units[i].y + high_flight_lift(s, i);
 }
 
-static float dos_object_height(const msim *s, int unit)
+float msim_dos_object_y(const msim *s, int unit)
 {
     if (unit < 0) return s->player_unit.y + s->player_centre_h;
     return s->units[unit].y + (s->centre_h ? s->centre_h[unit] : 0.0f);
@@ -314,7 +314,7 @@ static int tgt_within(msim *s, int table, int type, int idx)
     int sliding_door = 0;
     if (table == 0) {
         ux = s->player[0]; uz = s->player[2];
-        uy = msim_dos_int ? dos_object_height(s, -1) : s->player_unit.y;
+        uy = msim_dos_int ? msim_dos_object_y(s, -1) : s->player_unit.y;
     }
     else {
         world_actor *l = group_leader(s, table);
@@ -323,7 +323,7 @@ static int tgt_within(msim *s, int table, int type, int idx)
         sliding_door = l->unit_class == 7;
         ux = (float)l->mech.origin[0]; uz = (float)l->mech.origin[2];
         /* 0x16190 measures reach from the unit's object centre. */
-        uy = msim_dos_int ? dos_object_height(s, leader) : s->units[leader].y;
+        uy = msim_dos_int ? msim_dos_object_y(s, leader) : s->units[leader].y;
     }
     if (type == 1) {
         msim_nav *n = &s->navs[idx];
@@ -334,7 +334,7 @@ static int tgt_within(msim *s, int table, int type, int idx)
     } else if (type == 2) {
         if (idx < 0) { tx = s->player[0]; tz = s->player[2]; }
         else { tx = (float)s->actors[idx].mech.origin[0]; tz = (float)s->actors[idx].mech.origin[2]; }
-        ty = msim_dos_int ? dos_object_height(s, idx) : idx < 0 ? s->player_unit.y : actor_aim_base(s, idx);
+        ty = msim_dos_int ? msim_dos_object_y(s, idx) : idx < 0 ? s->player_unit.y : actor_aim_base(s, idx);
     } else {
         const mech3d_part *p = &s->world->parts[s->bld[idx].intact];
         float point[3];
@@ -2633,7 +2633,7 @@ static void unit_messages(msim *s)
     }
 }
 
-static void collision_lods(msim *s);
+static void collision_lods(msim *s, const float eye[3], float scale);
 static void dos_sync_hull_order(msim *s);
 static void dos_prepare_scenery(msim *s, const msim_camera *camera);
 static int test_floor(const msim *s, float x, float z, float *lo, float *hi);
@@ -2750,9 +2750,8 @@ static void door_move(msim *s, int i, float dt)
 /* DOS 0x275eb uses the previous world pose and convergence range to
  * pitch the arms independently of the torso. */
 static float dos_arms_pitch(const mech3d *mech, const msim_aim *aim, float elevation, float torso_tilt,
-                            const float joint[3], float eye_lift)
+                            const float joint[3])
 {
-    const float eye[3] = {mech->eye_pos[0], mech->eye_pos[1] - eye_lift, mech->eye_pos[2]};
     const int32_t yaw = dos_atan2((int32_t)lrintf(mech->eye_rot[2] * 536870912.0f),
                                  (int32_t)lrintf(mech->eye_rot[8] * 536870912.0f));
     const int32_t pitch = (int32_t)lrintf(elevation * 65536.0f);
@@ -2761,7 +2760,7 @@ static float dos_arms_pitch(const mech3d *mech, const msim_aim *aim, float eleva
                           (float)dos_sin(pitch) / 536870912.0f,
                           (float)dos_cos(yaw) / 536870912.0f * cp};
     float point[3];
-    dos_convergence_point(eye, dir, aim && aim->ok ? aim->conv.value : 50000, point);
+    dos_convergence_point(mech->eye_pos, dir, aim && aim->ok ? aim->conv.value : 50000, point);
     const int32_t y = (int32_t)(point[1] - joint[1]);
     const int32_t length = approx_len3_dos((int32_t)(point[0] - joint[0]), y, (int32_t)(point[2] - joint[2]));
     if (!length) return -elevation;
@@ -2779,13 +2778,13 @@ static float dos_mount_aim(msim *s, int owner, const mech3d *mech, const msim_ai
             msim_debris *piece = &s->debris[i];
             if (piece->kind != 2 || piece->actor != owner || !piece->dos_limb ||
                 piece->dos_limb->node != mech->pitch_node || !piece->moving) continue;
-            float pitch = dos_arms_pitch(mech, aim, elevation, tilt, piece->p, 0.0f);
+            float pitch = dos_arms_pitch(mech, aim, elevation, tilt, piece->p);
             piece->dos_mount_pitch = (int32_t)lroundf(pitch * 65536.0f);
             piece->dos_mount_pitch_pending = 1;
             break;
         }
     }
-    return aim_attached ? dos_arms_pitch(mech, aim, elevation, tilt, mech->pitch_pos, 0.0f) : -elevation;
+    return aim_attached ? dos_arms_pitch(mech, aim, elevation, tilt, mech->pitch_pos) : -elevation;
 }
 
 static float dos_jet_turn(float command, int firing)
@@ -2847,8 +2846,7 @@ static void actor_move(msim *s, int i, float dt, int dos_ticks, int starting, in
                 else {
                     /* A DOS DropShip controller uses its flight-level eye
                      * (0x532c0) when it aims a joint on another model. */
-                    const float eye_lift = ac->unit_class == 8 && s->draw_lift ? s->draw_lift[i] : 0.0f;
-                    posed->pitch = dos_arms_pitch(&ac->mech, aim, m->pitch, posed->tilt, posed->pitch_pos, eye_lift);
+                    posed->pitch = dos_arms_pitch(&ac->mech, aim, m->pitch, posed->tilt, posed->pitch_pos);
                 }
             }
             if (model < i) dos_actor_pose(s, model);
@@ -3990,7 +3988,7 @@ void msim_step(msim *s, int32_t dt_ms)
         mission_status_step(s, &w);
     }
     if (!msim_dos_int || !s->cam_ok) {
-        collision_lods(s);
+        collision_lods(s, NULL, 0);
         dos_sync_hull_order(s);
     }
 }
@@ -4293,11 +4291,12 @@ static unsigned char pose_collision_lod(msim *s, int slot, unsigned char repr, c
     return repr;
 }
 
-static void collision_lods(msim *s)
+static void collision_lods(msim *s, const float eye[3], float scale)
 {
-    float cam[3], a0 = s->cam_ok && s->cam_a0 > 0 ? s->cam_a0 : 2.0f;
+    float cam[3], a0 = scale > 0 ? scale : s->cam_ok && s->cam_a0 > 0 ? s->cam_a0 : 2.0f;
     if (!s->col_repr) return;
-    if (s->cam_ok) memcpy(cam, s->cam_eye, sizeof cam);
+    if (eye) memcpy(cam, eye, sizeof cam);
+    else if (s->cam_ok) memcpy(cam, s->cam_eye, sizeof cam);
     else if (s->player_eye_ok) memcpy(cam, s->player_eye, sizeof cam);
     else { cam[0] = s->player[0]; cam[1] = s->player_unit.y + s->player_centre_h; cam[2] = s->player[2]; }
     s->player_col_repr = 0;
@@ -4325,10 +4324,20 @@ void msim_camera_lods(msim *s, const msim_camera *camera)
     s->cam_ok = 1;
     /* DOS 0x15da7 -> 0x35870 picks the draw representations after projectile upkeep. */
     if (msim_dos_int) {
-        collision_lods(s);
+        collision_lods(s, s->cam_eye, s->cam_a0);
         dos_sync_hull_order(s);
         dos_prepare_scenery(s, camera);
     }
+}
+
+void msim_dos_satellite_lods(msim *s, const float eye[3])
+{
+    /* DOS runs 0x37580 again at 0x11a68 with the overhead camera.
+     * These are the shapes the next simulation update sees. */
+    s->player_cockpit = 0;
+    s->player_external = 1;
+    collision_lods(s, eye, 2.0f);
+    dos_sync_hull_order(s);
 }
 /* the engine's tick clock (DAT_1024ab44) */
 static int32_t sim_ticks(const msim *s) { return (int32_t)((int64_t)s->now * 182 / 1000); }
@@ -5275,8 +5284,10 @@ static void combat_actor_shots(msim *s, int i, float lock_ticks)
         shot_pose = &moved_pose;
     }
     do {
-        /* from the weapon's mount (POFO slot by its location), else the body point */
-        float o[3] = {(float)s->actors[i].mech.origin[0], s->units[i].y, (float)s->actors[i].mech.origin[2]}, mf[3];
+        /* POFO mounts are rebased from the controller's origin. DOS DropShips
+         * already carry their flight height in that origin. */
+        const float anchor_y = msim_dos_int && s->actors[i].unit_class == 8 ? (float)shot_pose->origin[1] : s->units[i].y;
+        float o[3] = {(float)shot_pose->origin[0], anchor_y, (float)shot_pose->origin[2]}, mf[3];
         const float *src = mech3d_mount_world(shot_pose, mech3d_mount_slot(loc), o, shot_pose->heading, mf) == 0 ? mf : from;
         if (m && s->aim) {
             /* every projectile as it leaves (0x10043cc0 -> 0x10044810, AI units only): the aim ray from the EYE
@@ -8888,7 +8899,10 @@ int msim_write_results(const msim *s, const char *path)
     if (s->dos_end) finish_time = s->logic.result[0] ? s->logic.result_time[0] : -1;
     put32le(b + 12, finish_time < 0 ? UINT32_MAX : (uint32_t)(finish_time / 1000));
     put32le(b + 16, (uint32_t)s->outcome);
-    for (i = 0; i < t0->node_count && 20 + (n + 1) * 52 <= (int)sizeof b; i++) {
+    int entries = 0;
+    for (i = 0; i < t0->node_count; i++)
+        if (s->logic.shown[0][i] && 20 + (entries + 1) * 52 <= (int)sizeof b) entries++;
+    for (i = 0; i < t0->node_count && n < entries; i++) {
         const mtbl_node *nd = &t0->nodes[i];
         unsigned char *e = b + 20 + n * 52;
         int32_t st = s->logic.started[0][i], en = s->logic.ended[0][i];
@@ -8898,7 +8912,13 @@ int msim_write_results(const msim *s, const char *path)
         put32le(e + 8, st >= 0 ? (uint32_t)(st / 1000) : 0xffffffffu);
         put32le(e + 12, en >= 0 ? (uint32_t)(en / 1000) : 0xffffffffu);
         put32le(e + 16, nd->objective == 'M' ? 1u : 0u);
-        const size_t max_text = s->dos_end ? 32 : 31;
+        size_t max_text = s->dos_end ? 32 : 31;
+        /* DOS copies the authored caption into the fixed-stride records.
+         * The last row can extend into the unused space after the table. */
+        if (s->dos_end && n == entries - 1) {
+            const size_t remaining = (size_t)(b + sizeof b - (e + 20));
+            max_text = remaining < 60 ? remaining : 60;
+        }
         size_t text_len = strlen(nd->text);
         if (text_len > max_text) text_len = max_text;
         memcpy(e + 20, nd->text, text_len);

@@ -801,6 +801,27 @@ def esc_menu_pause(c):
 
 
 @sequence
+def escape_menu_with_hud_hidden(c):
+    """Escape and Graphics remain visible after F11, including over the DOS satellite map."""
+    for label, dos, satellite in (('cockpit', True, False), ('satellite', True, True), ('enhanced', False, False)):
+        keys = [(9, 'f11'), (10.3, 'esc'), (11.2, '2'), (12, 'esc'), (12.7, 'esc')]
+        if satellite:
+            keys.insert(0, (8.5, 'f3'))
+        r = c.run('_' + label, secs=13.6, throttle=0, dos_look=dos, size='640x480',
+                  keys=keys, shots=[(10.8, 'main'), (11.6, 'graphics')], dump='/0.1')
+        main, graphics, resumed = (r.at(t) for t in (10.8, 11.6, 13.2))
+        c((main.get('menu'), graphics.get('menu'), resumed.get('menu')) == (1, 2, 0),
+          label + ' opens both menus and returns to the mission')
+        c(main.get('now') == graphics.get('now') < resumed.get('now') and
+          all(s.get('hud_off') == 1 for s in (main, graphics, resumed)),
+          label + ' pauses and resumes without restoring the instruments')
+        for shot in ('main', 'graphics'):
+            underline = count_px(r.shots[shot], lambda r, g, b: (r == 121) & (g == 97) & (b == 0),
+                                 (175 / 640, 119 / 480, 330 / 640, 126 / 480))
+            c(underline > 36, label + ' draws the ' + shot + ' menu title', str(underline))
+
+
+@sequence
 def pause_menu_preserves_combat_controls(c):
     """Fire, steering and cockpit glance inputs leave combat controls alone while the menu is open."""
     for dos in (False, True):
@@ -1419,6 +1440,10 @@ def training_own_mech(c):
         c(s.get('near') == 0, scene + ': no unit within 10 m of the player at the start', 'near %s' % s.get('near'))
         c(s.get('pmech') == skel and s.get('pload') == load, scene + ': the player flies the mission\'s own mech ' + skel,
           '%s %s' % (s.get('pmech'), s.get('pload')))
+    r = c.run('_unarmed', secs=2, mission='TNJ1SCN1', mech=None, nostart=True, dos_look=True)
+    s = r.at(1)
+    c(not s['w'] and s['rcl'] == 0, 'the unarmed DOS Cadet Fire Moth shows the inoperative reticle',
+      'weapons %s, reticle %s' % (s['w'], s['rcl']))
 
 
 
@@ -2654,8 +2679,14 @@ def dos_end_prompt(c):
       '%s' % (ov and d and ov['now'] - d['now']))
     result = os.path.join(OUT, r.name, 'game', 'MW2MSN.CFG')
     with open(result, 'rb') as f:
-        finished, status = struct.unpack_from('<ii', f.read(20), 12)
+        result_data = f.read()
+    finished, status = struct.unpack_from('<ii', result_data, 12)
     c((finished, status) == (SD, 3), 'DOS debriefing records when the failure was decided', str((finished, status)))
+    entries = struct.unpack_from('<I', result_data, 4)[0]
+    last_text = 40 + (entries - 1) * 52
+    caption = result_data[last_text:last_text + 60].split(b'\0', 1)[0]
+    c(b' '.join(caption.split()) == b'Destroy any Targets of Opportunity',
+      'the last objective keeps its full DOS caption', repr(caption))
     stats = career(r)
     c(stats is not None and struct.unpack_from('<H', stats, 0x22)[0] == 1,
       'DOS career totals count the player mech removed by self-destruct')
@@ -2934,20 +2965,46 @@ def umber_gunship_target_display(c):
 
 
 @sequence
+def temper_edge_dropship_target_display(c):
+    """Friendly targeting F, T, T shows the departing Wolf DropShip in DOS mode."""
+    run = c.run(secs=12, mission='TAUPSCN1', dos_look=True, size='640x480',
+                keys=[(7.7, 'f'), (8.5, 't'), (9.9, 't')],
+                shots=[(10.45, 'near'), (11.8, 'departing')],
+                env={'MW2_RENDER': '640x480', 'MW2_TEST_WATCH': '0:2'})
+    c([run.at(time)['tgt'] for time in (8.25, 9.05, 10.45)] == [0, 1, 2],
+      'the normal target cycle reaches the friendly DropShip')
+    for shot in ('near', 'departing'):
+        blue = count_px(run.shots[shot], lambda r, g, b: (r < 60) & (g < 90) & (b > 150),
+                        (21 / 640, 350 / 480, 122 / 640, 428 / 480))
+        c(blue > 300, 'the DropShip wireframe is visible while it departs', '%s %d blue pixels' % (shot, blue))
+    near = run.at(10.45)
+    distance = math.hypot(near['tgt_range'], near['a_draw'] - near['y'] - 550)
+    c(distance - near['tgt_range'] > 2000 and abs(near['viewer_range'] - distance) <= 10,
+      'the range readout includes the DropShip flight height', str((near['viewer_range'], distance)))
+
+
+@sequence
 def umber_hovertrain_running_lights(c):
     """The driver's carriage carries two point lights with opposite colour phases."""
     from PIL import Image
-    run = c.run(secs=1.1, mission='UMBESCN1', dos_look=True, nostart=True, size='640x480',
-                shots=[(0.4, 'blue_left'), (0.82, 'red_left')],
+    run = c.run(secs=5.1, mission='UMBESCN1', dos_look=True, nostart=True, size='640x480',
+                keys=[(1.8, 'l'), (3.67, 'l')],
+                shots=[(0.4, 'blue_left'), (0.82, 'red_left'), (3.08, 'amplified'),
+                       (3.37, 'amplified_swap'), (4.75, 'returned')],
                 env={'MW2_START': '2000,22500', 'MW2_START_HEADING': '0', 'MW2_RENDER': '640x480'})
     reds = {(125, 0, 0), (211, 0, 0), (255, 24, 24)}
     blues = {(0, 0, 199), (0, 48, 215), (0, 85, 223)}
-    for shot, colours in [('blue_left', (blues, reds)), ('red_left', (reds, blues))]:
+    amplified_reds = {(20, 146, 48), (8, 203, 69), (0, 255, 85)}
+    amplified_blues = {(36, 255, 105), (52, 251, 113), (69, 251, 121)}
+    expected = [('blue_left', (blues, reds)), ('red_left', (reds, blues)),
+                ('amplified', (amplified_reds, amplified_blues)), ('amplified_swap', (amplified_blues, amplified_reds)),
+                ('returned', (blues, reds))]
+    for shot, colours in expected:
         with Image.open(run.shots[shot]) as image:
             counts = [sum(count for count, colour in image.crop((left, 235, right, 270)).getcolors(2048)
                           if colour in palette)
                       for (left, right), palette in zip(((230, 280), (365, 410)), colours)]
-        c(all(1 <= n <= 6 for n in counts), 'both small lights are visible and swap colour', '%s %s' % (shot, counts))
+        c(all(1 <= n <= 6 for n in counts), 'both lights use their current animation and palette colours', '%s %s' % (shot, counts))
 
 
 @sequence
@@ -3845,6 +3902,131 @@ def dos_satellite_ground_and_rubble(c):
     colours = pixels(r, 'map', (253, 147, 394, 286))
     c(r.last['bld_destroyed'] > 0 and colours[(0, 0, 0)] > 600, 'destroyed plant has a black silhouette')
     c(colours[(207, 24, 24)] == 0, 'destroyed plant has no red edges')
+
+
+@sequence
+def dos_satellite_with_hud_hidden(c):
+    """F11 hides the instruments while the overhead view and its map objects stay visible."""
+    r = c.run(secs=13.2, throttle=0, mission='BRONSCN1', dos_look=True, size='640x480',
+              keys=[(9.66, 'f3'), (10.53, 'x'), (11.15, 'x'), (11.8, 'f11'), (12.42, 'f11')],
+              shots=[(11.6, 'map'), (12.2, 'hidden'), (12.8, 'restored')],
+              env={'MW2_TEST_PASSIVE': 1})
+    for t, shot, hidden in ((11.6, 'map', 0), (12.2, 'hidden', 1), (12.8, 'restored', 0)):
+        state = r.at(t)
+        c((state.get('satmap'), state.get('sat_i'), state.get('hud_off')) == (1, 2, hidden),
+          shot + ' keeps the 250 m map open')
+        black = count_px(r.shots[shot], lambda red, green, blue: (red == 0) & (green == 0) & (blue == 0),
+                         (160 / 640, 60 / 480, 635 / 640, 405 / 480))
+        c(black > 300, shot + ' draws the convoy silhouette', str(black))
+        compass = count_px(r.shots[shot], lambda red, green, blue: (red < 25) & (green > 140) & (blue < 25),
+                           (235 / 640, 31 / 480, 405 / 640, 59 / 480))
+        c(compass < 5 if hidden else compass > 25, shot + ' has the expected compass visibility', str(compass))
+        bearing = count_px(r.shots[shot], lambda red, green, blue: (red < 25) & (green > 140) & (blue < 25),
+                           (5 / 640, 24 / 480, 120 / 640, 39 / 480))
+        c(bearing > 20, shot + ' keeps the map bearing readout', str(bearing))
+
+
+@sequence
+def dos_radio_outlasts_satellite_view(c):
+    """An active radio line remains visible when returning to the cockpit with F11 on."""
+    from PIL import Image, ImageChops
+
+    r = c.run(secs=21, throttle=0, dos_look=True, size='640x480', dump='/0.025',
+              keys=[(9.0, 'f3'), (9.25, 'f11'), (9.5, 'f3')],
+              shots=[(9.4, 'satellite'), (9.7, 'cockpit'), (20.0, 'expired')],
+              env={'MW2_TEST_PASSIVE': 1, 'SDL_AUDIODRIVER': 'none'})
+    c((r.at(9.4).get('satmap'), r.at(9.7).get('satmap'), r.at(9.7).get('hud_off')) == (1, 0, 1),
+      'returned to the cockpit while the instruments are hidden')
+    bar = (0, 0, 638, 29)
+    with Image.open(r.shots['satellite']) as satellite, Image.open(r.shots['cockpit']) as cockpit, \
+            Image.open(r.shots['expired']) as expired:
+        message = satellite.crop(bar)
+        c(ImageChops.difference(message, cockpit.crop(bar)).getbbox() is None,
+          'the satellite message is still visible after closing the map')
+        c(cockpit.getpixel((300, 15)) == (101, 101, 101) and
+          expired.getpixel((300, 15)) != cockpit.getpixel((300, 15)),
+          'the grey message bar disappears after its duration')
+
+
+@sequence
+def dos_satellite_fire_uses_active_palette(c):
+    """The fires on Temper Edge follow Light Amplification while the map stays open."""
+    r = c.run(secs=16, throttle=0, dos_look=True, mech=None, mission='TAUPSCN1', size='640x480',
+              keys=[(9.5, 'f3'), (10.8, 'l'), (13.5, 'l')],
+              shots=[(10.2, 'ordinary'), (12.7, 'amplified'), (15.5, 'restored')],
+              env={'SDL_AUDIODRIVER': 'none', 'MW2_HUD_LAYOUT': 'original'})
+    count = [count_px(r.shots[shot], lambda r, g, b: (r > 150) & (g > 60) & (b < 90),
+                      (128 / 640, 365 / 480, 227 / 640, 447 / 480))
+             for shot in ('ordinary', 'amplified', 'restored')]
+    c(count[0] > 10 and 0 <= count[1] < 3 and count[2] > 10,
+      'the visible fires lose their orange palette in Light Amplification and regain it afterwards', str(count))
+
+
+@sequence
+def dos_satellite_keeps_arena_and_training_scenery(c):
+    """Hazen Arena's geometry and Cadet Training's unnamed structures stay on the map."""
+    arena = c.run('_arena', secs=11, throttle=0, dos_look=True, size='640x480', mission='CINDSCN1',
+                  keys=[(9.0, 'f3'), (9.6, 'x')], shots=[(10.3, 'map')])
+    dark = lambda r, g, b: (r < 25) & (g < 25) & (b < 25)
+    ground = count_px(arena.shots['map'], dark, (0.10, 0.14, 0.34, 0.38))
+    apron = count_px(arena.shots['map'], dark, (300 / 640, 197 / 480, 340 / 640, 270 / 480))
+    c(ground > 12000 and apron > 2500, 'Hazen Arena floor and entrance apron intersect the 500 m map',
+      str((ground, apron)))
+
+    training = c.run('_training', secs=11, throttle=0, dos_look=True, size='640x480', mission='TNJ1SCN1',
+                     keys=[(9.0, 'f3'), (9.6, 'x')], shots=[(10.3, 'map')])
+    vertical = count_px(training.shots['map'], dark, (99 / 640, 115 / 480, 110 / 640, 245 / 480))
+    horizontal = count_px(training.shots['map'], dark, (168 / 640, 294 / 480, 260 / 640, 305 / 480))
+    c(vertical > 1250 and horizontal > 880, 'the Cadet Training ramps remain visible as neutral scenery',
+      str((vertical, horizontal)))
+
+
+@sequence
+def dos_satellite_building_detail(c):
+    """Bone Machine's firebase structures use the DOS overhead camera's authored detail level."""
+    run = c.run(secs=14.3, throttle=0, dos_look=True, size='640x480', mission='FUCHSCN1',
+                keys=[(12.4, 'f3'), (13.1, 'x'), (13.68, 'f11')], shots=[(14.08, 'map')],
+                env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, range(168, 2633, 14)))})
+    state = run.at(14.08)
+    c((state.get('satmap'), state.get('hud_off')) == (1, 1), 'the zoomed map stays visible with the cockpit instruments off')
+    # A patch inside the DOS silhouette also avoids renderer-specific line coverage.
+    dark = count_px(run.shots['map'], lambda r, g, b: (r < 25) & (g < 25) & (b < 25),
+                    (295 / 640, 359 / 480, 304 / 640, 368 / 480))
+    c(dark >= 72, 'the firebase uses its simpler overhead silhouette at 500 m', str(dark))
+
+
+@sequence
+def dos_satellite_keeps_camera_insets(c):
+    """The shaded target and rear camera are composited over the map at both render sizes."""
+    from PIL import Image, ImageChops
+
+    keys = [(0.25, 'f'), (0.55, 't'), (0.85, 't'), (1.9, 'f4'), (2.8, 'f7'), (3.5, 'f3')]
+    for render in ('640x480', '320x200'):
+        r = c.run('_' + render, secs=4, throttle=0, mission='TAUPSCN1', dos_look=True, nostart=True,
+                  size='640x480', keys=keys, shots=[(3.1, 'cockpit'), (3.8, 'map')],
+                  env={'MW2_RENDER': render})
+        state = r.at(3.8)
+        c((state.get('tgt'), state.get('tgtdisp'), state.get('vport'), state.get('satmap')) == (2, 2, 1, 1),
+          render + ': shaded DropShip and rear view are active over the map')
+        with Image.open(r.shots['cockpit']) as cockpit, Image.open(r.shots['map']) as satellite:
+            for label, box in (('target', (22, 351, 121, 427)), ('rear', (520, 351, 618, 427))):
+                difference = ImageChops.difference(cockpit.crop(box), satellite.crop(box))
+                pixels = difference.width * difference.height
+                match = sum(n for n, rgb in difference.getcolors(pixels) if rgb == (0, 0, 0))
+                c(match >= pixels * 0.9, render + ': the map keeps the ' + label + ' picture',
+                  f'{match}/{pixels} identical pixels')
+
+
+@sequence
+def dos_satellite_releases_to_end_camera(c):
+    """Ejecting or self-destructing dismisses Satellite View and shows the end camera."""
+    for action, camera, ejected in (('e', 4, 1), ('x', 1, 0)):
+        r = c.run('_' + action, secs=13.5, throttle=0, dos_look=True,
+                  keys=[(8.5, 'f3'), (10, 'ctrl+alt+' + action)])
+        c(r.at(9.5).get('satmap') == 1, action + ': the satellite map starts open')
+        end = r.at(11.7)
+        c((end.get('satmap'), end.get('camode'), end.get('ejected'), end.get('dead')) == (0, camera, ejected, 1),
+          action + ': the end camera takes over the view')
 
 
 @sequence
@@ -5151,7 +5333,7 @@ def target_cycle_unit_rules(c):
 @sequence
 def dos_target_viewer_elevation(c):
     """DOS 0x3017a displays the range from 0x2ab60, which includes target elevation."""
-    r = c.run(secs=3, dos_look=True, nostart=True, dump='/0.1',
+    r = c.run(secs=3, dos_look=True, nostart=True, dump='/0.1', mech='nova/nva00std',
               env={'MW2_TEST_TARGET': '0', 'MW2_TEST_DROP': '2:0:3000:4000:0:0'})
     st = r.at(2.1)
     expected = math.hypot(st['tgt_range'], st['a_y'] - st['y'])
@@ -5167,7 +5349,7 @@ def dos_target_viewer_elevation(c):
     if c(nav is not None, 'a nav point is selected from above the terrain'):
         x, y, z = (int(v) for v in nav.groups())
         horizontal = math.hypot(x - st['x'], z - st['z'])
-        expected = math.hypot(horizontal, y - st['y'])
+        expected = math.hypot(horizontal, y - st['y'] - 550)
         c(expected > horizontal + 1000 and abs(st['viewer_range'] - expected) <= 100,
           'the viewer includes the elevation of a selected nav point', 'displayed %d, expected %.0f' %
           (st['viewer_range'], expected))
@@ -6889,6 +7071,52 @@ def shell_trial_promotion(c):
         c('GOLDSCN1' in log and 'aftermath:' not in log and saved == (14, 3, 1500),
           'an incomplete launch leaves the campaign record alone', str(saved))
         c(not os.path.exists(os.path.join(gd, 'MW2CAR.CFG')), 'the launch clears the previous flight’s career counters')
+
+
+@sequence
+def shell_trial_debrief_shows_resolved_times(c):
+    """Resolved and unfinished objective times have their own column, as do the kill counts."""
+    from PIL import Image, ImageChops
+    gd, cfg = _shell_game(c)
+    registry = bytearray(1200)
+    struct.pack_into('<6i', registry, 600, 1, 1, 1, 4, 0, 3825)
+    registry[640:645] = b'Test\0'
+    result = bytearray(0x9d4)
+    struct.pack_into('<4s4i', result, 0, b'MW2M', 2, 0, 110, 2)
+    struct.pack_into('<5i32s', result, 20, 1, 1, 0, 35, 1, b'Destroy First Trial Mech')
+    struct.pack_into('<5i32s', result, 72, 1, 1, 35, 101, 1, b'Destroy Second Trial Mech')
+    shot = os.path.join(OUT, c.name, 'debrief.ppm')
+    shell = os.path.join(os.path.dirname(GLVIEW), 'mw2shell')
+    env = _shell_env(gd, MW2_CONFIG=cfg, MW2_SHELL_CLAN=1, MW2_SHELL_SCREEN=3, MW2_SHELL_FRAMES=1, MW2_SHELL_SHOT=shot)
+
+    def capture(career=bytes(80)):
+        for name, data in (('MW2REG.CFG', registry), ('MW2MSN.CFG', result), ('MW2CAR.CFG', career),
+                           ('MW2DIF.CFG', bytes((0, 0, 1, 1, 1, 1, 0, 0)))):
+            with open(os.path.join(gd, name), 'wb') as file:
+                file.write(data)
+        subprocess.run([shell], env=env, capture_output=True, timeout=30 * TSCALE, check=True)
+        with Image.open(shot) as image:
+            return image.copy()
+
+    original = capture()
+    struct.pack_into('<i', result, 32, -1)
+    struct.pack_into('<i', result, 84, 109)
+    bounds = ImageChops.difference(original, capture()).getbbox()
+    c(bounds and 98 <= bounds[0] < bounds[2] < 145 and 115 <= bounds[1] < bounds[3] < 150 and
+      bounds[3] - bounds[1] > 12, 'both reported times render in their own column', str(bounds))
+    original = capture()
+    career = bytearray(80)
+    struct.pack_into('<H', career, 0x07, 2)
+    struct.pack_into('<H', career, 0x44, 6)
+    bounds = ImageChops.difference(original, capture(career)).getbbox()
+    c(bounds and 300 <= bounds[0] < bounds[2] < 350 and 175 <= bounds[1] < bounds[3] < 222 and
+      bounds[3] - bounds[1] > 12, 'both direct kill counts render in their own column', str(bounds))
+    result[92:124] = b'Scan'.ljust(32, b' ')
+    original = capture()
+    result[124:138] = b'the relay mast'
+    bounds = ImageChops.difference(original, capture()).getbbox()
+    c(bounds and 265 <= bounds[0] < bounds[2] < 460 and 130 <= bounds[1] < bounds[3] < 157,
+      'the last objective shows the caption beyond the row boundary', str(bounds))
 
 
 @sequence
@@ -8730,17 +8958,20 @@ def dos_cockpit_strut_seams(c):
 
 
 @sequence
-def star_time_limit_one_second_early(c):
-    """a star's time limit (MTBL +0x0c, every MW2 mission 1500 s): out of time when limit <= now_s - star start
-    (0x1000a9b0; DOS 0x16e80), and the start is -1 in single play (set at load, 0x1003f97e / DOS 0x4d10e; only the
-    network path 0x1000acd0 sets it to the clock) - so the star runs out one whole second before the limit; the
-    objectives' Time Remaining (DOS 0x31d65) is (limit - 1) - now. YELL with every limit set to 12 s (test hook):
-    result 4 (out of time) at 11 s, not 12"""
-    r = c.run(secs=14, nostart=True, dump='/0.1', env={'MW2_TEST_TIME_LIMIT': '12'})
-    o = next((s for s in r.states if s.get('outcome') == 4), None)
-    c(o is not None, 'out of time (outcome 4)', str(sorted(set(s.get('outcome') for s in r.states))))
-    if o is not None:
-        c(10.9 <= o['now'] / 1000.0 <= 11.15, 'at 11 s (limit - 1), not 12', 'now %s' % o['now'])
+def star_time_limit_by_edition(c):
+    """DOS stamps zero at mission setup. The 3D logic keeps the earlier start at -1 s."""
+    for dos, seconds in ((True, 12), (False, 11)):
+        look = 'DOS' if dos else 'Enhanced'
+        display = {'size': '640x480', 'keys': [(8.5, 'f12')], 'shots': [(12.4, 'timeout')]} if dos else {}
+        r = c.run('_' + look, secs=14, nostart=True, dos_look=dos, dump='/0.1',
+                  env={'MW2_TEST_TIME_LIMIT': '12'}, **display)
+        o = next((s for s in r.states if s.get('outcome') == 4), None)
+        c(o is not None and seconds * 1000 <= o['now'] <= seconds * 1000 + 120,
+          f'{look}: the 12-second time limit is reached at {seconds} s', str(o and o['now']))
+        if dos:
+            time_text = count_px(r.shots['timeout'], lambda r, g, b: (r == 0) & (g == 0) & (b == 199),
+                                 (59 / 640, 320 / 480, 248 / 640, 347 / 480))
+            c(time_text == 389, 'F12 draws the original "Out of time at 00:00:12" footer', str(time_text))
 
 
 # ---- the port's movie looks (mw2port.cfg videos= / video_fit=; a port presentation option, not original behaviour)
@@ -9372,7 +9603,7 @@ def cold_crescent_terraformer_blast(c):
     keys = [(2 + i / 8, 'ctrl+alt+shift+' + key) for i, key in enumerate('hangaround')]
     keys += [(187.25 + i / 8, 'ctrl+alt+shift+' + key) for i, key in enumerate('blorb')]
     run = c.run(secs=255, throttle=0, mission='CYANSCN1', dos_look=True, size='320x200', dump='/1',
-                shots=[(189, 'before'), (190, 'flash'), (209, 'middle'), (252, 'after')],
+                shots=[(189, 'before'), (190.25, 'flash'), (191.125, 'middle'), (196, 'cleared'), (252, 'after')],
                 keys=keys, files={'MW2DIF.CFG': bytes((0, 1, 1, 1, 1, 1, 0, 0))},
                 env={'MW2_TEST_FPS': '8', 'MW2_TEST_MISSION_STATE': '1',
                      'MW2_TEST_BLD_KILL': '3:16', 'MW2_TEST_PLACE_PLAYER': '187:-80000:96400',
@@ -9391,10 +9622,10 @@ def cold_crescent_terraformer_blast(c):
       'the player 2.3 km from the blast takes no damage')
     c(re.search(r'^damage structure Teraformer by none ', run.out, re.M),
       'the blast damages nearby scenery')
-    white = [count_px(run.shots[when], lambda r, g, b: (r >= 175) & (g >= 175) & (b >= 175))
-             for when in ('before', 'flash', 'middle', 'after')]
-    c(min(white[1:3]) > max(white[0], white[3]) + 20000,
-      'the flash brightens the screen well past detonation and then clears', str(white))
+    white = [count_px(run.shots[when], lambda r, g, b: (r >= 125) & (g >= 125) & (b >= 125))
+             for when in ('before', 'flash', 'middle', 'cleared', 'after')]
+    c(white[1] > 55000 and white[2] > max(white[0], white[3]) + 10000 and abs(white[3] - white[4]) < 3000,
+      'the authored white palette fades back on DOS updates, during the longer blast', str(white))
 
 
 @sequence
@@ -9680,6 +9911,23 @@ def bronze_anvil_native_gunship_laser(c):
     c('15.87' in lasers and '16.40' in lasers, 'the trailing gunship fires at the recorded times', str(lasers))
     hits = re.findall(r'^.*Wolf-Gunship hits Wolf-Gunship.*$', run.out, re.M)
     c(not hits, 'its laser volley clears the lead aircraft', str(hits))
+
+
+@sequence
+def bronze_anvil_native_satellite_hit(c):
+    """The next laser uses the same unit collision shapes as the original satellite pass."""
+    ticks = ' '.join(map(str, [*range(168, 3109, 14), *range(3127, 9398, 19)]))
+    run = c.run(secs=9397 / 182 + 0.01, mission='BRONSCN1', dos_look=True,
+                mech='timbrwlf/tbr00std', size='640x480', dump='/0.001',
+                keys=[(9.65385, '0'), (10.1923, 'a'), (32.3709, 'w'), (38.0082, 'w'),
+                      (50.1181, 'f3'), (51.4753, 'f3')],
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_AI_AIM_TRACE': '1', 'SDL_AUDIODRIVER': 'none'})
+    ray = re.search(r'^aiaim 51\.42 actor 0 w 23 hit 1 dist (\d+) .* conv (\d+) ', run.out, re.M)
+    impact = re.search(r'^plhit 51\.53 from 0 w 23 group (\d+) right \S+ up (\d+) ', run.out, re.M)
+    c(ray and ray.groups() == ('2226', '2226'), 'the tank converges at the original 22.26 m contact',
+      str(ray.groups() if ray else None))
+    c(impact and impact.groups() == ('8', '629'), 'the laser strikes the left leg at the native height',
+      str(impact.groups() if impact else None))
 
 
 @sequence
