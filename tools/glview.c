@@ -1238,7 +1238,7 @@ static int ui_click(void)
         sfx_play(g_sfx, 0xdc, SFX_V64, 0.0f);
     return 1;
 }
-static float g_fade_level = 1.0f;   /* the opening palette fade: 0 black .. 1 done (see the frame end) */
+static float g_fade_level = 1.0f;   /* the opening fade: 0 black .. 1 done */
 static int   g_voice_off;   /* the VOICE slider at 0: the outcome is shown as text instead (0x10031440) */
 static int   g_radio_qn;    /* radio lines waiting (the msim end sequence waits for none, DAT_1024f6bc) */
 static int   g_radio_waiting;   /* mission radio lines queued, not yet playing (the voice queue lets them go first) */
@@ -2104,12 +2104,12 @@ static float exit_fade_level(int *red)
     k = (float)(g_sim.now - g_exit_fade_t0) / 1290.0f;
     return k < 0 ? 0 : k > 1 ? 1 : k;
 }
-static int32_t g_dos_fade_len;          /* (the DOS time-of-day / light amplification fade, dos_time_of_day) */
+static int g_dos_fade_left;             /* time-of-day / light amplification frames remaining */
 static int32_t g_amp_fade_end = -1;      /* the 3D editions' light amplification fade (0x1002b090(.., 0xb5)): its end, sim ms */
 static int fade_running(int32_t now)     /* DAT_1024e470 / DAT_000970b8 > 0 */
 {
     if (g_flash_t0 >= 0 && (float)(now - g_flash_t0) * 0.182f < g_flash_in + g_flash_back) return 1;
-    if (g_tex_kind == 3) return g_dos_fade_len > 0;
+    if (g_tex_kind == 3) return g_dos_fade_left > 0;
     return g_amp_fade_end >= 0 && now < g_amp_fade_end;
 }
 static void red_flash(int dur, int32_t now)
@@ -2550,9 +2550,12 @@ static int sat_dos_shade(float height)
     const int64_t min = (int64_t)g_sat_min_y - 1000;
     const int64_t span = g_sat_max_y - min;
     const int64_t rise = (int64_t)lroundf(height) - min;
-    if (rise <= 0) return 0;
-    if (rise >= span) return 15;
-    const int shade = (int)((rise * 65536 / span * 16 + 32768) >> 16);
+    if (!span) return 0;
+    /* DOS divides before clamping. The training planet's authored span is negative. */
+    const int64_t fraction = rise * 65536 / span;
+    if (fraction <= 0) return 0;
+    if (fraction >= 65536) return 15;
+    const int shade = (int)((fraction * 16 + 32768) >> 16);
     return shade > 15 ? 15 : shade;
 }
 
@@ -4200,15 +4203,17 @@ static void draw_target_wire(const mech3d *m, int part_lo, int part_hi, float vi
 /* The DOS edition's scene (MW2.EXE): the palette - the mission's PALG chunk lists PAL record ids per time-of-day slot,
  * slot 0 the day's (0x4e870 -> 0x3eaa0; JACK: 54 = JACK_NI); the shading table - the planet's LTBL names the LUMA record
  * (JACK: 2, STANDARD); the light - the planet's LITE {+8 x, +12 y, +16 z, +20 ambient, +22 directional, +24 the distance
- * per darker level}. The time-of-day fades between slots are not reproduced. */
+ * per darker level}. */
 static float g_dos_lite[6] = {0, 20000, 0, 72, 0, 0};
 /* the DOS time of day (0x14ee0 / 0x14f80): the PALG slots' PAL records (6-bit), the start time (INIT +8), the day length
  * (PLNT +12), the haze band height (HRZM +4, shown unless PLNT +68) */
 static uint8_t g_dos_slotpal[20][768];
-static int     g_dos_slot_ok[20], g_dos_t0, g_dos_day = 0, g_dos_group = -1, g_dos_evals;
+static int     g_dos_slot_ok[20], g_dos_t0, g_dos_day, g_dos_group, g_dos_cycle_updates, g_dos_amp;
 static float   g_dos_band;
 static uint8_t g_dos_from[768], g_dos_to[768], g_dos_cur[768];
-static int32_t g_dos_fade_t0, g_dos_fade_len, g_dos_next_eval;
+static int     g_dos_fade_steps;
+static int     g_dos_startup_fade;
+static int32_t g_dos_palette_frame, g_dos_next_eval;
 static struct {
     float blast_left;
     int32_t frame;
@@ -4262,51 +4267,59 @@ static int dos_nuke_palette(uint8_t out[768], const uint8_t base[768], int32_t n
     return 1;
 }
 
-/* every 0x71c ticks: t = (T0 + clock / 182) % day; hour = day / 24; groups: night before 5 h, dawn 5-7, day 7-17, dusk
- * 17-19, night after; group -> slot {dawn 4, day 0, dusk 4, night 8} faded over {2730, 2730, 3640, 2730} ticks; the first
- * evaluation fades over 0x16c ticks from slot 0's palette. The fade is linear in the 6-bit values, truncated. */
+static void dos_begin_palette_fade(int slot, int ticks)
+{
+    if (!g_dos_slot_ok[slot]) return;
+    memcpy(g_dos_from, g_dos_cur, sizeof g_dos_from);
+    memcpy(g_dos_to, g_dos_slotpal[slot], sizeof g_dos_to);
+    /* 0x3e7d0 fixes the number of steps from the trigger frame's tick count. */
+    const int frame_ticks = g_sim.dos_frame_ticks;
+    const int steps = frame_ticks > 0 ? ticks / frame_ticks : 20;
+    g_dos_fade_left = g_dos_fade_steps = steps > 0 ? steps : 1;
+}
+
 static int g_vision;
 static void dos_time_of_day(glr *r, int32_t now_ms)
 {
-    /* light amplification (0x10007a50, the DOS edition's palette): the scene palette fades to PALG slot 12 (INFRARED)
-     * over 0xb5 ticks and the day / night cycle stops (DAT_1007b060 = 0); off: back to the time of day's slot over the
-     * same 0xb5 ticks */
-    static int amp;
-    int want_amp = g_vision == 1 && g_dos_slot_ok[12];
-    if (want_amp != amp) {
-        static const int SLOT[4] = {4, 0, 4, 8};
-        amp = want_amp;
-        memcpy(g_dos_from, g_dos_evals ? g_dos_cur : g_dos_slotpal[0], 768);
-        memcpy(g_dos_to, amp ? g_dos_slotpal[12] : g_dos_slotpal[g_dos_group >= 0 ? SLOT[g_dos_group] : 0], 768);
-        g_dos_fade_t0 = now_ms; g_dos_fade_len = 0xb5 * 1000 / 182;
-        if (!g_dos_evals) g_dos_evals = 1;
+    if (now_ms == g_dos_palette_frame) return;
+    g_dos_palette_frame = now_ms;
+    const int32_t clock = msim_dos_frame_ticks(0, now_ms);
+    /* Light Amplification suspends the cycle. Turning it off immediately
+     * rechecks which day phase applies (0x150f0, 0x15070). */
+    const int amp = g_vision == 1 && g_dos_slot_ok[12];
+    const int leaving_amp = g_dos_amp && !amp;
+    /* The key starts amplification before palette upkeep, so its first step
+     * is displayed on this update. Time-of-day requests start after upkeep. */
+    if (amp && !g_dos_amp) dos_begin_palette_fade(12, 182);
+    if (leaving_amp) g_dos_next_eval = 0;
+    g_dos_amp = amp;
+
+    const int fading = g_dos_fade_left > 0;
+    if (fading) {
+        const int step = g_dos_fade_steps - --g_dos_fade_left;
+        /* The signed accumulator at 0x63b50 is equivalent to truncating the accumulated delta. */
+        for (int i = 0; i < 768; i++)
+            g_dos_cur[i] = (uint8_t)(g_dos_from[i] + (g_dos_to[i] - g_dos_from[i]) * step / g_dos_fade_steps);
+        if (g_dos_startup_fade) {
+            g_fade_level = (float)step / g_dos_fade_steps;
+            g_dos_startup_fade = g_dos_fade_left > 0;
+        }
     }
-    if (amp) g_dos_next_eval = now_ms + 0x71c * 1000 / 182;   /* the cycle frozen */
-    if (g_dos_day && now_ms >= g_dos_next_eval) {
-        static const int SLOT[4] = {4, 0, 4, 8}, TICKS[4] = {2730, 2730, 3640, 2730};
-        int tt = (g_dos_t0 + now_ms / 1000) % g_dos_day, H = g_dos_day / 24, grp;
-        grp = tt < 5 * H ? 3 : tt < 7 * H ? 0 : tt < 17 * H ? 1 : tt < 19 * H ? 2 : 3;
-        g_dos_next_eval = now_ms + 0x71c * 1000 / 182;
-        if (grp != g_dos_group && g_dos_slot_ok[SLOT[grp]]) {
-            memcpy(g_dos_from, g_dos_evals ? g_dos_cur : g_dos_slotpal[0], 768);
-            memcpy(g_dos_to, g_dos_slotpal[SLOT[grp]], 768);
-            g_dos_fade_t0 = now_ms;
-            g_dos_fade_len = (g_dos_evals ? TICKS[grp] : 0x16c) * 1000 / 182;
+
+    if (g_dos_cycle_updates < 2) g_dos_cycle_updates++;
+    else if (!amp && (g_dos_day > 0 || g_dos_startup_fade) && clock >= g_dos_next_eval) {
+        static const int TICKS[4] = {2730, 2730, 3640, 2730};
+        const int grp = g_dos_day > 0 ? tod_group((g_dos_t0 + clock / 182) % g_dos_day, g_dos_day) : 1;
+        g_dos_next_eval = clock + 1820;
+        if (leaving_amp || grp != g_dos_group) {
+            const int slot = g_dos_startup_fade && !g_dos_slot_ok[TOD_SLOT[grp]] ? 0 : TOD_SLOT[grp];
+            dos_begin_palette_fade(slot, g_dos_group < 0 ? 364 : leaving_amp ? 182 : TICKS[grp]);
             g_dos_group = grp;
         }
-        g_dos_evals++;
-    }
-    const int fading = g_dos_fade_len > 0;
-    if (fading) {
-        int32_t k = now_ms - g_dos_fade_t0;
-        int i;
-        if (k >= g_dos_fade_len) { k = g_dos_fade_len; }
-        for (i = 0; i < 768; i++) g_dos_cur[i] = (uint8_t)((int)g_dos_from[i] + ((int)g_dos_to[i] - (int)g_dos_from[i]) * k / g_dos_fade_len);
-        if (k >= g_dos_fade_len) g_dos_fade_len = 0;
-    }
+    } else if (leaving_amp) dos_begin_palette_fade(0, 182);
+
     uint8_t flash[768];
-    const uint8_t *base = g_dos_evals ? g_dos_cur : g_dos_slotpal[0];
-    if (dos_nuke_palette(flash, base, now_ms)) dos_apply_palette(r, flash);
+    if (dos_nuke_palette(flash, g_dos_cur, now_ms)) dos_apply_palette(r, flash);
     else if (fading) dos_apply_palette(r, g_dos_cur);
 }
 static void dos_scene(glr *r, prj_archive *ma, const char *mission)
@@ -4319,7 +4332,8 @@ static void dos_scene(glr *r, prj_archive *ma, const char *mission)
     g_sat_min_y = 0;
     g_sat_max_y = 20000;
     snprintf(name, sizeof name, "%.4sSCN1", mission);
-    g_dos_day = 0; g_dos_group = -1; g_dos_evals = 0; g_dos_band = 0; g_dos_next_eval = 0; g_dos_fade_len = 0; g_dos_t0 = 0;
+    g_dos_day = 0; g_dos_group = -1; g_dos_cycle_updates = 0; g_dos_amp = 0; g_dos_startup_fade = 0;
+    g_dos_band = 0; g_dos_palette_frame = 0; g_dos_next_eval = 0; g_dos_fade_left = 0; g_dos_t0 = 0;
     memset(&g_dos_nuke_palette, 0, sizeof g_dos_nuke_palette);
     memset(g_dos_slot_ok, 0, sizeof g_dos_slot_ok);
     if (bwd_mission_load(ma, name, &bm) == 0) {
@@ -4347,7 +4361,7 @@ static void dos_scene(glr *r, prj_archive *ma, const char *mission)
                     const uint8_t *d = ch->data;
                     const int32_t max_y = (int32_t)(d[36] | d[37] << 8 | d[38] << 16 | (uint32_t)d[39] << 24);
                     const int32_t min_y = (int32_t)(d[40] | d[41] << 8 | d[42] << 16 | (uint32_t)d[43] << 24);
-                    if (max_y > min_y) { g_sat_min_y = min_y; g_sat_max_y = max_y; }
+                    if (max_y || min_y) { g_sat_min_y = min_y; g_sat_max_y = max_y; }
                     g_dos_day = (int32_t)(ch->data[12] | ch->data[13] << 8 | ch->data[14] << 16 | (uint32_t)ch->data[15] << 24);
                     if (ch->size >= 72 && (ch->data[68] | ch->data[69] | ch->data[70] | ch->data[71])) band_off = 1;   /* the band switched off (BLON) */
                 }
@@ -4394,6 +4408,7 @@ static void dos_scene(glr *r, prj_archive *ma, const char *mission)
                                          (double)g_dos_lite[3], (double)g_dos_lite[4], (double)g_dos_lite[5]);
     if (mw2_development_env("MW2_DEBUG_DOS")) fprintf(stderr, "dos: %d textures, band %.0f, day %d, t0 %d\n", g_scene.textures_loaded, (double)g_dos_band, g_dos_day, g_dos_t0);
     if (mw2_development_env("MW2_DEBUG_DOS")) { int s2, q; for (s2 = 0; s2 < 20; s2++) if (g_dos_slot_ok[s2]) { fprintf(stderr, "slot %d:", s2); for (q = 0; q < 256; q++) if (s2 != 17 || g_dos_slotpal[s2][q * 3] != 63 || g_dos_slotpal[s2][q * 3 + 1]) fprintf(stderr, " %02x=%d,%d,%d", q, g_dos_slotpal[s2][q * 3], g_dos_slotpal[s2][q * 3 + 1], g_dos_slotpal[s2][q * 3 + 2]); fprintf(stderr, "\n"); } }
+    for (int i = 0; i < 768; i++) g_dos_cur[i] = g_scene.palette[i / 3][i % 3] >> 2;
     glr_set_dos(r, (const uint8_t (*)[3])g_scene.palette, have_luma ? luma : NULL);
 }
 
@@ -5842,7 +5857,6 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
         g_view->dos_lpos[0] = g_dos_lite[0]; g_view->dos_lpos[1] = g_dos_lite[1]; g_view->dos_lpos[2] = g_dos_lite[2];
         g_view->dos_amb = g_dos_lite[3]; g_view->dos_dir = (int)g_dos_lite[4]; g_view->dos_fogdist = g_dos_lite[5];
         g_view->dos_band = g_dos_band > 0 ? g_dos_band : 0;
-        dos_time_of_day(r, 0);
     }
     if (mw2_development_env("MW2_DUMP_PAL")) { int q; for (q = 0; q < 256; q++) fprintf(stderr, "pal %02x: %d %d %d\n", q, g_scene.palette[q][0], g_scene.palette[q][1], g_scene.palette[q][2]); }
     if (mw2_development_env("MW2_DUMP_SLOTS")) {   /* tests: write the listed texture slots as PPM */
@@ -5873,6 +5887,16 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
             if (g_sim.bld[b].destroyed >= 0 && g_sim.bld[b].destroyed < g_mech.part_count) g_mech.parts[g_sim.bld[b].destroyed].wire_hi = 1;
         }
         glr_set_mech(r, &g_mech, (const uint8_t (*)[3])g_scene.palette, g_scene.slot, camo, clan);
+    }
+    g_fade_level = 1.0f;
+    if (ati == 3 && g_world && g_sim_ok && g_pl_ok && g_pilot && g_hud &&
+        g_dos_slot_ok[0] && !mw2_development_env("MW2_NO_STARTUP")) {
+        /* DOS loads the black PALG slot before the first mission frame. */
+        if (g_dos_slot_ok[16]) memcpy(g_dos_cur, g_dos_slotpal[16], sizeof g_dos_cur);
+        else memset(g_dos_cur, 0, sizeof g_dos_cur);
+        dos_apply_palette(r, g_dos_cur);
+        g_dos_startup_fade = 1;
+        g_fade_level = 0.0f;
     }
     g_have_mech = 1;
     g_camo = camo;
@@ -11585,21 +11609,8 @@ int main(int argc, char **argv)
             lowres_present(g_out_w, g_out_h);
             w = g_out_w; h = g_out_h;
         }
-        if (g_sim_ok && g_world && g_hud && !mw2_development_env("MW2_NO_STARTUP") && (g_tex_kind == 3 || c3d_ti)) {
-            /* the palette fade from black at the mission start (engine 0x10007900 -> 0x100079d0 -> 0x1002b090 ->
-             * 0x1002ad50; DOS 0x15070 -> 0x3eae0 -> 0x3e7d0): the palette starts all black (slot 0x10, 0x1002b0c0); the
-             * time-of-day code skips its first two frames, on the third it fades to the day's palette over 0x16a ticks
-             * (DOS 0x16c) - counted in frames: steps = 0x16a / the last frame's ticks (DAT_1024ab4c) + 0.5, one step per
-             * frame (0x1002acf0 at the frame's end), the whole screen (HUD, cockpit) with it. At 30 fps 2.0 s; DOSBox's slow
-             * first frames give fewer steps (YELLSCN1 9 steps / 1.0 s, TNJ1SCN1 8 / 0.5 s).
-             * DOS look only: in the 3D editions the black start palette goes to the driver's set-palette entries
-             * (0x1002b0c0 -> +0x1c / +0x18 = 0x10005b30 / 0x10005b20, empty in the Glide driver) without touching the
-             * vertex colour (DAT_1024e494) or the flat colours / HUD table (0x1002ac40), and the frame-3 fade targets the
-             * time of day's slot (4 / 0 / 8: DAT_1024e494 off) - so the picture is there from the first frame; the HUD
-             * and flat colours are the start slot's (hud_mission_palette). (Titanium textures keep the fade: not traced) */
-            /* At the original's frame rates (DOS: 10-30 a second) that is 0x16c ticks from the third frame; the port runs it
-             * on the simulation's clock: the same 0x16c ticks (2.0 s) at any frame rate. Counted in frames, a frame shorter
-             * than a tick gave 10 steps - at 144 frames a second the fade was over in 0.07 s (the GBL port's fix) */
+        if (g_sim_ok && g_world && g_hud && g_tex_kind != 3 && c3d_ti && !mw2_development_env("MW2_NO_STARTUP")) {
+            /* Titanium retains its screen fade. DOS uses the VGA palette above. */
             static int frame;
             static int32_t t3;
             float level;

@@ -3979,6 +3979,9 @@ def dos_satellite_keeps_arena_and_training_scenery(c):
     horizontal = count_px(training.shots['map'], dark, (168 / 640, 294 / 480, 260 / 640, 305 / 480))
     c(vertical > 1250 and horizontal > 880, 'the Cadet Training ramps remain visible as neutral scenery',
       str((vertical, horizontal)))
+    platform = count_px(training.shots['map'], lambda r, g, b: (r == 77) & (g == 77) & (b == 77),
+                        (115 / 640, 280 / 480, 140 / 640, 320 / 480))
+    c(platform >= 950, 'the training platform uses the DOS shade from the authored reversed altitude range', str(platform))
 
 
 @sequence
@@ -4372,6 +4375,54 @@ def tod_hud_palette_dos(c):
     r = c.run(secs=29, env={'MW2_TEST_TOD_START': '1740'}, dump='/1', dos_look=True)
     a, b = r.at(8).get('hudc13'), r.at(28).get('hudc13')
     c(a == 0x008e00 and b == 0x009e00, 'the HUD follows the palette: dawn -> day', 'c13 %06x -> %06x' % (a or 0, b or 0))
+
+
+@sequence
+def dos_startup_vga_palette(c):
+    """The Umber Wall startup uses the recorded DOS VGA palette steps."""
+    from PIL import Image
+
+    samples = [(196, (0, 0, 0)), (210, (4, 0, 0)), (280, (32, 8, 4)),
+               (350, (60, 20, 12)), (560, (150, 48, 32))]
+    # Capture starts from the clock before the current simulation update.
+    shots = [((tick - 21) / 182, str(tick)) for tick, _ in samples]
+    frames = ' '.join(map(str, range(168, 603, 14)))
+    run = c.run('', secs=3.3, throttle=0, mission='UMBESCN1', dos_look=True, size='640x480',
+                shots=shots, dump=','.join(str(t) for t, _ in shots), env={'MW2_TEST_FRAME_TICKS': frames})
+    for index, (tick, expected) in enumerate(samples):
+        state = run.tag(f'at{index}') or {}
+        c(state.get('now', -1) * 182 // 1000 == tick, f'cockpit captured at DOS tick {tick}')
+        with Image.open(run.shots[str(tick)]) as image:
+            colour = image.getpixel((500, 245))
+        c(colour == expected, f'ground palette at DOS tick {tick}', str(colour))
+
+
+@sequence
+def dos_umber_wall_dawn_fade(c):
+    """DOS starts the ten-second palette schedule after two updates and rechecks dawn after amplification."""
+    from PIL import Image
+
+    frames = ' '.join(map(str, range(168, 2535, 14)))
+    cases = (
+        ('_dawn', [(12.4, 'f3')], [(2338, (150, 48, 32)), (2464, (150, 48, 32)), (2506, (146, 48, 32))]),
+        ('_amplification', [(1505 / 182, 'f3'), (1701 / 182, 'l'), (2093 / 182, 'l')],
+         [(1806, (97, 73, 36)), (2002, (48, 97, 40)), (2170, (69, 81, 40)),
+          (2254, (105, 56, 32)), (2338, (125, 40, 28))]),
+    )
+    for name, keys, samples in cases:
+        # The capture trigger reads the harness clock before the current update
+        # is added. Use the midpoint before the preceding recorded frame.
+        shots = [((tick - 21) / 182, str(tick)) for tick, _ in samples]
+        run = c.run(name, secs=14, throttle=0, mission='UMBESCN1', dos_look=True, size='640x480',
+                    keys=keys, shots=shots, dump=','.join(str(t) for t, _ in shots),
+                    env={'MW2_TEST_FRAME_TICKS': frames})
+        for index, (tick, expected) in enumerate(samples):
+            state = run.tag(f'at{index}') or {}
+            c(state.get('now', -1) * 182 // 1000 == tick and state.get('satmap') == 1,
+              f'Satellite View is active at DOS tick {tick}')
+            with Image.open(run.shots[str(tick)]) as image:
+                colour = image.getpixel((500, 245))
+            c(colour == expected, f'ground palette at DOS tick {tick}', str(colour))
 
 
 @sequence

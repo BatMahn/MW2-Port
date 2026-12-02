@@ -317,8 +317,33 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   map altitude (0x3e1de). The view cone includes the first pixel of both lines. At 640 × 480
   OpenGL and Vulkan match DOS in 307,133 of 307,200 pixels on the first Wolf Trial,
   307,134 on the second, and all 307,200 on the first at 500 m.
+- The DOS planet loader keeps the PLNT altitude pair whenever either entry is set
+  (0x4e6ca). Cadet Training supplies 0 and 40,000 cm. The overhead shade routine
+  divides by the signed span before it clamps the palette ramp (0x12790). At 500 m
+  the recorded Jade Falcon training platform's face is 4,500 cm high. DOS uses
+  palette index 0xce there, with a shifted base of 39,000 cm and a span of −39,000 cm.
+  The port now uses that authored range. The paired viewport capture matches 98.82%
+  of pixels with instruments hidden, up from 95.73%. The matching Wolf lesson capture
+  also reaches 98.82%. At the default map range, paired captures improve to 98.61%
+  in configured Colby Instant Action, 98.26% in Puce and 99.61% in Temper Edge.
 - DOS palette fades refresh only HUD sprites that are actually drawn, and unchanged palette data skips the world
   texture-table upload. The palette and vision sequences passed. The performance comparison used software OpenGL.
+- DOS starts its time-of-day checks after the first two updates (0x14f80). At Umber Wall's
+  recorded 14-tick cadence, the first check runs at tick 196 and the next starts the
+  195-frame dawn fade at tick 2016. Fade length comes from the trigger frame's tick count
+  (0x3e7d0). Each simulation update adds one step of the signed VGA palette delta (0x63b50).
+  Light Amplification begins before that update's palette step. Turning it off rechecks
+  the current time of day and starts the return fade on the following update.
+  The port matches all 768 palette components in 59 recorded dawn updates and all 26
+  updates from turning Light Amplification on and off. The VGA trace confirms the dawn
+  palette change at tick 2478. The DOSBox screenshot taken at that boundary still shows
+  the previous palette.
+- DOS mission startup loads PALG slot 16 before fading to the first time-of-day palette
+  over 364 ticks at the trigger frame's cadence. In the paired Umber Wall replay, the port
+  matches all 768 components of each of the 26 VGA palette writes from ticks 210 to 560.
+  The DOSBox screenshots at ticks 420 and 490 still show the preceding palette, while
+  the VGA trace records the new values. The cockpit replay also checks ground colors
+  from the black frame at tick 196 through the full palette at tick 560.
 - Aquiline Fire's wreck in AQUAARE2 uses a colour task on the S_1DUMMY model for the wing light.
   The VCDDROPX debris record has five WTB objects marked 0x2000. Its destruction now launches five independently
   moving fragments and four small chunks. The mission's wreck is named Hermione in the GT record.

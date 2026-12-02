@@ -1,8 +1,11 @@
 # Changelog
 
-## Unreleased
+## v2.33 (2026-12-02)
 
-- **Release workflow.** Allow maintainers to start the package builds manually for an existing version tag if GitHub does not queue its tag-push run.
+- **DOS mission startup.** Use the mission's VGA palette for the fade from black. The cockpit and terrain take their colors from the same palette, which advances on simulation updates independently of display refresh. All 26 startup palette updates in the recorded Umber Wall replay match DOS.
+- **DOS day and night lighting.** Start time-of-day checks after the first two simulation updates and use the original signed palette steps. Light Amplification suspends the cycle. Turning it off immediately checks the current time of day and fades back to the appropriate palette. In paired Umber Wall replays, all 59 sampled dawn updates and all 26 Light Amplification updates match the original VGA palette.
+- **DOS Satellite View terrain shading.** Honor the altitude ranges authored in the planet data, including reversed ranges. This restores the original overhead shading on the Cadet Training platforms and improves the paired captures for Colby, Puce, and Temper Edge.
+- **Release packages.** Build both Windows editions with development switches disabled. Packaging checks the executables and bundled SDL DLLs for debug directories, debug sections, and COFF symbol tables. Maintainers can also start the package builds manually for an existing version tag.
 
 ## v2.32 (2026-12-02)
 
