@@ -2915,6 +2915,62 @@ def command_panels(c):
 
 
 @sequence
+def umber_gunship_target_display(c):
+    """Both Umber Wall gunship models stay centred at their posed flight height."""
+    from PIL import Image
+    for actor in (5, 6):
+        run = c.run('_%d' % actor, secs=3, mission='UMBESCN1', dos_look=True, nostart=True, size='640x480',
+                    shots=[(1.25, 'early'), (2.5, 'late')],
+                    env={'MW2_TEST_TARGET': str(actor), 'MW2_TEST_AIM': '%d,48000,0' % actor})
+        for shot in ('early', 'late'):
+            with Image.open(run.shots[shot]) as image:
+                crop = image.crop((21, 350, 122, 428))
+                pixels = crop.load()
+                blue = [(x, y) for y in range(crop.height) for x in range(crop.width)
+                        if pixels[x, y][0] < 60 and pixels[x, y][1] < 100 and pixels[x, y][2] > 150]
+            inside = bool(blue) and all(5 < x < 95 and 15 < y < 64 for x, y in blue)
+            c(len(blue) >= 80 and inside, 'gunship %d remains inside the display (%s)' % (actor, shot),
+              '%d blue pixels, inside=%s' % (len(blue), inside))
+
+
+@sequence
+def umber_hovertrain_running_lights(c):
+    """The driver's carriage carries two point lights with opposite colour phases."""
+    from PIL import Image
+    run = c.run(secs=1.1, mission='UMBESCN1', dos_look=True, nostart=True, size='640x480',
+                shots=[(0.4, 'blue_left'), (0.82, 'red_left')],
+                env={'MW2_START': '2000,22500', 'MW2_START_HEADING': '0', 'MW2_RENDER': '640x480'})
+    reds = {(125, 0, 0), (211, 0, 0), (255, 24, 24)}
+    blues = {(0, 0, 199), (0, 48, 215), (0, 85, 223)}
+    for shot, colours in [('blue_left', (blues, reds)), ('red_left', (reds, blues))]:
+        with Image.open(run.shots[shot]) as image:
+            counts = [sum(count for count, colour in image.crop((left, 235, right, 270)).getcolors(2048)
+                          if colour in palette)
+                      for (left, right), palette in zip(((230, 280), (365, 410)), colours)]
+        c(all(1 <= n <= 6 for n in counts), 'both small lights are visible and swap colour', '%s %s' % (shot, counts))
+
+
+@sequence
+def umber_stormcrow_keeps_convoy_order(c):
+    """Incoming fire leaves the Umber Wall Stormcrow on its convoy assignment."""
+    env = {'MW2_TEST_NODE_OK': '2:4:2', 'MW2_AI_TRACE': '2', 'MW2_TEST_AIM': '2,3600,0',
+           'MW2_TEST_TARGET': '2', 'MW2_TEST_WATCH': '0.1:2'}
+    setup = dict(secs=7, mission='UMBESCN1', dos_look=True, nostart=True, env=env)
+    control = c.run('_control', **setup)
+    attacked = c.run('_hit', keys=[(4, 'space')], hold=[(4, 6, 'space')], **setup)
+    c(attacked.at(6)['a_health'] < control.at(6)['a_health'],
+      "the player's shots damage the Stormcrow", str(attacked.at(6)['a_health']))
+    def assignment(run):
+        return [(time, state, twist, target) for time, state, twist, target in re.findall(
+            r'^ai (\d+\.\d+)s actor 2 (\w+) man .*?twist [^>]+>(\S+).*? tgt (-?\d+) ', run.out, re.M)
+                if 4.1 <= float(time) < 6]
+    expected = assignment(control)
+    actual = assignment(attacked)
+    c(len(expected) >= 3 and all(state == 'target' for _, state, _, _ in expected) and actual == expected,
+      'damage leaves the active convoy assignment and aim unchanged', str(actual))
+
+
+@sequence
 def target_viewer_camera(c):
     """the target viewer's model (DOS 0x30220 -> 0x28810(7, 0x20000, camera, object); 3Dfx 0x10021300 -> 0x1001bc50): a
     perspective view from 3 x the target's radius back along the player's bearing, level at the target's point, zoom 2

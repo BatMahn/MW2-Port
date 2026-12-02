@@ -4,12 +4,13 @@ A native reimplementation of MechWarrior 2: 31st Century Combat, rebuilt module 
 MW2.EXE / MW2SHELL.EXE and the 3D editions' combat DLLs. The port builds on macOS, Linux and Windows, with a 32-bit
 legacy build for Windows XP-era PCs. You need your own copy of the game. [Game folder setup](FOLDER_SETUP.md)
 
-## Status (v2.4)
+## Status
 
 Both single-player campaigns, Cadet Training and Instant Action are playable on macOS, Linux and Windows. GitHub Actions
-builds tagged releases for Apple Silicon macOS, Linux x86-64, Fedora x86-64, Windows x64, and legacy Windows x86.
-The classic PowerPC Mac build is **alpha** and has had limited testing on real hardware. v2.4 packages compile out
-development switches, scripted test input and routine diagnostic logging. [Changelog](CHANGELOG.md#v24)
+builds tagged releases for Apple Silicon macOS, Linux x86-64 and AArch64, Fedora x86-64, Windows x64, and legacy Windows x86.
+The classic PowerPC Mac build is **alpha** and has had limited testing on real hardware. Release packages compile out
+development switches, scripted test input and routine diagnostic logging.
+[Latest release](https://github.com/BatMahn/MW2-Port/releases/latest) · [Changelog](CHANGELOG.md)
 
 - **Shell:** clan halls, both campaigns, Instant Action, Cadet Training, Mech Lab, Combat Variables, Cockpit Controls,
   Hall of Honor, the roster and both clans' Archives. The pilot-name easter-egg mechs (Elemental, Tarantula, Battle

@@ -3525,10 +3525,14 @@ void msim_step(msim *s, int32_t dt_ms)
         if (msim_dos_int) v.dos_clock = msim_dos_frame_ticks(0, s->now);
         v.twist_limit = s->twist_limit ? s->twist_limit[i] : 90.0f;
         v.self_x = (float)ac->mech.origin[0]; v.self_z = (float)ac->mech.origin[2];
+        /* Umber Wall's escort attacker keeps its scenario assignment under fire. */
+        const int hold_umber_order = strcasecmp(s->scene, "UMBESCN1") == 0 &&
+                                     strcasecmp(ac->group, "UMBEENS2") == 0 &&
+                                     strcasecmp(ac->skel, "STRMCROW") == 0;
         /* the attacker reaction (0x10012520, at the start of every rule pass unless lock bit 1): a live unit of another
          * alliance attacking this one (state 3 with this one as its target - the player only while firing at an
          * alliance-1 target, 0x10011c50 -> 0x10014110) makes this one target it */
-        if (s->ai_focus && s->ai_who && !bone_machine_turret_guard(s, ac->table) &&
+        if (s->ai_focus && s->ai_who && !hold_umber_order && !bone_machine_turret_guard(s, ac->table) &&
             !(s->cmd && s->cmd[i]) && !(in_star ? cur >= 0 && s->logic.tables[ac->table].nodes[cur].lock == 2 : (m->lock_bits & 1))) {
             int self_al = ac->friendly ? 0 : ac->alliance, att = -2, q3;
             /* the player is "attacking" a unit only once one of its shots has HIT it (shots.c -> RecordAttack 0x10014110:
@@ -3574,7 +3578,7 @@ void msim_step(msim *s, int32_t dt_ms)
                                 s->bld[MSIM_THING_OF(who)].intact == s->dos_thing0_part;
             v.enemy_x = ex; v.enemy_z = ez; v.enemy_heading = ef; v.enemy_height = ey - s->units[i].ground;   /* against my own height above my ground */
         }
-        if (s->provoked && s->provoked[i] > 0) {   /* MW2_PROVOKE=1 only (a port option, off by default) */
+        if (!hold_umber_order && s->provoked && s->provoked[i] > 0) {   /* MW2_PROVOKE=1 only (a port option, off by default) */
             ai_mind *pm = &s->minds[i];
             v.provoked = 1; s->provoked[i] -= dt;
             /* turn on the attacker: the engine's provoked mechs take the attacker as their target and attack (0x10014110

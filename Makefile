@@ -125,10 +125,18 @@ build/.mw2-build-mode: force-build-mode
 .PHONY: force-build-mode
 mw2 mw2shell glview mapview build/glview_gl12: build/.mw2-build-mode
 
-# Windows: the exe's icon and version information
-build/mw2res.o: packaging/windows/mw2port.rc packaging/windows/mw2port.ico
+# Windows: the exe's icon and version information. Tagged checkouts use the release tag.
+MW2_TAG := $(shell git describe --tags --exact-match --match 'v[0-9]*' HEAD 2>/dev/null)
+MW2_VERSION ?= $(if $(MW2_TAG),$(patsubst v%,%,$(MW2_TAG)),0.0.0)
+mw2_version_parts = $(subst ., ,$(MW2_VERSION)) 0 0 0 0
+build/mw2version.h: force-build-mode
 	@mkdir -p build
-	$(WINDRES) -I packaging/windows $< -O coff -o $@
+	@printf '#define MW2_VERSION_STRING "%s"\n#define MW2_VERSION_NUMBERS %s,%s,%s,%s\n' \
+	    '$(MW2_VERSION)' $(foreach n,1 2 3 4,$(word $(n),$(mw2_version_parts))) > $@.tmp
+	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
+
+build/mw2res.o: packaging/windows/mw2port.rc packaging/windows/mw2port.ico build/mw2version.h
+	$(WINDRES) -I packaging/windows -I build $< -O coff -o $@
 
 build/miniaudio.o: third_party/miniaudio.c third_party/miniaudio.h build/.mw2-build-mode
 	@mkdir -p build

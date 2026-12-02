@@ -378,8 +378,10 @@ static int world3d_append_chunks(prj_archive *a, const char *record, const bwd_c
         if (!nodes[i].present) continue;
         out->node_count++;
         if (prj_read(a, poly_type, nodes[i].model, &mr) != PRJ_OK) continue;
-        int dummy = strcasecmp(mr.name, "DUMMY") == 0;
-        if ((dummy && !nodes[i].thing && !(with_damaged && nodes[i].destroyed_variant)) || (strncasecmp(mr.name, "S_1DUMMY", 8) == 0 && !nodes[i].colour_task) || mr.size == 0 ||
+        const int dummy = strcasecmp(mr.name, "DUMMY") == 0;
+        /* A colour task can turn DUMMY's single vertex into a running light. */
+        const int plain_dummy = dummy && !nodes[i].colour_task;
+        if ((plain_dummy && !nodes[i].thing && !(with_damaged && nodes[i].destroyed_variant)) || (strncasecmp(mr.name, "S_1DUMMY", 8) == 0 && !nodes[i].colour_task) || mr.size == 0 ||
             (!with_damaged && strncasecmp(mr.name, "SA", 2) == 0)) { prj_record_free(&mr); continue; }
         if (wpos(nodes, i, pos, &yaw, 0) != 0) { prj_record_free(&mr); continue; }
         p = realloc(out->parts, (size_t)(out->part_count + 1) * sizeof *p);
@@ -407,7 +409,7 @@ static int world3d_append_chunks(prj_archive *a, const char *record, const bwd_c
         p->facing = (nodes[i].objtype & 0xf0) == 0x10 || (nodes[i].objtype & 0xf0) == 0x60;   /* (see mech3d.h) */
         p->sparse = (nodes[i].objtype & 0xf0) == 0xc0;
         if (p->sparse && world3d_density_low) p->hidden = 1;
-        if (!dummy && wtb_parse(mr.data, mr.size, &p->model) != 0) { prj_record_free(&mr); continue; }
+        if (!plain_dummy && wtb_parse(mr.data, mr.size, &p->model) != 0) { prj_record_free(&mr); continue; }
         prj_record_free(&mr);
         {   /* the OBJ scale (payload +6, three i32, whole units; 0 counts as 1): the engine builds each world object's model
              * with its vertices multiplied by it (3Dfx 0x10025450 -> 0x100420b0, then 0x10042140 loads each vertex as x scale + offset;

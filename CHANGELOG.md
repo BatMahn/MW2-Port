@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.31 (2026-12-02)
+
+- **Umber Wall.** Centre the gunships in the target display using their posed models. Render the two alternating red and blue point lights on the first Hovertrain carriage. Keep the Stormcrow on its assigned mission when it takes fire.
+- **Release metadata.** Use the release tag for Windows and macOS binary versions. Replace the stale v2.4 status label in the README with a link to the latest release. Check the version resource in both Windows packages and install only the cross-compiler for each package’s architecture.
+
 ## v2.30 (2026-12-02)
 
 - **DOS renderer on Adreno.** Make indexed texture and palette samples explicit and skip unused mipmaps on DOS models and effects. Shade damaged textured parts from the same palette without breaking up their draw batches. Use the lighter world shader for smoke and explosions. On Adreno X1 with Mesa Turnip, DOS uses hardware-interpolated shades with palette dithering at all preset resolutions. The **Native Exact** setting still selects the original scanline path and can trigger a driver reset on that GPU.
