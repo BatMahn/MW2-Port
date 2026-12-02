@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Release workflow.** Allow maintainers to start the package builds manually for an existing version tag if GitHub does not queue its tag-push run.
+
 ## v2.32 (2026-12-02)
 
 - **Mission debrief and Aftermath.** Restore the original introduction and closing text, separate objective time, type, description and status columns, and show DNF for unfinished objectives. Display direct and total ’Mech and vehicle kills, including zero counts. Preserve the full final objective caption in Pyre Light. Missions with an Aftermath story now open it on a separate scrollable page with Exit on the left.
