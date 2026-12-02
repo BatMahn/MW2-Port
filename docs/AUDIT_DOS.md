@@ -233,10 +233,12 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   the original inclusive spans (0x59e77). A 640 × 480 replay with the stock Timber Wolf checks the resulting fin pixels.
 - The selected Falcon Nova's target view now uses the DOS angle table, integer projection and solid palette pixels.
   In the captured wireframe crop, the overlap divided by the union of the original and port blue pixels rose from
-  34% to 92%. This is a matched pose comparison, and some hidden-edge coverage still differs.
+  34% to 92% in that earlier comparison.
 - The target display also uses the original face rejection, depth ordering, inclusive flat spans and 32-bit line
-  fractions. A separate paired Falcon Firemoth capture at 640 × 480 matches 826 of 827 original blue wireframe pixels
-  with zero extra pixels.
+  fractions. The executable queues a shape before its children, visiting the newest child first (0x3d200).
+  This gives the depth sorter the original input order for tied faces. A paired Falcon Firemoth capture at
+  640 × 480 now matches the entire target-display interior byte for byte, including all 827 blue wireframe pixels.
+  The Nova interior at the same resolution also matches, including all 920 wireframe pixels.
 
 ### Drive, audio and missile follow-up
 
@@ -245,7 +247,22 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   velocity across the heading after a collision.
 - DOS positional audio uses the original integer 3D range calculation (0x2ab60), whole-metre gain and rounded tick
   delay (0x40bc0), and signed sine pan (0x40d10). A differential check matched all 3,954 vectors, including the range
-  cutoff, cockpit half volume and vertical-only vectors.
+  cutoff, cockpit half volume and vertical-only vectors. NPC jump jets use the last authored nozzle (0x28ae0).
+  In an irregular-cadence Temper Edge replay the nozzle is 50,015 cm away at tick 10842 and 49,783 cm at
+  10863. The sound starts using the shared RNG at the second update and matches the original delay and pan.
+  The player's Nova requests the cue on all 16 powered updates in the Bronze Anvil jump replay. Its last nozzle
+  is (-611, -384, 29) cm relative to the cockpit, with a four-tick propagation delay. The low-fuel warning replaces the jet cue when the countdown crosses 455 ticks (0x28b77).
+- DOS uses the reflected vertical speed after a collision forces the feet to the ground (0x271f1 and 0x273db).
+  In Temper Edge, the upward reflection at tick 12039 settles the mech without a landing sound. The old extra
+  cue shifted the shared random cursor. The irregular replay now matches 2,061 draws before the next difference.
+- An upward rebound that meets the floor again removes the detached limb from the collision lists (0x2b9e0).
+  The visible part remains for its original lifetime. In the irregular Amethyst replay the enemy can now fire
+  past the detached arm. The extended capture matches all 1,767 draws through tick 11483.
+- DOS retains the player and torso flags on a lethal impact (0x50a80). On the irregular-cadence
+  Golden Spade replay, the missile at tick 6110 uses the cockpit burst, which the effect pool refuses.
+  The wreck explosion supplies the sound. All 2,733 recorded draws match through the mission result with the default
+  capture's digital driver unavailable. A separate run with the DOS Sound Blaster driver loaded also matches all
+  2,175 draws through its ending, including the ambient sound updates.
 - DOS player weapon dispatch (0x27836) uses the prior frame's missile lock before the update (0x27a55).
   The sequence test fires on the lock acquisition frame and on the next frame. The first volley flies unguided
   and the next homes.
@@ -285,7 +302,21 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
 - The DOS satellite background uses palette entry 0xef from the current cockpit palette. Aquiline Fire,
   Pyre Light and Flame Tongue were checked. The 3D map uses the currently installed renderer's ground texture
   average. Destroyed structures and their children draw solid black on the map. The Silver Staff Chemical Plant
-  draws in blue throughout the left target display.
+  draws in blue throughout the left target display. DOS interpolates per-vertex palette indices
+  across terrain and scenery (0x12690). Its altitude range comes from PLNT, with the lower
+  limit shifted down by 10 m (0x11632). At 640 × 480 the apron uses RGB (4, 4, 8) in the
+  first Wolf Trial and (8, 8, 12) in the second. Centring on the placed cockpit eye (0x119e7)
+  also aligns the walls. The overhead camera runs the normal DOS scenery detail selector
+  with scale 2.0 (0x12c20 and 0x3cda0). At the 1 km map range it selects each hill's coarser
+  WTB mesh. At 500 m it selects the finer mesh. The 16.16 scanlines preserve the original
+  two-pixel shade step and alternating dither (0x59e77). DOS draws the view-cone lines behind the compass lettering.
+  The overhead camera rounds horizontally and truncates the north offset to two-centimetre
+  view units before projecting to pixels (0x3dd5c and 0x12ff0).
+  This aligns the first Wolf Trial's wall with its apron. DOS paints the overlapping wall polygons
+  from their farthest corners and tests their face normals against the camera at the current
+  map altitude (0x3e1de). The view cone includes the first pixel of both lines. At 640 × 480
+  OpenGL and Vulkan match DOS in 307,133 of 307,200 pixels on the first Wolf Trial,
+  307,134 on the second, and all 307,200 on the first at 500 m.
 - DOS palette fades refresh only HUD sprites that are actually drawn, and unchanged palette data skips the world
   texture-table upload. The palette and vision sequences passed. The performance comparison used software OpenGL.
 - Aquiline Fire's wreck in AQUAARE2 uses a colour task on the S_1DUMMY model for the wing light.
@@ -535,14 +566,13 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
 ### Mission animation order and volley warnings
 
 - The DOSBox traces in HEIDSCN1, TEALSCN1, YELLSCN1, GOLDSCN1, AQUASCN1, CYANSCN1 and
-  PLUMSCN1 show the animated AI units in reverse creation order, then the player joints, scenery
-  and pooled debris. Golden Spade and Aquiline Fire show several mech skeletons in the same frame.
-  The port applies the joint, scenery and pooled debris passes in that order.
+  PLUMSCN1 show the animated AI units in reverse creation order, then the player joints. Golden Spade and Aquiline Fire show several mech skeletons in the same frame.
+  The debris pass follows the unit controllers and precedes the scenery task pass.
 - Blade Splint's helicopter has three circling tasks on one node. The native task list applies
   its three TSK rotations in reverse record order. All three decrement the same node countdown.
   Circling now follows the DOS simulation frame schedule and rounds each movement step to whole
   centimetres. As a result the searchlight discs' cumulative drift depends on the frame schedule.
-- The native debris pass (0x15da2 → 0x2b740 → 0x2b930) rotates active chunks after scenery.
+- The native debris pass (0x15da2 → 0x2b740 → 0x2b930) rotates active chunks before scenery (0x15da7).
   The port seeds pooled chunks from the type-11 XPLO allocations and keeps their countdowns across
   reuse. A replay of the captured input angles, starting matrices and phase matched 9,748 circling
   updates in Blade Splint and 17,295 chunk rotations across Aquiline Fire, Golden Spade and
@@ -626,8 +656,11 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   shared random cursor. Startup cues follow the timer draw and advance the cursor only in range.
   Footstep events survive from the previous animation task until the controller consumes them
   after weapon dispatch (0x27b5d → 0x1f4f0). The player's gait cue uses the sequence then playing.
-  The load-time placement pass leaves DOS sound tasks unstarted. Scenery sound runs with the
-  world tasks before pooled debris.
+  The load-time placement pass leaves DOS sound tasks unstarted. The scenery pass visits each
+  placed object in load order (0x35f90) and runs its newest task first (0x17310). In Bronze Anvil,
+  the parent path has already placed the helicopter inside audible range at tick 168. The dropship's
+  sound task on the moving node reads its position before the path advances. The same ordering
+  preserves the final dropship cue in the driven Firemoth replay.
 
 - The animation comparison ran 66,720 checks across all 38 original animation records. The
   DUMBANIM tracks have a loop flag without a matching marker. The executable returns key `-1`
@@ -802,7 +835,8 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   and bound in 48 of 49 stationary DOS replay openings through tick 3108 (17.1 seconds). The
   v2.27 baseline matched 36. Of 48 completed extended captures, 43 match through tick 6984
   (38.4 seconds) and four match shorter captures. At v2.27 the same set had 26 full matches
-  and four shorter matches. Bone Machine intentionally retains the requested turret and reserve
+  and four shorter matches. At the two-minute recorded cadence, 48 of 49 captures now match
+  every draw through the capture's end. Bone Machine intentionally retains the requested turret and reserve
   guards and differs from its capture. A retry of native `MAR2SCN1` yielded a matching capture
   through tick 3830, where the DOS run hits invalid memory accesses. In Scorching Sand the Jenners now apply the descent jet before
   writing the navigation inputs (0x2251b and 0x2dac0). The paired executable test covers both
@@ -868,7 +902,69 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   (0x21b97). An unassigned star mate gives up a sighting response to the unit under attack
   (0x21bba), and the sighting check uses the range of the target it can actually report
   (0x2238b). Switching targets finishes the old manoeuvre (0x22b05) before choosing a new
-  one. All 1,179 draws match through tick 10993.
+  one. Entering formation rebuilds its temporary waypoint (0x22d16 and 0x235e0), including after a
+  patrol order changes. This removes the stale waypoint and restores the −26° steering demand at
+  tick 16845. A stationary NPC collision retry keeps the existing contact and doubles the
+  rebound (0x1fdc8 and 0x2713b). The patroller reaches the recorded position at tick 16921 and
+  takes the original firing check. The full replay matches 3,623 draws through tick 17852.
+- **Scorching Sand jump attack.** When a Jenner leaves the first phase of manoeuvre 9,
+  DOS picks its weapon (0x2d5de) before rolling for the follow-up manoeuvre (0x2d6a9).
+  The decision at tick 15553 now starts the recorded missile volley. All 1,992 draws
+  match through tick 21823.
+- **Umber Wall gunship altitude.** DOS reads the numeric MGDF reference from the skeleton
+  (0x4f13e and 0x4bb80). AIRCRFTX uses AIRCRFTB's geometry, which puts the centre at 100 m.
+  The gunship clears the roof on its firing check at tick 11829 and fires at tick 11886.
+  Objective reach uses the controller's object centre (0x16190), which also delays
+  an approaching star's order to the recorded update at tick 15439.
+  When the mine assembly fails, DOS creates the detached wrecks in object-table order
+  (0x362d0), so the shovel breaks away before the arms. Its first fragment bounces at
+  tick 16313. The gunship also applies half its aim pitch to the shared sight and weapon
+  pivot (0x27710), putting the pulse impact within 1 cm of (−16865, 4229, 61089).
+  Only the original fragment bounces at tick 16712. All 1,748 draws match through tick 21823.
+- **Rust Heart convoy collision.** The DOS sphere uses the authored vertices (0x37f60).
+  Raising the vehicle's ground details for drawing had raised its collision centre by
+  5 cm. The first pulse now misses the convoy car at tick 20417, and the next pulse hits
+  at tick 20436. All 786 draws match through tick 21823.
+- **Cold Crescent order dependencies.** The DOS script evaluator visits nodes in table order
+  once per update (0x16e80). Three stars receive their attack orders at tick 20588. The
+  third star's dependency becomes ready on the following update at tick 20607. The
+  lead Mad Dog reaches the recorded position at tick 20550. All 273 draws match through
+  tick 21823.
+- **Sable Flame autopilot over a ridge.** The DOS steering controller retains its previous
+  turn demand while airborne with autopilot engaged (0x27d63). The ground-speed controller
+  resumes as the ’Mech descends. The Timber Wolf now matches the recorded positions at
+  ticks 2744 and 4818, including the turn over the ridge. The DOS animation task runs
+  before movement (0x1ace4), playing the landing sound at tick 2884 and the next footstep
+  at 2926. Selecting the Mad Dog requests autopilot disengagement (0x2a065 and 0x27ab4).
+  The player continues along its current heading after the selection. The DOS controller
+  computes the leg demand directly from the steering input (0x27d16), and takes the
+  initial yaw from the placed spawn matrix (0x26890). With a continuous autopilot
+  recording, the position, heading and walk velocity match for 910 updates through
+  tick 16389. The final waypoint releases autopilot after movement (0x24d50) and leaves
+  one queued steering and throttle update (0x24e14). The Timber Wolf coasts to
+  (−46103, 48560), the original stopping point. Player and NPC movement clip against
+  scenery faces in the original fixed point (0x1c510 and 0x1dbd0). In the replay that
+  disengages autopilot, the Timber Wolf's first slope hit leaves it at (−14199, 593, 19045)
+  on tick 12855, measured at the unit centre. The Mad Dog's first impact on the hill leaves
+  it at (−39211, 560, 10698) on tick 12190. It keeps its attack manoeuvre until the
+  original range check on tick 13520. When an attacker interrupts navigation, the range check
+  resolves the current enemy and keeps the waypoint for the return (0x2164f). Popping the
+  temporary target lets the Mad Dog resume steering in the same update (0x22783 and 0x215c4).
+  The port's slope recovery waits while the original controller steers away from the
+  face and when a rule commits an order change. Reaching weapon range keeps the saved
+  navigation point for the attack's return condition at tick 21006. The Mad Dog
+  follows the original collision response at tick 21253, and the third wave still
+  reaches the dome in the regression. All 934 draws match through tick 24749.
+  At tick 24768, DOS plays a footstep for a Mad Dog still beside the slope. The
+  port's recovery has already kept that unit moving, which changes its gait timing.
+- **Bronze Anvil Gauss mount.** Ground vehicles also use convergence pitch at their
+  weapon joint (0x276a9) and half the aim pitch at the sight pivot (0x27710). This puts
+  the Wolf Tank's Gauss launch at (−20903, 346, 285) on tick 1960 and brings the impact
+  debris onto its original bounce update at tick 2506. A moving unit can also kick
+  a detached part out of its path (0x20570 and 0x2bbb0). The Wolf Tank kicks its
+  turret on ticks 8884, 8903 and 8922. The first kick plays KICKCHNK before the
+  laser impact cue. All 3,605 draws match through tick 10993 with Sound Blaster
+  audio enabled.
 - **Plum Wine flank jets.** The controller checks the movement waypoint against the
   torso arc (0x2e335). It checks after avoidance and skips the request once the mech
   finishes turning toward the enemy (0x2d350). This releases the jets on tick 8219.
@@ -880,8 +976,21 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   models (0x4edbb). The repair vehicle contributes no nodes, but its controller
   still takes two from the queue (0x4e540), so the controllers after it drive nodes
   in the next model. Restoring those bindings and the fixed-point aim ray places
-  both missile impacts at their recorded coordinates at tick 10366. All 1,575 draws
-  match through tick 10993.
+  both missile impacts at their recorded coordinates at tick 10366. With irregular
+  updates, the Kit Fox lands on a face boundary at tick 11696. The DOS floor query
+  tests its vertices in whole centimetres (0x1ca00). This finds the floor at 2,664 cm
+  and lets the Kit Fox return to attack on tick 12907. All 2,677 irregular draws match
+  through tick 16404. All 1,575 regular draws
+  match through tick 10993. A separate ground fallback (0x50b75) clips a projectile segment to
+  the floor height sampled at its negative endpoint. Three Taupe missiles now burst at the
+  recorded crossing points, restoring the debris bounces on tick 11069. The longer replay matches
+  1,997 draws through the next Gauss impact. The DropShip controller's eye sits at its flight
+  altitude (0x532c0). Using that position to aim the next model's joint restores the Gauss
+  muzzle to (−27557, 2830, 9382) cm at tick 12019 and the bounce at tick 13273. DOS reads the
+  slope threshold from the planet record (0x4e6e6). On Temper Edge the setting is 1.0, so a
+  carried slope normal adds no drag on the flat approach. The repair vehicle settles at the
+  recorded point and the grazing missile bursts at (4493, 0, 19839) on tick 16085.
+  All 3,538 draws match through tick 21823.
 - **DOS debriefing records.** Paired ejections in Pyre Light and Cadet Training report the
   failure at 15 seconds. `MW2MSN.CFG` now records the resolution time and leaves it at −1
   on an early exit. In the successful Cadet Training replay, the same throttle preset and
@@ -924,7 +1033,10 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   building stops contributing its cached collision box during the update that destroys it.
   The segment through a flat pavement uses its authored height for collision (0x1ea20),
   so the pursuer remains at ground level and its later shot hits the recorded point. All
-  2,018 draws match through tick 10993.
+  2,018 draws match through tick 10993. DOS rounds the local bounding centre down before
+  transforming it into the world (0x37f60). This restores the Kit Fox's pitch demand at
+  tick 13805 and both bounces from the Gauss impact at tick 14071. The extended capture
+  matches all 4,465 draws through tick 21823.
 - **Live AI warning timing.** The full DOS weapon dispatch loop at `0x52080` matches the port
   when an AI changes targets and starts a second LRM volley while its first is still active.
   Each release retains its slot's original homing reference, and the second warning uses the

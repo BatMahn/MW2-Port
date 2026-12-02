@@ -30,12 +30,14 @@
 #endif
 #include "rb.h"           /* the render backend (SDL_GPU, or OpenGL 1.2 in the RB=gl12 build) */
 #include "rb_shaders.h"
+#include "dos_raster.h"
 #include "sdlcompat.h"   /* SDL3 (SDL2 in the legacy build: SDL=2) */
 #if !defined(SDL_MAIN_HANDLED) && defined(MW2_SDL2)
 #include <SDL_main.h>
 #elif !defined(SDL_MAIN_HANDLED)
 #include <SDL3/SDL_main.h>   /* glview on its own; in mw2 the shell has the entry point (built with SDL_MAIN_HANDLED) */
 #endif
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -237,6 +239,7 @@ static int       g_reset_inputs;   /* RESET_INPUTS (/): the reset sinks set for 
 #define g_radar_i g_radar_ri[g_radar_mode]
 static hud_sprite g_hs_rgp[3], g_hs_rtgp[3], g_hs_rtgt[3], g_hs_rtof[3], g_hs_ruser, g_hs_rnp[2], g_hs_rtnp[2];   /* radar sprites, side F / E / N */
 static int       g_autopilot;   /* a: TOGGLE_AUTOPILOT (engine 0x10015c00) */
+static int       g_dos_nav_stop;   /* final waypoint leaves one more turning update */
 static float     g_ap_turn;   /* the autopilot's turn input (+0xc, of 1024) */
 static int       g_ap_avoiding;   /* +0x17e: the avoidance (0x2db80) steered last time - its throttle is undone when it lets go */
 static float     g_ap_saved_thr;  /* +0x17a: the pilot's throttle saved by the autopilot while the avoidance is idle */
@@ -2335,6 +2338,24 @@ static void scene_anim(glr *r)
         }
     }
 }
+/* 0x3e1de tests the original face normal at its first vertex. */
+static int dos_front_face(const wtb_object *obj, const wtb_poly *poly, const float posed[][3], const float eye[3])
+{
+    int corners[3], indices[3] = {0};
+    glr_dos_normal_corners(obj, poly, &corners[0], &corners[1], &corners[2]);
+    for (int k = 0; k < 3; k++)
+        for (int i = 0; i < poly->n; i++)
+            if (poly->idx[i] == corners[k]) { indices[k] = i; break; }
+    const float *a = posed[indices[0]], *b = posed[indices[1]], *c = posed[indices[2]];
+    double e1[3], e2[3], dot = 0.0;
+    for (int i = 0; i < 3; i++) { e1[i] = b[i] - a[i]; e2[i] = c[i] - a[i]; }
+    for (int i = 0; i < 3; i++) {
+        int j = (i + 1) % 3, k = (i + 2) % 3;
+        dot += (e1[j] * e2[k] - e1[k] * e2[j]) * (posed[0][i] - eye[i]);
+    }
+    return dot > 0.0;
+}
+
 /* The satellite view (F3, cockpit view 4: engine 0x10003620 DrawMapView with the hooks 0x100040b0 / 0x10004100 /
  * 0x100042e0) is not the 3D picture from above: a map drawn from the scene's polygons, straight down, north up, the
  * view's width the range. The view is wiped to the ground colour (0xef: the ground texture's average colour,
@@ -2347,11 +2368,18 @@ static void scene_anim(glr *r)
  *  - types 0x10 / 0x20 / 0x60 (fire and smoke cards, effects): as they are - their bitmaps;
  *  - the rest (terrain and plain objects): the face's colour group ((colour & 0xf00) >> 4; a textured face's [10] 0xf0)
  *    shaded by height, group | 16 x height / 6400 clamped to 0..15 (0x10004440: g_mapShadeRange 0x1900, base 0) -
- *    per vertex in the 3D editions (Gouraud), flat here per polygon at its mean height.
+ *    flat here for the 3D editions. DOS uses the PLNT altitude range and
+ *    interpolates the palette indices between vertices (0x12690 and 0x12790).
  * Types 0x30 / 0x70 are skipped (0x100040b0), as are destroyed units. Drawn by the HUD's 2D primitives, lowest first. */
 static const int SAT_COL[13] = {0xe, 0xa, 0x6, 0xf, 0xb, 0xf5, 0x2, 0x3, 0xf9, 0xff, 0xf0, 0x1, 0x2};
 enum { SAT_SHADED = -1, SAT_BITMAP = -2, SAT_SILHOUETTE = -3, SAT_OUTLINE = -4 };
-typedef struct { float y; int part_src, part; int side_col; int poly; } sat_item;   /* poly -1 for a card; side_col is a mode or palette index */
+typedef struct {
+    const wtb_object *object;
+    float y;
+    int part_src, part;
+    int side_col;   /* a mode or palette index */
+    int poly;       /* -1 for a card */
+} sat_item;
 /* a part's vertex in the world (as msim's part_vertex) */
 static void sat_vertex(const mech3d_part *p, const wtb_vertex *v, float out[3])
 {
@@ -2370,6 +2398,34 @@ static void sat_vertex(const mech3d_part *p, const wtb_vertex *v, float out[3])
 static const mech3d *sat_src(int k)   /* -2 the world, -1 the player's mech, else unit k */
 {
     return k == -2 ? g_sim.world : k == -1 ? &g_pl : &g_actors[k].mech;
+}
+
+/* The original overhead camera uses a depth of range minus the model's
+ * centre height and a 2.0 detail scale (0x12c20 and 0x3cda0). */
+static const wtb_object *sat_dos_scenery(const mech3d_part *part, int range)
+{
+    const wtb_model *model = &part->model;
+    const wtb_object *first = &model->objects[0];
+    if (model->extended || model->object_count < 2 || first->vert_count <= 0) return first;
+    if (wtb_dos_lod_distance(first) <= 0) return first;
+    int32_t low = first->verts[0].y, high = low;
+    for (int i = 1; i < first->vert_count; i++) {
+        const int32_t y = first->verts[i].y;
+        if (y < low) low = y;
+        if (y > high) high = y;
+    }
+    const int64_t depth = (int64_t)range - part->pos[1] - (((int64_t)low + high) >> 1);
+    int nearest = 0, selected = -1, minimum = INT_MAX, threshold = -1;
+    for (int i = 0; i < model->object_count; i++) {
+        const int distance = wtb_dos_lod_distance(&model->objects[i]);
+        if (distance < 0) return first;
+        if (distance < minimum) { nearest = i; minimum = distance; }
+        if (2 * (int64_t)distance <= depth && distance >= threshold) {
+            selected = i;
+            threshold = distance;
+        }
+    }
+    return &model->objects[minimum == 0 || selected < 0 ? nearest : selected];
 }
 static int sat_sky_root(void)
 {
@@ -2454,20 +2510,144 @@ static const texture *sat_poly_texture(const wtb_poly *q)
 }
 static int sat_cmp(const void *a, const void *b)
 {
-    const float d = ((const sat_item *)a)->y - ((const sat_item *)b)->y;
-    return d < 0 ? -1 : d > 0 ? 1 : 0;
+    const sat_item *left = a, *right = b;
+    if (left->y < right->y) return -1;
+    if (left->y > right->y) return 1;
+    if (left->part_src != right->part_src) return left->part_src - right->part_src;
+    if (left->part != right->part) return left->part - right->part;
+    return left->poly - right->poly;
 }
-static void sat_draw(int w, int h)
+static int32_t g_sat_min_y, g_sat_max_y = 20000;
+static struct {
+    hud_sprite sprite;
+    uint32_t *pixels, palette[256];
+    float colours[256][4];
+    size_t capacity;
+    const mech3d_part *world;
+    int x, z, range, count, now;
+} g_sat_ground;
+
+static int sat_dos_shade(float height)
+{
+    const int64_t min = (int64_t)g_sat_min_y - 1000;
+    const int64_t span = g_sat_max_y - min;
+    const int64_t rise = (int64_t)lroundf(height) - min;
+    if (rise <= 0) return 0;
+    if (rise >= span) return 15;
+    const int shade = (int)((rise * 65536 / span * 16 + 32768) >> 16);
+    return shade > 15 ? 15 : shade;
+}
+
+static void sat_dos_fill(int vertices[][2], const int *shade, int n, int left, int width, int height)
+{
+    int top = 0, bottom = vertices[0][1];
+    for (int i = 1; i < n; i++) {
+        if (vertices[i][1] <= vertices[top][1]) top = i;
+        if (vertices[i][1] > bottom) bottom = vertices[i][1];
+    }
+    const int first_y = vertices[top][1];
+    if (first_y == bottom) return;
+    const int right = left + width;
+    for (int y = first_y < 0 ? 0 : first_y; y <= bottom && y < height; y++) {
+        const dos_gouraud_span span = dos_gouraud_row(vertices, shade, n, top, bottom, y);
+        const int start = span.x < left ? left : span.x;
+        int end = span.x + span.width + 1;
+        if (end > right) end = right;
+        uint32_t *row = g_sat_ground.pixels + (size_t)y * (size_t)width;
+        for (int x = start; x < end; x++) {
+            const int offset = x - span.x;
+            const int dither = ((offset + y - first_y) & 1) ? 0 : 0x7fff;
+            const uint8_t index = (uint8_t)((span.shade + (offset / 2) * span.step + dither) >> 16);
+            row[x - left] = g_sat_ground.palette[index];
+        }
+    }
+}
+
+static int sat_dos_ground(const sat_item *items, int count, int range, const float centre[3], int w, int h, int now)
+{
+    const int x = (int)lroundf(centre[0]), z = (int)lroundf(centre[2]);
+    /* DOS uses the overhead camera position for face culling at every zoom. */
+    const float eye[3] = {centre[0], (float)range, centre[2]};
+    const int side = g_frame_320 ? 0 : (int)ceilf(fmaxf(0.0f, 240.0f * w / h - 320.0f));
+    const int width = 640 + 2 * side;
+    const int height = g_frame_320 ? 480 : (int)ceilf(fmaxf(480.0f, 640.0f * h / w));
+    const int scale = range / 640;   /* DOS 0x12c20 rounds centimetres per pixel down. */
+    if (width > 8192 || height > 8192 || scale <= 0) return 0;
+
+    if (!g_sat_ground.sprite.tex || g_sat_ground.now != now || g_sat_ground.x != x ||
+        g_sat_ground.z != z || g_sat_ground.range != range || g_sat_ground.count != count ||
+        g_sat_ground.sprite.w != width || g_sat_ground.sprite.h != height ||
+        g_sat_ground.world != g_sim.world->parts || memcmp(g_sat_ground.colours, g_hp, sizeof g_sat_ground.colours)) {
+        const size_t pixel_count = (size_t)width * (size_t)height;
+        if (pixel_count > g_sat_ground.capacity) {
+            uint32_t *pixels = realloc(g_sat_ground.pixels, pixel_count * sizeof *pixels);
+            if (!pixels) return 0;
+            g_sat_ground.pixels = pixels;
+            g_sat_ground.capacity = pixel_count;
+        }
+        memset(g_sat_ground.pixels, 0, pixel_count * sizeof *g_sat_ground.pixels);
+        memcpy(g_sat_ground.colours, g_hp, sizeof g_sat_ground.colours);
+        for (int i = 0; i < 256; i++) {
+            uint32_t pixel = 0xff000000u;
+            for (int c = 0; c < 3; c++) pixel |= (uint32_t)lroundf(HP(i)[c] * 255.0f) << (c * 8);
+            g_sat_ground.palette[i] = pixel;
+        }
+        for (int i = 0; i < count; i++) {
+            const sat_item *item = &items[i];
+            if (item->side_col != SAT_SHADED) continue;
+            const mech3d_part *part = &g_sim.world->parts[item->part];
+            const wtb_poly *poly = &item->object->polys[item->poly];
+            const int group = ((poly->color >> 12) & 7) == 3 ? SAT_COL[10] : ((poly->color >> 4) & 0xf0);
+            int vertices[WTB_MAX_POLY_VERTS][2], shade[WTB_MAX_POLY_VERTS];
+            float pv[WTB_MAX_POLY_VERTS][3];
+            for (int v = 0; v < poly->n; v++) sat_vertex(part, &item->object->verts[poly->idx[v]], pv[v]);
+            if (!dos_front_face(item->object, poly, pv, eye)) continue;
+            for (int v = 0; v < poly->n; v++) {
+                const int dx = (int)lroundf(pv[v][0]) - x;
+                const int dz = (int)lroundf(pv[v][2]) - z;
+                /* DOS 0x3dd5c rounds the horizontal offset and truncates
+                 * the north offset to two-centimetre view units. */
+                const int view_x = (dx + 1) >> 1;
+                const int view_z = dz / 2;
+                vertices[v][0] = 320 + ((8 * view_x / scale + 2) >> 2);
+                vertices[v][1] = 239 - ((8 * view_z / scale + 2) >> 2);
+                shade[v] = (group | sat_dos_shade(pv[v][1])) * 65536;
+            }
+            sat_dos_fill(vertices, shade, poly->n, -side, width, height);
+        }
+        if (g_sat_ground.sprite.tex) {
+            rb_tex_image_abgr(g_sat_ground.sprite.tex, width, height, g_sat_ground.pixels, 0);
+            g_sat_ground.sprite.w = width;
+            g_sat_ground.sprite.h = height;
+        } else {
+            if (hud_sprite_abgr(&g_sat_ground.sprite, g_sat_ground.pixels, width, height) != 0) return 0;
+        }
+        g_sat_ground.world = g_sim.world->parts;
+        g_sat_ground.x = x;
+        g_sat_ground.z = z;
+        g_sat_ground.range = range;
+        g_sat_ground.count = count;
+        g_sat_ground.now = now;
+    }
+    hud_draw_rect_tex(g_hud, &g_sat_ground.sprite, (float)-side, 0.0f, (float)width, (float)height, NULL);
+    return 1;
+}
+
+static void sat_draw(int w, int h, int radar_layout)
 {
     static sat_item *it;
     static int cap;
     static float *tri, *seg;
     static int tcap, scap;
     const float range = 100000.0f / (float)(1 << g_sat_i), sc = 640.0f / range;
-    const float ex = (float)g_pl.origin[0], ez = (float)g_pl.origin[2];
+    const int dos = g_tex_kind == 3;
+    if (w <= 0 || h <= 0) return;
+    float centre[3] = {(float)g_pl.origin[0], 0.0f, (float)g_pl.origin[2]};
+    if (dos) player_render_eye(centre);   /* DOS 0x119e7 uses the placed eye's horizontal coordinates. */
+    const float ex = centre[0], ez = centre[2];
     /* the view's half extents in world units (the window can be wider than 4:3) */
     const float hx = (float)w / ((float)h * 4.0f / 3.0f) * range * 0.5f + 2000.0f, hz = range * 0.375f + 2000.0f;
-    int n = 0, src, i, k;
+    int n = 0, src, i, k, ground_moves = 0;
     const int sky_root = sat_sky_root();
     const struct msim_building *generator = NULL;
     for (i = 0; i < g_sim.bld_count; i++)
@@ -2481,8 +2661,7 @@ static void sat_draw(int w, int h)
         if (src >= 0) sd = g_actors[src].friendly ? 0 : g_actors[src].alliance == 2 ? 2 : 1;
         for (k = 0; k < m->part_count; k++) {
             const mech3d_part *pp = &m->parts[k];
-            const wtb_object *o = pp->model.object_count > 0 ? &pp->model.objects[0] : NULL;
-            float c[3] = {0, 0, 0}, top = -1e30f;
+            const wtb_object *o = pp->model.object_count ? &pp->model.objects[0] : NULL;
             int col, ty = pp->objtype & 0xf0, kd = pp->objtype & 0xf00, v;
             const int shield = src == -2 && mech3d_is_force_shield(pp);
             if (!o || o->vert_count <= 0 || pp->hidden) continue;
@@ -2495,7 +2674,6 @@ static void sat_draw(int w, int h)
              * can cross the map long after their origins leave it. */
             if (strcmp(pp->model_name, "S_1WALLA") != 0 && strcmp(pp->model_name, "S_1DFLOR") != 0 &&
                 (fabsf((float)pp->pos[0] - ex) > hx + 20000.0f || fabsf((float)pp->pos[2] - ez) > hz + 20000.0f)) continue;
-            for (v = 0; v < o->vert_count; v++) { float q[3]; sat_vertex(pp, &o->verts[v], q); c[0] += q[0]; c[2] += q[2]; if (q[1] > top) top = q[1]; }
             if (src != -2) col = SAT_COL[sd];   /* a unit: its side */
             else {
                 int b, thing = -1;
@@ -2517,26 +2695,39 @@ static void sat_draw(int w, int h)
                 else if (ty == 0x10 || ty == 0x20 || ty == 0x60 || pp->facing) col = SAT_BITMAP;
                 else col = SAT_SHADED;
             }
-            /* one entry per polygon, at its mean height: drawn lowest first as the engine's view from above paints its
-             * polygons (a whole part at its top put a hill's part over a mech standing on its side - user report) */
+            /* Sort polygons from the ground up. DOS shades terrain back to
+             * front by its farthest corner, the lowest point in this view. */
             if (col == SAT_BITMAP) {
+                float top = -1e30f;
+                for (v = 0; v < o->vert_count; v++) {
+                    float q[3];
+                    sat_vertex(pp, &o->verts[v], q);
+                    if (q[1] > top) top = q[1];
+                }
                 if (n == cap) { sat_item *g = realloc(it, (size_t)(cap ? cap * 2 : 1024) * sizeof *g); if (!g) break; it = g; cap = cap ? cap * 2 : 1024; }
-                it[n].y = top; it[n].part_src = src; it[n].part = k; it[n].side_col = col; it[n].poly = -1;
-                n++;
+                it[n++] = (sat_item){o, top, src, k, col, -1};
                 continue;
+            }
+            if (dos && col == SAT_SHADED) {
+                o = sat_dos_scenery(pp, (int)range);
+                ground_moves |= pp->moving;
             }
             for (v = 0; v < o->poly_count; v++) {
                 const wtb_poly *q = &o->polys[v];
-                float my = 0, q3[3];
-                int c3;
+                const int sort_far = dos && col == SAT_SHADED;
+                float height = sort_far ? INFINITY : 0.0f;
                 if (q->n < 3) continue;
-                for (c3 = 0; c3 < q->n; c3++) { sat_vertex(pp, &o->verts[q->idx[c3]], q3); my += q3[1]; }
+                for (int c3 = 0; c3 < q->n; c3++) {
+                    float vertex[3];
+                    sat_vertex(pp, &o->verts[q->idx[c3]], vertex);
+                    height = sort_far ? fminf(height, vertex[1]) : height + vertex[1];
+                }
+                if (!sort_far) height /= (float)q->n;
                 if (n == cap) { sat_item *g = realloc(it, (size_t)(cap ? cap * 2 : 1024) * sizeof *g); if (!g) break; it = g; cap = cap ? cap * 2 : 1024; }
                 /* units over the world: seen from straight above a unit is covered only by what stands over it, which
                  * the maps have none of; a hill's polygon spans heights a mean (or top) cannot order against a mech on
                  * its slope */
-                it[n].y = my / (float)q->n + (src != -2 ? 1e7f : 0.0f); it[n].part_src = src; it[n].part = k; it[n].side_col = col; it[n].poly = v;
-                n++;
+                it[n++] = (sat_item){o, height + (src != -2 ? 1e7f : 0.0f), src, k, col, v};
             }
         }
     }
@@ -2549,10 +2740,13 @@ static void sat_draw(int w, int h)
             printf("SATN %d\n", n);
         }
     }
+    const int ground_drawn = dos && g_sim.world &&
+        sat_dos_ground(it, n, (int)range, centre, w, h, ground_moves ? g_sim.now : -1);
     for (i = 0; i < n; i++) {
         const mech3d_part *pp = &sat_src(it[i].part_src)->parts[it[i].part];
-        const wtb_object *o = &pp->model.objects[0];
+        const wtb_object *o = it[i].object;
         int nt = 0, ns = 0, col = it[i].side_col, edge_col = col, j;
+        if (ground_drawn && col == SAT_SHADED) continue;
         if (col == SAT_BITMAP) {   /* a card: its bitmap, upright on the map at its centre (the engine draws its polygon as it is) */
             float mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f}, wd, hg;
             const hud_sprite *spr = NULL;
@@ -2637,6 +2831,19 @@ static void sat_draw(int w, int h)
             if (wd < 3.0f) wd = 3.0f;
             hud_draw_rect_tex(g_hud, spr, 320.0f + (e->pos[0] - ex) * sc - wd * 0.5f, 240.0f - (e->pos[2] - ez) * sc - wd * 0.5f, wd, wd, NULL);
         }
+    }
+    if (dos && radar_layout) {
+        /* DOS draws the map's field-of-view lines before the compass and readouts. */
+        const hud_win viewport = hud_window(0, 0, 0, 0, 0, 0);
+        const float x = 320.0f + viewport.ux * 0.5f, y = 240.0f + viewport.uy * 0.5f;
+        const float heading = (g_pl.heading + g_pl.twist) * 3.14159265f / 180.0f;
+        const float half_fov = atanf(1.0f / fmaxf(g_zoom, 1.0f));
+        for (int side = -1; side <= 1; side += 2) {
+            const float angle = heading + half_fov * (float)side;
+            hud_line(g_hud, x, y, x + 420.0f * sinf(angle), y - 420.0f * cosf(angle), 1.0f, HP(1));
+        }
+        /* The DOS line includes its first pixel at the shared endpoint. */
+        hud_rect(g_hud, 320.0f, 240.0f, viewport.ux, viewport.uy, HP(1));
     }
 }
 /* the camera modes, after the cockpit / chase camera is set (engine 0x1002dc90) */
@@ -3722,22 +3929,14 @@ static int wire_poly_cmp(const void *a, const void *b)
     return da < db ? 1 : da > db ? -1 : 0;
 }
 
-/* 0x3e1de tests the original face normal at its first vertex. */
-static int wire_dos_front_face(const wtb_object *obj, const wtb_poly *poly, const float posed[][3])
+/* 0x3d200 queues a node's faces, then visits its children from newest to oldest. */
+static void wire_dos_visit_parts(const mech3d *m, int node, int order[MECH3D_MAX_NODES], int *count)
 {
-    int corners[3], indices[3] = {0};
-    glr_dos_normal_corners(obj, poly, &corners[0], &corners[1], &corners[2]);
-    for (int k = 0; k < 3; k++)
-        for (int i = 0; i < poly->n; i++)
-            if (poly->idx[i] == corners[k]) { indices[k] = i; break; }
-    const float *a = posed[indices[0]], *b = posed[indices[1]], *c = posed[indices[2]];
-    double e1[3], e2[3], dot = 0.0;
-    for (int i = 0; i < 3; i++) { e1[i] = b[i] - a[i]; e2[i] = c[i] - a[i]; }
-    for (int i = 0; i < 3; i++) {
-        int j = (i + 1) % 3, k = (i + 2) % 3;
-        dot += (e1[j] * e2[k] - e1[k] * e2[j]) * (posed[0][i] - g_wire_eye[i]);
-    }
-    return dot > 0.0;
+    for (int i = 0; i < m->part_count; i++)
+        if (m->parts[i].node == node) order[(*count)++] = i;
+    for (int i = m->skel_count - 1; i >= 0; i--)
+        if (m->skel_parent[i] == node && m->skel_index[i] != node)
+            wire_dos_visit_parts(m, m->skel_index[i], order, count);
 }
 
 static void draw_target_view(const mech3d *m, int part_lo, int part_hi, float bx, float by, float bw, float bh, const float col[4])
@@ -3746,14 +3945,21 @@ static void draw_target_view(const mech3d *m, int part_lo, int part_hi, float bx
     static int cap;
     static int *dos_index;
     static int dos_cap;
-    int np = 0, pi, q, a, i;
+    int np = 0, q, a, i;
+    int parts[MECH3D_MAX_NODES], ordered = 0;
     const int dos = g_tex_kind == 3;
     const float *bg = HP(0);
     const float ux = hud_px_x(g_hud, 1), uy = hud_px_y(g_hud, 1);
     glr_dos_target_camera dos_camera;
-    if (dos)
+    if (dos) {
         glr_dos_target_setup(&dos_camera, g_wire_eye, g_wire_yaw, (int)lrintf(bw / ux) + 1, (int)lrintf(bh / uy) + 1);
-    for (pi = part_lo; pi < part_hi; pi++) {
+        if (part_lo == 0 && part_hi == m->part_count && m->part_count <= MECH3D_MAX_NODES)
+            for (int j = m->skel_count - 1; j >= 0; j--)
+                if (m->skel_parent[j] < 0 || m->skel_parent[j] == m->skel_index[j])
+                    wire_dos_visit_parts(m, m->skel_index[j], parts, &ordered);
+    }
+    for (int p = part_lo; p < part_hi; p++) {
+        const int pi = ordered == m->part_count ? parts[p] : p;
         const mech3d_part *pt = &m->parts[pi];
         const wtb_object *o;
         int lvl;
@@ -3804,7 +4010,7 @@ static void draw_target_view(const mech3d *m, int part_lo, int part_hi, float bx
                 w->xy[a * 2] = bx + bw * 0.5f + bw * (g_wire_r[0] * dx + g_wire_r[1] * dz) / dep;   /* focal = 2 x half the width */
                 w->xy[a * 2 + 1] = by + bh * 0.5f - bw * dy / dep;
             }
-            if (dos && w->n >= 3 && !wire_dos_front_face(o, pg, posed)) continue;
+            if (dos && w->n >= 3 && !dos_front_face(o, pg, posed, g_wire_eye)) continue;
             w->d = dos ? (depth_max > 0 ? (float)depth_max : 4.0f * farthest) : dsum / (float)w->n;
             np++;
         }
@@ -3990,6 +4196,8 @@ static void dos_scene(glr *r, prj_archive *ma, const char *mission)
     int k, c, pal_id = -1, luma_id = 2;
     static uint8_t luma[4096];
     int have_luma = 0;
+    g_sat_min_y = 0;
+    g_sat_max_y = 20000;
     snprintf(name, sizeof name, "%.4sSCN1", mission);
     g_dos_day = 0; g_dos_group = -1; g_dos_evals = 0; g_dos_band = 0; g_dos_next_eval = 0; g_dos_fade_len = 0; g_dos_t0 = 0;
     if (bwd_mission_load(ma, name, &bm) == 0) {
@@ -4013,9 +4221,13 @@ static void dos_scene(glr *r, prj_archive *ma, const char *mission)
                     }
                 }
                 else if (strcmp(ch->tag, "INIT") == 0 && ch->size >= 12) g_dos_t0 = (int32_t)(ch->data[8] | ch->data[9] << 8 | ch->data[10] << 16 | (uint32_t)ch->data[11] << 24);
-                else if (strcmp(ch->tag, "PLNT") == 0 && ch->size >= 72) {
+                else if (strcmp(ch->tag, "PLNT") == 0 && ch->size >= 44) {
+                    const uint8_t *d = ch->data;
+                    const int32_t max_y = (int32_t)(d[36] | d[37] << 8 | d[38] << 16 | (uint32_t)d[39] << 24);
+                    const int32_t min_y = (int32_t)(d[40] | d[41] << 8 | d[42] << 16 | (uint32_t)d[43] << 24);
+                    if (max_y > min_y) { g_sat_min_y = min_y; g_sat_max_y = max_y; }
                     g_dos_day = (int32_t)(ch->data[12] | ch->data[13] << 8 | ch->data[14] << 16 | (uint32_t)ch->data[15] << 24);
-                    if (ch->data[68] | ch->data[69] | ch->data[70] | ch->data[71]) band_off = 1;   /* the band switched off (BLON) */
+                    if (ch->size >= 72 && (ch->data[68] | ch->data[69] | ch->data[70] | ch->data[71])) band_off = 1;   /* the band switched off (BLON) */
                 }
                 else if (strcmp(ch->tag, "HRZM") == 0 && ch->size >= 8)
                     g_dos_band = (float)(int32_t)(ch->data[4] | ch->data[5] << 8 | ch->data[6] << 16 | (uint32_t)ch->data[7] << 24);
@@ -5407,7 +5619,7 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
             }
             {   /* torso twist limit from the mech's MGEO record (field 5 -> controller +0xe0 = c[0x38], MGEO loader 0x100400b0) */
                 prj_record mg;
-                if (prj_read_named(ma, "MGEO", g_sim.player_skel, &mg) == PRJ_OK) {
+                if (mech3d_read_mgeo(ma, &g_sim.pl_mech, g_sim.player_skel, &mg) == PRJ_OK) {
                     if (mg.size >= 24)
                         g_twist_limit = (float)(int32_t)(mg.data[20] | (mg.data[21] << 8) | (mg.data[22] << 16) | ((uint32_t)mg.data[23] << 24)) / 65536.0f;
                     prj_record_free(&mg);
@@ -5844,6 +6056,8 @@ static int pl_move(float dt, float top)
             /* set down inside the sphere of the mech it landed on (contact < -2): the move ends inside it, whatever
              * its direction - the engine's push-out (0x1000ba20) */
             if (hit == -2 && g_sim_ok && collide && g_pl_contact < -2 && msim_unit_inside(&g_sim, -1, -g_pl_contact - 3, p1, n, c, &rr, ov)) { hit = -g_pl_contact - 3; pushout = 1; }
+            if (msim_dos_int && g_sim_ok && collide && hit == -2)
+                msim_dos_kick_debris(&g_sim, -1, p1);
             if (hit >= 0) {
                 /* the second try (0x10019a61): refused by rounding, the velocity doubled (msim_contact_retest) */
                 const float vx2 = !msim_dos_int && msim_contact_retest(p0, p1, c, rr) ? 2.0f : 1.0f;
@@ -6896,6 +7110,9 @@ static void classic_flight_cleanup(void)
     for (int k = 0; k < 64; k++) hud_sprite_free(&g_sat_spr[k].s);
     memset(g_sat_spr, 0, sizeof g_sat_spr);
     g_sat_spr_next = 0;
+    hud_sprite_free(&g_sat_ground.sprite);
+    free(g_sat_ground.pixels);
+    memset(&g_sat_ground, 0, sizeof g_sat_ground);
     for (int k = 0; k < 16; k++)
         for (int q = 0; q < 4; q++) hud_sprite_free(&g_tdmg[k].lvl[q]);
     memset(g_tdmg, 0, sizeof g_tdmg);
@@ -6966,7 +7183,7 @@ static void classic_flight_reset(void)
     memset(g_nav_seen, 0, sizeof g_nav_seen);
     memset(g_msg_line, 0, sizeof g_msg_line);
     g_radio_qn = g_radio_waiting = g_vq_n = g_vq_phase = 0;
-    g_autopilot = g_ap_avoiding = g_reset_inputs = g_vision = 0;
+    g_autopilot = g_ap_avoiding = g_reset_inputs = g_vision = g_dos_nav_stop = 0;
     g_frame_ticks = 182.0f / 30.0f;
     g_groups[0] = UINT32_MAX;
     g_groups[1] = g_groups[2] = 0;
@@ -6998,7 +7215,7 @@ int main(int argc, char **argv)
     glr *r = NULL;
     glr_view v;
     int ati, mi = 0, ni = 0, camo = 0, clan = 0, running = 1, dragging = 0, msaa = 1, w, h, exit_code = 0;
-    int dos_native_interpolation;
+    glr_dos_gouraud dos_gouraud;
     const char *rec = argc > 4 ? argv[4] : MECHS[0], *mission = argc > 5 ? argv[5] : MISSIONS[0];
 
 #ifdef MW2_CLASSIC_MAC
@@ -7095,7 +7312,14 @@ int main(int argc, char **argv)
         if (!pc.vsync && g_vsync) fprintf(stderr, "Could not disable VSync: %s\n", SDL_GetError());
         if (!aa) msaa = 0;
         g_aa = aa;
-        dos_native_interpolation = !g_render_w && !pc.render_full_native;
+        dos_gouraud = !g_render_w && !pc.render_full_native ? GLR_DOS_GOURAUD_NATIVE : GLR_DOS_GOURAUD_EXACT;
+#if !defined(MW2_RB_GL12)
+        /* The exact span shader can stall and reset Turnip on Adreno X1. Keep
+         * DOS palette dithering with hardware interpolation at all resolutions. */
+        if (g_tex_kind == 3 && !pc.render_full_native && strstr(rb_device_name(), "Adreno X1") &&
+            strstr(rb_device_name(), "turnip Mesa driver"))
+            dos_gouraud = GLR_DOS_GOURAUD_INTERPOLATED;
+#endif
         g_syskeys_allow = pc.system_shortcuts;
         g_hud_wide = !pc.hud_original;
         if (mw2_development_env("MW2_HUD_LAYOUT")) g_hud_wide = strcmp(mw2_development_env("MW2_HUD_LAYOUT"), "original") != 0;   /* tests */
@@ -7219,7 +7443,7 @@ int main(int argc, char **argv)
     msim_set_dos(g_edition == PORTCFG_ED_DOS);
     r = glr_create();
     if (!r) { exit_code = 1; goto cleanup; }
-    glr_set_dos_interpolated_gouraud(r, dos_native_interpolation);
+    glr_set_dos_gouraud(r, dos_gouraud);
     if (load(r, ma, ta, ati, rec, mission, camo, clan) != 0) { exit_code = 1; goto cleanup; }
     g_sfx = sfx_create(ma);   /* NULL without an audio device: silent */
     g_voice_off = g_sfx == NULL;
@@ -7482,11 +7706,12 @@ int main(int argc, char **argv)
                     int best = -1, nxt = A("NEXT_TARGET");
                     float bd = 1e30f;
                     int had = g_tgt_sel * 65536 + g_tgt_thing;
+                    int reticle = A("TARGET_AT_RETICLE"), reset = A("RESET_TARGETTING");
                     if (!targeting_online()) continue;
-                    if (A("TARGET_AT_RETICLE")) target_at_reticle();   /* keeps the target when nothing may be taken */
-                    else if (!A("RESET_TARGETTING")) g_tgt_any = 0;   /* 0x1001cca0: the cycling keys clear DAT_1024c8b0 */
-                    if (A("RESET_TARGETTING")) { g_tgt_sel = -1; g_tgt_thing = -1; }   /* 0x1001ce80: DAT_1024c8b0 left as it is */
-                    else if (A("TARGET_AT_RETICLE")) {}
+                    if (reticle) target_at_reticle();   /* keeps the target when nothing may be taken */
+                    else if (!reset) g_tgt_any = 0;   /* 0x1001cca0: the cycling keys clear DAT_1024c8b0 */
+                    if (reset) { g_tgt_sel = -1; g_tgt_thing = -1; }   /* 0x1001ce80: DAT_1024c8b0 left as it is */
+                    else if (reticle) {}
                     else if (A("TARGET_NEAREST_ENEMY")) {
                         /* 0x1001db60: walks 0x1001cca0 with 0x40008 (0x1001db40: units and things of alliance 1 -
                          * 0x10019040 / 0x10019060 - by the 0x1001d050 / 0x1001d2d0 rules) one full round from the FIRST
@@ -7519,7 +7744,14 @@ int main(int argc, char **argv)
                     }
                     /* one selector (+0xdc): a unit or thing taken - or none left by Ctrl+t / a cycle that found nothing -
                      * replaces a selected nav point (q taking nothing and e finding nothing leave it) */
-                    if (A("RESET_TARGETTING") || (A("TARGET_AT_RETICLE") ? g_tgt_sel * 65536 + g_tgt_thing != had : had != -1)) g_nav_sel = -1;
+                    int replace_nav = reticle ? g_tgt_sel * 65536 + g_tgt_thing != had : had != -1;
+                    if (reset || replace_nav) g_nav_sel = -1;
+                    /* The DOS combat selector requests autopilot off (0x2a065, 0x2ab0f).
+                     * A nearest-enemy search that restores the old target cancels this request. */
+                    if (msim_dos_int && g_autopilot && !reset && replace_nav) {
+                        g_autopilot = 0;
+                        hud_message_v2("Autopilot disengaged.", 65, 84);
+                    }
                 }
                 else if (g_world && g_sim_ok && (A("NEXT_NAVPOINT") || A("PREV_NAVPOINT")) && g_sim.nav_count > 0) {
                     if (!targeting_online()) continue;
@@ -7864,6 +8096,7 @@ int main(int argc, char **argv)
             }
             if (g_sim_ok && g_sim.world_dirty && g_world) {   /* a building was destroyed: its destroyed variant shows */
                 glr_set_mech(r, &g_mech, (const uint8_t (*)[3])g_scene.palette, g_scene.slot, g_camo, g_clan);
+                g_sat_ground.world = NULL;
                 g_sim.world_dirty = 0;
             }
             if (g_auto_on && g_pl_ok) {   /* the held controls (a twist demand is discarded while the mech is down, as the keys') */
@@ -8085,24 +8318,25 @@ int main(int argc, char **argv)
                 if (g_pitch < -30) g_pitch = -30;
                 if (g_throttle > 1) g_throttle = 1;
                 if (g_throttle < -1) g_throttle = -1;
+                const int dos_steer_airborne = msim_dos_int && g_sim_ok &&
+                    g_sim.player_unit.y - g_sim.player_unit.ground > g_sim.player_centre_h;
+                const int dos_nav_stop = msim_dos_int && dos_ticks > 0 && g_dos_nav_stop;
+                if (dos_nav_stop) g_dos_nav_stop = 0;
+                int dos_steer_jets = 0;
+                float dos_turn_command = 0.0f;
                 kmh = fabsf(g_spd_srv) * 0.036f;   /* c[0xb] x 6.516 (0x1001a180) */
                 /* engine turn = input/1024 (0x10247438) x 90 (0x10247428) x cos(min(80, km/h)) (0x1001a180); input = the legs_pan_delta
                  * sink's value -1..1 x its range 1024 (control table 0x10256540) */
                 turn = 90.0f * cosf((kmh < 80.0f ? kmh : 80.0f) * 3.14159265f / 180.0f);
-                if (msim_dos_int) {   /* DOS MW2.EXE 0x27ce3..0x27d5a: kv = c[0xb] (16.16 cm/tick) / 10000 whole (~km/h) in the cosine;
-                                       * none at kv 0 with the throttle gain c[0x2d] at 0 (immobile), nor airborne (object +0x80 bit
-                                       * 4: the feet more than the centre height over the ground) - the jets held below override */
-                    turn = msim_leg_demand(1024.0f, g_spd_srv, 1, g_sim_ok ? g_sim.player_unit.speed_gain : 1.0f,
-                                           g_sim_ok && g_sim.player_unit.y - g_sim.player_unit.ground > g_sim.player_centre_h, 0, 0.0f);
-                }
                 if (g_sim_ok) {   /* the jets held (input +0x1d, state 2, a tank: c[0x30] >= 0): the turn is input / 1024 x 90
                                    * x 2 (0x102473d4) with no speed term while the tank holds fuel after this frame's burn,
                                    * else 0 - an empty tank with the jets held does not turn (0x1001a180: bVar3 -> local_2c) */
                     const combat_unit *pu = &g_sim.player_unit;
                     int jh = (H("jumpjet_enabled") || (g_auto_on && g_auto_jet)) && !((g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP")) || pu->shutdown);
-                    if (jh && pu->jets > 0 && !pu->no_jump && !pu->destroyed && pu->jet_fuel >= 0)
+                    if (jh && pu->jets > 0 && !pu->no_jump && !pu->destroyed && pu->jet_fuel >= 0) {
+                        dos_steer_jets = 1;
                         turn = combat_jets_firing(pu, jh, dt) ? 180.0f : 0.0f;
-                    else if (pu->immobile) turn = 0.0f;   /* a leg gone: the legs no longer turn, only the torso twists
+                    } else if (pu->immobile) turn = 0.0f;   /* a leg gone: the legs no longer turn, only the torso twists
                                                           * (user report against the original: a one-legged mech could
                                                           * not come about, so you circle behind it; msim the same) */
                 }
@@ -8151,7 +8385,7 @@ int main(int argc, char **argv)
                         if (nv >= g_sim.nav_count || nv >= 256) nv = -1;
                         else g_nav_sel = nv;   /* the autopilot's nav goes into the selector */
                     }
-                    if (nv >= 0) {   /* 0x10015c94: arrival at the selected nav (the player only) */
+                    if (!msim_dos_int && nv >= 0) {   /* 0x10015c94: arrival at the selected nav (the player only) */
                         float ax = g_sim.navs[nv].x - (float)g_pl.origin[0], az = g_sim.navs[nv].z - (float)g_pl.origin[2];
                         if (sqrtf(ax * ax + az * az) < g_sim.navs[nv].radius) {
                             int nx = nav_step(nv, 1);
@@ -8162,7 +8396,8 @@ int main(int argc, char **argv)
                     }
                     if (mw2_development_env("MW2_TEST_NAVAUTO")) { static int once; if (!once++) fprintf(stderr, "nav autopilot: nav %d\n", nv); }
                     if (nv == -1) {   /* nothing to steer to: +0xc held */
-                        g_pl.heading += turn * (g_ap_turn / 1024.0f) * dt;
+                        if (msim_dos_int) dos_turn_command = g_ap_turn;
+                        else g_pl.heading += turn * (g_ap_turn / 1024.0f) * dt;
                         if (fabsf(g_ap_turn) >= 1e-7f) g_pl_legs_turn = 1;
                     }
                     else if (nv >= 0) {
@@ -8186,7 +8421,8 @@ int main(int argc, char **argv)
                         }
                         if (mw2_development_env("MW2_AP_TRACE")) printf("APTRACE t=%.3f x=%d z=%d hd=%.1f err=%.1f avoid=%d side=%d turn=%.1f thr=%.3f\n", g_sim.now / 1000.0,
                                                            g_pl.origin[0], g_pl.origin[2], (double)g_pl.heading, (double)dh, g_ap_avoiding, g_sim.pav_side, (double)g_ap_turn, (double)g_throttle);   /* tests */
-                        g_pl.heading += turn * (g_ap_turn / 1024.0f) * dt;
+                        if (msim_dos_int) dos_turn_command = g_ap_turn;
+                        else g_pl.heading += turn * (g_ap_turn / 1024.0f) * dt;
                         if (fabsf(g_ap_turn) >= 1e-7f) g_pl_legs_turn = 1;
                     }
                 }
@@ -8200,10 +8436,19 @@ int main(int argc, char **argv)
                         if (dos_ticks > 0 && plus) rl.val = fminf(1.0f, 2.0f * (fmaxf(0.0f, rl.val) + step));
                         if (dos_ticks > 0 && minus) rl.val = fmaxf(-1.0f, 2.0f * (fminf(0.0f, rl.val) - step));
                     } else key_ramp(&rl, plus, minus, 7, 1, dt);
-                    g_pl.heading += turn * rl.val * dt;
+                    if (msim_dos_int) dos_turn_command += rl.val * 1024.0f;
+                    else g_pl.heading += turn * rl.val * dt;
                     if (rl.val != 0) g_pl_legs_turn = 1;
                 }
-                { int pr = 0; float a = g_im_ok ? im_axis(&g_im, "legs_pan_delta", ks, 1, &pr) : 0; if (pr) g_pl.heading += a * turn * dt; if (pr && fabsf(a) >= 1e-7f) g_pl_legs_turn = 1; }
+                {
+                    int present = 0;
+                    float axis = g_im_ok ? im_axis(&g_im, "legs_pan_delta", ks, 1, &present) : 0;
+                    if (present) {
+                        if (msim_dos_int) dos_turn_command += axis * 1024.0f;
+                        else g_pl.heading += axis * turn * dt;
+                        if (fabsf(axis) >= 1e-7f) g_pl_legs_turn = 1;
+                    }
+                }
                 if (g_feet_to_torso && g_sim_ok && g_sim.player_unit.immobile) g_feet_to_torso = 0;   /* (a leg gone: as the turn above) */
                 if (g_feet_to_torso && !msim_dos_int) {
                     float step = 55.0f * dt, d = g_pl.twist;
@@ -8213,7 +8458,7 @@ int main(int argc, char **argv)
                 /* speed follows the throttle (reverse at half speed) */
                 {   /* engine 0x1001a180: no throttle but turning -> 12.5% of full (the legs step round) */
                     int turning = H("legs_pan_minus") || H("legs_pan_plus");
-                    if (g_throttle == 0 && turning) g_throttle_eff = 0.125f; else g_throttle_eff = g_throttle;
+                    if (g_throttle == 0 && (turning || dos_nav_stop)) g_throttle_eff = 0.125f; else g_throttle_eff = g_throttle;
                 }
                 if (starting) g_autopilot = 0;
                 if (offline) {
@@ -8229,14 +8474,24 @@ int main(int argc, char **argv)
                      * key is let go. Not up: the demand is 0 and the servo runs out. FEET_TO_TORSO: the demand +-55 deg/s by the
                      * twist's sign, the twist taking the heading's change; within 1 degree the demand, the servo and the twist are
                      * 0 at once (the GBL port's emulated comparison, GBL 0x278e1 / 0x2811d; MW2.EXE the same code) */
-                    static float leg_srv;
-                    float dem = dt > 0 ? (g_pl.heading - heading_before) / dt : 0.0f;
+                    static float leg_srv, previous_demand;
+                    const float gain = g_sim_ok ? g_sim.player_unit.speed_gain : 1.0f;
+                    float dem = 0.0f;
+                    if (!g_sim_ok || !g_sim.player_unit.immobile) {
+                        if (dos_steer_jets) dem = (int32_t)(dos_turn_command * 64.0f) * turn / 65536.0f;
+                        else dem = msim_leg_demand(dos_turn_command, g_spd_srv, 1, gain,
+                                                   dos_steer_airborne, g_autopilot, previous_demand);
+                    }
+                    /* 0x24e14 releases the last nav after movement. The
+                     * already queued steering and turn throttle apply once. */
+                    if (dos_nav_stop && dos_turn_command == 0.0f && !g_sim.player_unit.immobile) dem = previous_demand;
                     if (g_feet_to_torso && g_sim_ok && g_sim.player_unit.immobile) g_feet_to_torso = 0;
                     if (g_feet_to_torso && !offline) {
                         if (fabsf(g_pl.twist) >= 1.0f) dem = g_pl.twist > 0 ? 55.0f : -55.0f;
                         else { dem = 0; leg_srv = 0; g_pl.twist = 0; g_feet_to_torso = 0; }
                     }
                     if (offline || g_pl_reset_legs) { dem = 0; if (g_pl_reset_legs) leg_srv = 0; g_pl_reset_legs = 0; }
+                    previous_demand = dem;
                     dos_turn_input = dem != 0.0f;
                     g_pl.heading = heading_before;
                     float step = msim_dos_leg_step(&leg_srv, dem, &g_pl.heading, dos_ticks);
@@ -8325,15 +8580,11 @@ int main(int argc, char **argv)
                         g_pl_foot_sound = -1;
                     }
                     const int seq = player_gait_request(msim_dos_int ? dos_gait_throttle : g_thr_srv, &gait);
-                    /* the walk keys hold in the air (user report 2026-10-20): the physics 0x10019310 clears object +0x80 bit 0
-                     * whenever the feet end the frame more than the centre height c[0x33] (MGEO int[0]) over the ground
-                     * (0x10019df2; DOS 0x26990 the same), and the controller 0x1001a180 whenever the jets fire with fuel
-                     * left (0x1001a688) - both every frame, after the gait code and before the key player (an object task,
-                     * 0x100249b0 at the frame's end); the key player then only sets the bit again (0x1000dec0): the key,
-                     * the pose and the carried offset hold, the frame's time is dropped, no key starts (no footstep), and it
-                     * plays on from there once landed. The gait request and its sounds (0x1000b4e0) run on meanwhile.
-                     * DOSBox HEIDSCN1 Nova at walk, J held 1 s: the legs held from the first jet frame to touch-down */
-                    g_pl_anim_held = g_sim_ok && (g_pl_jet_fire || g_sim.player_unit.y + g_pl_dy_frame - g_sim.player_unit.ground > g_sim.player_centre_h);
+                    /* DOS 0x1ace4 advances the keys before movement, using the airborne state from
+                     * the previous movement update. Jets also hold the keys while firing.
+                     * The 3D key player (0x1000dec0) runs after movement (0x10019310). */
+                    g_pl_anim_held = g_sim_ok && (g_pl_jet_fire || (msim_dos_int ? dos_steer_airborne :
+                        g_sim.player_unit.y + g_pl_dy_frame - g_sim.player_unit.ground > g_sim.player_centre_h));
                     if (msim_dos_int) {
                         g_sim.dos_player_anim_seq = seq;
                         g_sim.dos_player_gait = gait;
@@ -8489,7 +8740,7 @@ int main(int argc, char **argv)
                     }
                     if (!g_sim.player_unit.destroyed) {
                         float y3 = g_sim.player_unit.y + g_pl_dy_done;
-                        combat_motion impact = {g_pl_dy_done, g_pl_land3 ? g_pl_lift.vy : g_pl_vy3, dos_ticks, g_pl_land3};
+                        combat_motion impact = {g_pl_dy_done, g_pl_vy3, dos_ticks, g_pl_land3};
                         combat_jets_motion(&g_sim.player_unit, jet, dt, &g_sim.rng,
                                            msim_dos_int ? (g_pl_imp3 ? &impact : &g_pl_lift) : NULL);
                         if (!msim_dos_int && g_pl_imp3 && g_pl_land3) combat_land(&g_sim.player_unit, g_pl_vy3, &g_sim.rng);   /* harmless: landed (0x10019c4e) */
@@ -8499,7 +8750,24 @@ int main(int argc, char **argv)
                         }
                         g_pl_imp3 = 0;
                     }
-                    if (g_sim.player_unit.jet_on) msim_jet_flames_at(&g_sim, &g_pl, (float)g_pl.origin[0], g_sim.player_unit.y, (float)g_pl.origin[2], g_pl.heading);
+                    if (g_sim.player_unit.jet_on) {
+                        float pos[3];
+                        const float *origin = g_pl.mount_from;
+                        if (!msim_dos_int || !g_pl.mount_ok) {
+                            snd_player_pos(pos);
+                            origin = pos;
+                        }
+                        msim_jet_flames_at(&g_sim, &g_pl, origin[0], origin[1], origin[2], g_pl.heading,
+                                           msim_dos_int ? pos : NULL);
+                        if (msim_dos_int) {
+                            /* 0x28ae0 uses the posed nozzle each tick, except for the
+                             * frame that crosses the low-fuel warning threshold. */
+                            float fuel = g_sim.player_unit.jet_fuel;
+                            if (fuel < 455.0f && fuel + dos_ticks > 455.0f)
+                                sfx_play(g_sfx, 0xde, SFX_V64, 0.0f);
+                            else snd_at(0xdf, pos, 0, snd_cockpit());
+                        }
+                    }
                     /* the damage alarm 0xd0: with each announced critical (below, by the messages: 0x100167b0 is its only caller) */
                     /* touching down on the terrain from a fall or a jump (engine 0x10019310 at 0x10019e28: faster than 5.384
                      * cm/tick -> 0x1001c0a0): MECMTNSF 0xe6 up to 16.154 cm/tick, MECMTNHD 0xe5 faster (0xe5 + (vy >= -16.154)),
@@ -8530,24 +8798,36 @@ int main(int argc, char **argv)
                         }
                         for (nv = 0; nv < g_sim.nav_count && nv < 256; nv++)
                             if (g_sim.navs[nv].visited && !seen[nv]) { seen[nv] = 1; if (g_sfx) sfx_play(g_sfx, 0xe7, SFX_V64, 0.0f); }   /* 0x10009b80: (0xe7, 0x64, 0x40, 5, 0x50) */
-                        /* the selector's upkeep (0x1001d510 / DOS 0x2a6fe, every frame) with a nav selected and the autopilot
-                         * off (+0xbc != 1; with it on the autopilot's arrival 0x10015c94 does this): the player within the
-                         * selected nav's own radius (+0xc0 < NAVP +0x10, no minimum) marks it visited (0x20) with MECNAVPT 0xe7
-                         * if it was not, then steps the selector to the next selectable nav (0x1001dac0(0) -> 0x1001cca0(1):
-                         * as NEXT_NAVPOINT, wrapping) - the walked-to nav hands the marker on to the next */
+                        /* The DOS controller checks autopilot arrival after the move
+                         * (0x24d50). The selector also checks a manually selected point. */
                         nv = g_nav_sel;
-                        if (!g_autopilot && nv >= 0 && nv < g_sim.nav_count && nv < 256 && g_sim.navs[nv].selectable) {
-                            float ddx = g_sim.navs[nv].x - (float)g_pl.origin[0], ddz = g_sim.navs[nv].z - (float)g_pl.origin[2];
-                            if (sqrtf(ddx * ddx + ddz * ddz) < g_sim.navs[nv].radius) {
-                                if (!seen[nv]) { seen[nv] = 1; g_sim.navs[nv].visited = 1; if (g_sfx) sfx_play(g_sfx, 0xe7, SFX_V64, 0.0f); }   /* 0x1001d5fb */
-                                g_nav_sel = nav_step(nv, 1);
-                                g_tgt_any = 0;   /* 0x1001cca0 */
+                        const int dos_arrival = msim_dos_int && dos_ticks > 0 && g_autopilot;
+                        if ((dos_arrival || !g_autopilot) &&
+                            nv >= 0 && nv < g_sim.nav_count && nv < 256 && g_sim.navs[nv].selectable) {
+                            msim_nav *nav = &g_sim.navs[nv];
+                            const float dx = nav->x - (float)g_pl.origin[0], dz = nav->z - (float)g_pl.origin[2];
+                            const float distance = dos_arrival ? (float)dos_level_distance((int32_t)dx, (int32_t)dz)
+                                                              : sqrtf(dx * dx + dz * dz);
+                            if (distance < nav->radius) {
+                                if (!seen[nv]) {
+                                    seen[nv] = 1;
+                                    nav->visited = 1;
+                                    if (g_sfx) sfx_play(g_sfx, 0xe7, SFX_V64, 0.0f);
+                                }
+                                const int next = nav_step(nv, 1);
+                                if (dos_arrival && next < nv) {
+                                    g_autopilot = 0;
+                                    g_throttle = 0;
+                                    g_nav_sel = -1;
+                                    g_dos_nav_stop = 1;
+                                } else {
+                                    g_nav_sel = next;
+                                    g_tgt_any = 0;
+                                }
                             }
                         }
                     }
-                    {   /* jet sounds (engine 0x1001bf90, every tick the jets burn): sound 0xdf at the jets, held while
-                         * they fire; the player's fuel falling through 0x1c4 ticks (a quarter left) sounds the warning
-                         * tone 0xde */
+                    if (!msim_dos_int) {   /* Win95 0x1001bf90: propulsion and the quarter-tank warning. */
                         static float prev_fuel = -1;
                         float fuel = g_sim.player_unit.jet_fuel;
                         if (g_sim.player_unit.jet_on && g_sfx && !sfx_playing(g_sfx, 0xdf)) { float p3[3]; snd_player_pos(p3); snd_at(0xdf, p3, 0, snd_cockpit()); }   /* 0x1001c090: at the mech (the mech minus the camera; level 100 = 0.8), halved in the cockpit */
@@ -9320,6 +9600,7 @@ int main(int argc, char **argv)
         }
         if (g_mm_world_dirty) {   /* Object density or the visible DOS scenery detail changed. */
             glr_set_mech(r, &g_mech, (const uint8_t (*)[3])g_scene.palette, g_scene.slot, g_camo, g_clan);
+            g_sat_ground.world = NULL;
             g_mm_world_dirty = 0;
         }
         if (g_mm_quit) { write_results(); running = 0; exit_code = 42; }   /* Flee to Windows: the shell leaves too */
@@ -10042,7 +10323,7 @@ int main(int argc, char **argv)
             float rad_wf = 1, rad_hf = 1;
             const int rad_on = pow_window(0, &rad_wf, &rad_hf) && rad_wf > 0;
             HUD_BEGIN(g_hud, w, h);
-            if (g_satmap && g_sim_ok) sat_draw(w, h);   /* the satellite map first (its own picture, then the readouts) */
+            if (g_satmap && g_sim_ok) sat_draw(w, h, g_layout_n > 0);   /* the satellite map first (its own picture, then the readouts) */
             if (g_vision == 1 && g_sim.player_unit.display_damage[INST_RADAR] > 0) g_vision = 0;   /* 0x10007900: off when the radar (instrument 0) is damaged */
             /* light amplification, 3D editions: the world's fade (world_fade); the DOS edition fades its palette
              * (dos_time_of_day) */
@@ -10393,14 +10674,14 @@ int main(int argc, char **argv)
                         float ang = tw + cone * (float)sd;
                         px_line(&rw, rcx, rcy, rcx + (int)-floorf(-rim * sinf(ang)), rcy - (int)floorf(rim * cosf(ang)), HP(1));
                     }
-                } else {   /* the view cone's sides end at the circle (DOS / PowerVR footage) */
+                } else if (!g_satmap || g_tex_kind != 3) {   /* the view cone's sides end at the circle */
                     int sd;
                     for (sd = -1; sd <= 1; sd += 2) {
                         float dx2 = sinf(tw + cone * (float)sd), dy2 = -cosf(tw + cone * (float)sd), ox = px - cx, oy = py - cy;
                         float b = dx2 * ox + dy2 * oy, cc = ox * ox + oy * oy - rad * rad, disc = b * b - cc, t2;
                         if (disc < 0) continue;
                         t2 = -b + sqrtf(disc);
-                        hud_line(g_hud, px, py, px + dx2 * t2, py + dy2 * t2, 1.2f, g_satmap ? yellow : HP(1));   /* colour 1 (DOSBox 121,97,0) */
+                        hud_line(g_hud, px, py, px + dx2 * t2, py + dy2 * t2, 1.2f, g_satmap ? yellow : HP(1));
                     }
                 }
                 if (!g_satmap) { if (g_hs_ruser.tex) hud_draw(g_hud, &g_hs_ruser, px, py, NULL); else hud_rect(g_hud, px - 4.0f, py - 1.0f, 8.0f, 4.0f, green); }

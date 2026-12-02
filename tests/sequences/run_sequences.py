@@ -2933,6 +2933,22 @@ def target_viewer_camera(c):
 
 
 @sequence
+def dos_target_viewer_draw_order(c):
+    """All pixels in the original Falcon Firemoth's target display at 640 by 480."""
+    from hashlib import sha256
+    from PIL import Image
+    ticks = ' '.join(str(t) for t in range(168, 1765, 14))
+    r = c.run(secs=9.6, dos_look=True, size='640x480', throttle=0, twist=0,
+              keys=[(1393 / 182, 'e')], shots=[(1463 / 182, 'firemoth')],
+              env={'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'none'})
+    with Image.open(r.shots['firemoth']) as shot:
+        crop = shot.convert('RGB').crop((21, 350, 122, 428))
+        digest = sha256(crop.tobytes()).hexdigest()
+    native = '867f21c1cc28c33085d8f17a1103e120fbfc49f8a6a568b90fd83eff1803e261'
+    c(digest == native, 'the entire Firemoth target display matches DOS', digest)
+
+
+@sequence
 def inspect_target(c):
     """INSPECT_TARGET (i; engine 0x1001d510, DOS 0x2a7xx): inspected when the horizontal distance is under the unit's
     radius (+0xe8 = MGEO int[6], the Nova 600) + 200 m; the viewer's text line (0x10020e40) then shows what the target
@@ -3773,6 +3789,52 @@ def dos_satellite_ground_and_rubble(c):
     colours = pixels(r, 'map', (253, 147, 394, 286))
     c(r.last['bld_destroyed'] > 0 and colours[(0, 0, 0)] > 600, 'destroyed plant has a black silhouette')
     c(colours[(207, 24, 24)] == 0, 'destroyed plant has no red edges')
+
+
+@sequence
+def dos_satellite_terrain_detail_and_dither(c):
+    """The DOS overhead camera uses the authored low-detail hill and dithers its palette ramp."""
+    from PIL import Image
+
+    tick = 1498
+    frames = ' '.join(map(str, range(168, tick + 15, 14)))
+    cases = (
+        ('JENNSCN1', 18, 150, 116, ((48, 36, 36), (52, 36, 36))),
+        ('AMY_SCN1', 4, 154, 128, ((77, 60, 52), (77, 60, 56))),
+    )
+    for mission, x, y, width, colours in cases:
+        run = c.run('_' + mission, secs=8.4, throttle=0, twist=0, mission=mission, dos_look=True,
+                    size='640x480', mech='maddog/mdg00std', keys=[(1393 / 182, 'f3')],
+                    shots=[(tick / 182, 'map')], env={'MW2_TEST_FRAME_TICKS': frames, 'SDL_AUDIODRIVER': 'none'})
+        with Image.open(run.shots['map']) as image:
+            row = [image.getpixel((column, y)) for column in range(x, x + width)]
+            compass_rows = (*range(30, 35), *range(39, 47), *range(49, 54))
+            compass = [image.getpixel((320, row)) for row in compass_rows]
+            corner = image.getpixel((324, 227))
+            expected_corner = (32, 48, 65) if mission == 'JENNSCN1' else (48, 65, 85)
+            c(corner == expected_corner, mission + ' draws the overlapping wall in DOS depth order', str(corner))
+            origin = image.getpixel((320, 240))
+            expected_origin = (121, 97, 0) if mission == 'JENNSCN1' else (138, 117, 0)
+            c(origin == expected_origin, mission + ' draws the cone at its shared endpoint', str(origin))
+            if mission == 'JENNSCN1':
+                boundary = [image.getpixel((100, row)) for row in (241, 242)]
+                c(boundary == [(4, 4, 8), (32, 48, 65)],
+                  'the Wolf Trial apron meets the wall on the original scanline', str(boundary))
+        green = (0, 211, 0) if mission == 'JENNSCN1' else (0, 219, 0)
+        c(all(colour == green for colour in compass),
+          mission + ' draws the compass lettering over the map cone')
+        expected = list(colours) * (width // 2)
+        c(row == expected, mission + ' matches the DOS hill shade and alternating pixel phase',
+          '%d/%d pixels' % (sum(a == b for a, b in zip(row, expected)), width))
+
+    zoom = c.run('_zoom', secs=8.4, throttle=0, twist=0, mission='JENNSCN1', dos_look=True,
+                 size='640x480', mech='maddog/mdg00std', keys=[(1393 / 182, 'f3'), (1435 / 182, 'x')],
+                 shots=[(tick / 182, 'map')], env={'MW2_TEST_FRAME_TICKS': frames, 'SDL_AUDIODRIVER': 'none'})
+    with Image.open(zoom.shots['map']) as image:
+        points = ((350, 250), (344, 234), (318, 229), (314, 233))
+        corner = [image.getpixel(point) for point in points]
+    c(corner == [(12, 20, 28), (4, 4, 8), (12, 16, 20), (16, 28, 36)],
+      'the 500 m map shows the original Wolf Trial wall faces and seam', str(corner))
 
 
 @sequence
@@ -5401,6 +5463,72 @@ def ai_probe_dos_broad_phase(c):
     x, z = state.get('w_x', 0), state.get('w_z', 0)
     c(abs(x + 17992) <= 2 and abs(z + 620) <= 2, 'the Gargoyle follows the recorded route past the out-of-view plant',
       str((x, z)))
+
+
+@sequence
+def sable_flame_native_airborne_autopilot(c):
+    """The DOS Timber Wolf holds its turn over the ridge and disengages when it targets a mech."""
+    tick = 12893
+    ticks = ' '.join(map(str, [*range(168, 3109, 14), *range(3127, tick + 1, 19)]))
+    run = c.run(secs=tick / 182 + 0.01, throttle=-9, twist=0, mission='SABLSCN1', dos_look=True,
+                mech='timbrwlf/tbr00std', size='640x480', dump='/0.001',
+                keys=[(1757 / 182, '0'), (1855 / 182, 'a'), (10907.5 / 182, 't')],
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_SFX_LOG': '1', 'MW2_SFX_SIMCLOCK': '1'})
+    expected = {2744: (80981, 881, -63339, -25.5), 4818: (72000, 0, -36735, -13.9)}
+    actual = {tick: (state['x'], state['y'], state['z'], state['heading']) for state in run.states
+              if (tick := state['now'] * 182 // 1000) in expected}
+    c(actual == expected, 'the drop and continued course reach the DOS positions and headings', str(actual))
+    landing_sounds = [(float(t), int(sound)) for t, sound in re.findall(r'SFXLOG ([\d.]+) snd (214|230) ', run.out)
+                      if 15 <= float(t) <= 16.5]
+    c(landing_sounds == [(15.770, 230), (16.000, 214)],
+      'the landing and the next footstep use separate DOS updates', str(landing_sounds))
+    by_tick = {state['now'] * 182 // 1000: state for state in run.states}
+    end = by_tick[12304]
+    c(end['autopilot'] == 0 and end['tgt'] == 1 and end['heading'] == -68.7 and
+      abs(end['x'] + 7407) <= 1 and abs(end['z'] - 16385) <= 1,
+      'targeting the Mad Dog disengages autopilot and holds the DOS course',
+      str({field: end[field] for field in ('x', 'z', 'heading', 'autopilot', 'tgt')}))
+    slope = [tuple(by_tick[t][axis] for axis in ('x', 'y', 'z')) for t in (12855, 12874, 12893)]
+    c(slope == [(-14199, 43, 19045), (-14220, 0, 19038), (-14211, 16, 19038)],
+      'the Timber Wolf rebounds off the slope at the DOS coordinates', str(slope))
+
+
+@sequence
+def sable_flame_native_autopilot_steering(c):
+    """The Timber Wolf keeps the DOS walk coordinates across consecutive turns."""
+    last = 19068
+    ticks = ' '.join(map(str, [*range(168, 3109, 14), *range(3127, 21482, 19)]))
+    run = c.run(secs=last / 182 + 0.01, throttle=-9, twist=0, mission='SABLSCN1', dos_look=True,
+                mech='timbrwlf/tbr00std', size='640x480', dump='/0.001',
+                keys=[(1757 / 182, '0'), (1855 / 182, 'a')], env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_WATCH_ACTOR': '3'})
+    expected = {7554: (52647, -7640), 7573: (52414, -7528), 12076: (-4515, 15257),
+                16389: (-44280, 47758), 16427: (-44747, 47970), 19068: (-46103, 48560)}
+    actual = {tick: (state['x'], state['z']) for state in run.states
+              if (tick := state['now'] * 182 // 1000) in expected}
+    c(actual == expected, 'the autopilot route and its final coast match the DOS checkpoints', str(actual))
+
+    enemy_path = {12190: (-39211, 10698), 12209: (-39201, 10641), 13520: (-42501, 9033)}
+    actual_enemy = {tick: (state['w_x'], state['w_z']) for state in run.states
+                    if (tick := state['now'] * 182 // 1000) in enemy_path}
+    c(actual_enemy == enemy_path, 'the Mad Dog rebounds off the hill and retreats at the original coordinates',
+      str(actual_enemy))
+
+    by_tick = {state['now'] * 182 // 1000: state for state in run.states}
+    c(by_tick[16370]['autopilot'] == 1 and by_tick[16389]['autopilot'] == 0,
+      'the autopilot releases on the same update as the final arrival')
+
+    reprise = c.run('_return', secs=21481 / 182 + 0.01, throttle=-9, twist=0, mission='SABLSCN1', dos_look=True,
+                    mech='timbrwlf/tbr00std', size='640x480', dump='/0.001',
+                    keys=[(1757 / 182, '0'), (1855 / 182, 'a')],
+                    env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_WATCH_ACTOR': '2'})
+    expected = {16731: (-31964, 4225, 8), 16750: (-31788, 4224, 8), 16769: (-31603, 4223, 8),
+                16845: (-30783, 4207, 8), 17054: (-28380, 4310, 8), 17073: (-28161, 4326, 8),
+                20379: (-14619, 26352, 8), 20683: (-15041, 27273, 8),
+                20987: (-16566, 29786, 3), 21006: (-16672, 29857, 8), 21025: (-16774, 29920, 3),
+                21234: (-16635, 30079, 8), 21253: (-16646, 30073, 3), 21481: (-16584, 30141, 3)}
+    states = {tick: (state['w_x'], state['w_z'], state['w_st']) for state in reprise.states
+              if (tick := state['now'] * 182 // 1000) in expected}
+    c(states == expected, 'the Mad Dog switches between its attack and navigation orders on the DOS updates', str(states))
 
 
 @sequence
@@ -9259,7 +9387,7 @@ def wolf_trial_walls_on_satellite_map(c):
     for mission in ('JENNSCN1', 'AMY_SCN1', 'KIM_SCN1', 'IRENSCN1'):
         run = c.run('_' + mission, secs=1.2, nostart=True, dos_look=True, mission=mission, size='640x480',
                     keys=[(0.25, 'f3')], env={'MW2_START': '77000,-72000'})
-        rgb = (69, 101, 125) if mission == 'AMY_SCN1' else (52, 81, 105)
+        rgb = (48, 65, 85) if mission == 'AMY_SCN1' else (32, 48, 65)
         ground_rgb = (60, 44, 44) if mission == 'AMY_SCN1' else (56, 40, 40)
         # Four-sample rendering can resolve the outer wall column at three-quarters coverage.
         edge = tuple((3 * wall + ground + 2) // 4 for wall, ground in zip(rgb, ground_rgb))
@@ -9267,13 +9395,14 @@ def wolf_trial_walls_on_satellite_map(c):
             solid = (r == rgb[0]) & (g == rgb[1]) & (b == rgb[2])
             blended = (r == edge[0]) & (g == edge[1]) & (b == edge[2])
             return solid | blended
-        vertical = count_px(run.shots['final'], wall, (338/640, 72/480, 360/640, 265/480))
-        horizontal = count_px(run.shots['final'], wall, (50/640, 307/480, 300/640, 322/480))
-        c(run.last['satmap'] == 1 and vertical > 400 and horizontal > 600,
+        vertical = count_px(run.shots['final'], wall, (330/640, 72/480, 373/640, 265/480))
+        horizontal = count_px(run.shots['final'], wall, (45/640, 304/480, 320/640, 326/480))
+        c(run.last['satmap'] == 1 and vertical > 350 and horizontal > 500,
           mission + ' shows both walls', str((vertical, horizontal)))
 
+        apron_rgb = (8, 8, 12) if mission == 'AMY_SCN1' else (4, 4, 8)
         def apron(r, g, b):
-            return (r == 0) & (g == 0) & (b == 0)
+            return (r == apron_rgb[0]) & (g == apron_rgb[1]) & (b == apron_rgb[2])
 
         east = count_px(run.shots['final'], apron, (331/640, 90/480, 345/640, 260/480))
         south = count_px(run.shots['final'], apron, (60/640, 302/480, 280/640, 308/480))
@@ -9400,6 +9529,23 @@ def silver_staff_native_patrol_aim(c):
     for tick, angle in ((4744, 2569256), (4835, -1386530)):
         twist = samples.get(tick, {}).get('w_twist', math.inf)
         c(abs(twist - angle / 65536) <= 0.05, 'the patroller keeps the original torso aim at tick %d' % tick, str(twist))
+
+
+@sequence
+def silver_staff_native_wall_and_formation(c):
+    """A patroller rebounds from the wall and clears its old route on returning to formation."""
+    ticks = ' '.join(map(str, [*range(168, 3109, 14), *range(3127, 16922, 19)]))
+    run = c.run(secs=16921 / 182 + 0.01, throttle=0, twist=0, mission='SILVSCN1', dos_look=True,
+                mech='maddog/mdg00std', size='640x480', dump='/0.001',
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'none', 'MW2_WATCH_ACTOR': '8'})
+    samples = {state['now'] * 182 // 1000: state for state in run.states}
+    positions = {15439: (116661, -19710), 15667: (116655, -19716),
+                 16845: (116075, -16021), 16921: (115960, -15782)}
+    actual = {tick: (samples[tick].get('w_x'), samples[tick].get('w_z')) for tick in positions if tick in samples}
+    c(actual == positions, 'the patroller rebounds and backs away at the recorded positions', str(actual))
+    aim = samples.get(16921, {})
+    c((aim.get('w_goal_x'), aim.get('w_goal_z'), aim.get('w_hd')) == (124711, -23215, 145.0),
+      'the new waypoint brings its legs into the DOS firing cone', str(aim))
 
 
 @sequence
@@ -9576,6 +9722,56 @@ def umber_wall_native_attack_route(c):
 
 
 @sequence
+def umber_wall_native_hangar_volley(c):
+    """The gunship uses the geometry named by its skeleton and can fire over the roof."""
+    tick = 16712
+    ticks = ' '.join(map(str, [*range(168, 3109, 14), *range(3127, tick + 1, 19)]))
+    run = c.run(secs=tick / 182 + 0.01, throttle=0, twist=0, mission='UMBESCN1', dos_look=True,
+                mech='maddog/mdg00std', size='640x480',
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_AI_AIM_TRACE': '1', 'MW2_DEBRIS_TRACE': '1', 'MW2_FX_TRACE': '1', 'SDL_AUDIODRIVER': 'none'})
+    shot = re.search(r'^aiaim 65\.31 actor 5 w 23 hit 1 .*? eye (-?\d+) (\d+) (-?\d+) ', run.out, re.M)
+    c(shot is not None and 9700 < int(shot[2]) < 10000,
+      'the first gunship fires over the roof at the recorded flight height', str(shot.groups() if shot else None))
+    c('debris bounce 16313 body 11' in run.out.splitlines(),
+      'the mine assembly launches the shovel fragment in its original physics slot')
+
+    impact = re.search(r'^fx 87\.5s type 1 at (-?\d+),4229,61089$', run.out, re.M)
+    c(impact is not None and abs(int(impact[1]) + 16865) <= 1,
+      'the angled gunship muzzle places the mine impact at the original coordinates', str(impact[0] if impact else None))
+    bounces = re.findall(r'^debris bounce 16712 body (\d+)$', run.out, re.M)
+    c(bounces == ['3'], 'only the original fragment bounces on the following update', str(bounces))
+
+
+@sequence
+def rust_heart_native_convoy_sphere(c):
+    """A pulse passes the convoy car on the missed shot and hits it on the next recorded update."""
+    tick = 20455
+    ticks = ' '.join(map(str, [*range(168, 3109, 14), *range(3127, tick + 1, 19)]))
+    run = c.run(secs=tick / 182 + 0.01, throttle=0, twist=0, mission='WHITSCN1', dos_look=True,
+                mech='maddog/mdg00std', size='640x480',
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_FX_TRACE': '1', 'SDL_AUDIODRIVER': 'none'})
+    impacts = [(time, int(x), int(z)) for time, x, z in
+               re.findall(r'^fx (112\.[23])s type 1 at (-?\d+),-?\d+,(-?\d+)$', run.out, re.M)]
+    car = [(time, x, z) for time, x, z in impacts if abs(x + 41000) < 150 and abs(z + 2400) < 100]
+    c(car == [('112.3', -40972, -2403)],
+      'only the later pulse clips the convoy car at the recorded location', str(car))
+
+
+@sequence
+def cold_crescent_native_order_dependencies(c):
+    """The Terraformer defenders receive their orders on successive DOS updates."""
+    tick = 20683
+    ticks = ' '.join(map(str, [*range(168, 3109, 14), *range(3127, tick + 1, 19)]))
+    run = c.run(secs=tick / 182 + 0.01, throttle=0, twist=0, mission='CYANSCN1', dos_look=True,
+                mech='maddog/mdg00std', size='640x480',
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_DEBUG_NODE_TASKS': '1', 'SDL_AUDIODRIVER': 'none'})
+    orders = re.findall(r'^node task (113\.(?:12|23)) table (\d) kind 0x2 .*? -> 2 target 0x20000 ', run.out, re.M)
+    c(orders == [('113.12', '1'), ('113.12', '2'), ('113.12', '4'),
+                 ('113.23', '2'), ('113.23', '3'), ('113.23', '4')],
+      'the third star receives its attack order one update after the others', str(orders))
+
+
+@sequence
 def golden_spade_native_chunk_spawns(c):
     """The opening debris and the second attacker's firing approach match the DOS capture."""
     with open(os.path.join(HERE, 'gold_dos_chunk_ticks.txt')) as capture:
@@ -9696,8 +9892,9 @@ def falcon_trial_native_touchdown_sounds(c):
 @sequence
 def arkham_bridge_native_structure_order(c):
     """Enemy orders and the Stormcrow's pursuit and reverse gait follow the DOS trace."""
-    ticks = ' '.join(map(str, [*range(168, 3109, 14), *range(3127, 7878, 19)]))
-    run = c.run(secs=7877 / 182 + 0.01, throttle=0, twist=0, mission='GREESCN1', dos_look=True,
+    tick = 14071
+    ticks = ' '.join(map(str, [*range(168, 3109, 14), *range(3127, tick + 1, 19)]))
+    run = c.run(secs=tick / 182 + 0.01, throttle=0, twist=0, mission='GREESCN1', dos_look=True,
                 mech='maddog/mdg00std', size='640x480', dump='/0.001',
                 env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_DEBUG_NODE_TASKS': '1', 'MW2_WATCH_ACTOR': '0',
                      'MW2_DEBRIS_TRACE': '1', 'SDL_AUDIODRIVER': 'none'})
@@ -9721,6 +9918,10 @@ def arkham_bridge_native_structure_order(c):
     bounces = re.findall(r'^debris bounce (\d+) body 7$', run.out, re.M)
     c('7877' in bounces and '7820' not in bounces,
       'the pavement height preserves the pursuer’s shot and the resulting debris bounce', str(bounces))
+
+    bounces = re.findall(r'^debris bounce 14071 body (\d+)$', run.out, re.M)
+    c(bounces == ['2', '6'],
+      'the rounded structure centre puts the Kit Fox shot and both bounces on the DOS update', str(bounces))
 
 
 @sequence
@@ -9750,11 +9951,13 @@ def bronze_anvil_native_detached_mount(c):
 @sequence
 def taupe_native_repair_vehicle_rebound(c):
     """The repair vehicle matches the terrain rebounds, avoidance probe and late missile impacts."""
-    ticks = ' '.join(map(str, [*range(168, 3109, 14), *range(3127, 10367, 19)]))
-    run = c.run(secs=10366 / 182 + 0.01, throttle=0, twist=0, mission='TAUPSCN1', dos_look=True,
+    tick = 16085
+    ticks = ' '.join(map(str, [*range(168, 3109, 14), *range(3127, tick + 1, 19)]))
+    run = c.run(secs=tick / 182 + 0.01, throttle=0, twist=0, mission='TAUPSCN1', dos_look=True,
                 mech='maddog/mdg00std', size='640x480', dump='/0.001',
-                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_WATCH_ACTOR': '1', 'MW2_FX_TRACE': '1', 'SDL_AUDIODRIVER': 'none'})
-    expected = {6547: (10308, 26908), 6585: (10495, 26884), 7079: (10224, 25391), 8561: (6414, 19774)}
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_WATCH_ACTOR': '1', 'MW2_FX_TRACE': '1', 'MW2_DEBRIS_TRACE': '1',
+                     'SDL_AUDIODRIVER': 'none'})
+    expected = {6547: (10308, 26908), 6585: (10495, 26884), 7079: (10224, 25391), 8561: (6414, 19774), 11867: (3155, 20228)}
     actual = {tick: (state.get('w_x'), state.get('w_z')) for state in run.states
               if (tick := state['now'] * 182 // 1000) in expected}
     c(actual == expected, 'the repair vehicle follows the same route past the slope', str(actual))
@@ -9762,6 +9965,18 @@ def taupe_native_repair_vehicle_rebound(c):
     effects = re.findall(r'^fx 57\.0s type c at ([^\n]+)$', run.out, re.M)
     c(effects == ['-564,307,17524', '-3342,443,17324'],
       'the mounted launchers send both missiles to the native impact points on the same update', str(effects))
+
+    ground_impacts = re.findall(r'^fx (?:58\.4|58\.8|59\.0)s type c at ([^\n]+)$', run.out, re.M)
+    c(ground_impacts == ['7882,0,13713', '10512,0,12547', '8874,0,12622'],
+      'three missiles burst where their paths cross ground level', str(ground_impacts))
+    bounces = [line for line in run.out.splitlines() if line.startswith('debris bounce 11069 ')]
+    c(bounces == ['debris bounce 11069 body 5', 'debris bounce 11069 body 8'],
+      'the two recorded debris bodies bounce on the same update as DOS', str(bounces))
+    c('debris bounce 13273 body 1' in run.out.splitlines(),
+      'the late Gauss impact places its debris at the recorded ground crossing')
+
+    c('fx 88.4s type c at 4493,0,19839' in run.out.splitlines(),
+      'the settled repair vehicle changes the grazing missile’s convergence at the original tick')
 
 
 @sequence
@@ -9816,6 +10031,91 @@ def wolf_trial_native_enemy_jet_sound(c):
     c(len(landing) == 1, 'the Jenner lands on the recorded update after fuel exhaustion', str(landing))
 
 
+def dos_irregular_frames(end_tick):
+    from itertools import cycle
+
+    ticks = list(range(168, 323, 14))
+    for step in cycle((13, 21, 9, 26, 14, 17, 22, 11)):
+        ticks.append(ticks[-1] + step)
+        if ticks[-1] >= end_tick:
+            return ticks
+
+
+@sequence
+def taupe_native_jet_sound_origin(c):
+    """The distant Kit Fox uses the original jet cue and keeps its footing at a terrain seam."""
+    ticks = dos_irregular_frames(12930)
+    run = c.run(secs=ticks[-1] / 182, throttle=0, twist=0, mission='TAUPSCN1', dos_look=True,
+                mech='maddog/mdg00std', size='640x480', dump='/0.001',
+                env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, ticks)), 'MW2_SFX_LOG': '1',
+                     'MW2_SFX_SIMCLOCK': '1', 'MW2_WATCH_ACTOR': '5'})
+    first = re.findall(r'^SFXLOG (59\.\d+) snd 223 vol [\d.]+ delay ([\d.]+) pan ([\d.]+)', run.out, re.M)
+    c(first[:2] == [('59.572', '1.500', '0.30'), ('59.687', '1.500', '0.30')],
+      'the first audible jet cues use the recorded nozzle position', str(first[:2]))
+
+    expected = {11696: (-34653, 69), 11710: (-34652, 68), 12907: (-26429, 3904)}
+    actual = {tick: (state['w_x'], state['w_z']) for state in run.states
+              if (tick := state['now'] * 182 // 1000) in expected}
+    c(actual == expected, 'the Kit Fox follows its DOS route across the terrain seam', str(actual))
+
+
+@sequence
+def bronze_anvil_native_scenery_audio_order(c):
+    """Scenery and detached parts use the DOS audio order."""
+    ticks = [*range(168, 3109, 14), *range(3127, 8961, 19)]
+    run = c.run(secs=ticks[-1] / 182 + 0.01, throttle=0, twist=0, mission='BRONSCN1', dos_look=True,
+                mech='maddog/mdg00std', size='640x480',
+                env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, ticks)), 'MW2_SFX_LOG': '1',
+                     'MW2_SFX_SIMCLOCK': '1', 'MW2_DEBRIS_TRACE': '1'})
+    loops = re.findall(r'^LOOPLOG 0\.000 task \d+ (\w+) run 1 vol \d+ rate (\d+)$', run.out, re.M)
+    c(loops == [('helicptr', '11686'), ('jettaxi', '11466')],
+      'the helicopter and dropship consume the first two scenery audio draws in DOS order', str(loops))
+    c('debris bounce 2506 body 4' in run.out.splitlines(),
+      'the ground vehicle muzzle puts the Gauss impact debris on the recorded bounce update')
+
+    sounds = re.findall(r'^SFXLOG 48\.709 snd (181|251) ', run.out, re.M)
+    c(sounds == ['181', '251'], 'the tank kicks its detached turret before the laser impact cue', str(sounds))
+
+
+@sequence
+def nova_native_player_jet_cadence(c):
+    """The Nova asks for the authored jet cue on each powered update."""
+    ticks = range(168, 2815, 14)
+    run = c.run(secs=2814 / 182 + 0.01, throttle=0, twist=0, mission='BRONSCN1', dos_look=True,
+                mech='nova/nva00std', size='640x480', dump='/0.001', hold=[(1869 / 182, 2093 / 182, 'j')],
+                env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, ticks)), 'MW2_SFX_LOG': '1'})
+    cues = re.findall(r'^SFXLOG ([\d.]+) snd 223 vol 0\.40 pan -[\d.]+$', run.out, re.M)
+    c(len(cues) == 16 and cues[:2] == ['10.308', '10.385'] and cues[-1:] == ['11.462'],
+      'all 16 updates request the cockpit jet cue from the left nozzle', str(cues))
+    expected = {1876: 0, 1890: 6, 1904: 25, 2100: 843, 2240: 1282, 2800: 0}
+    actual = {tick: state['y'] for state in run.states if (tick := state['now'] * 182 // 1000) in expected}
+    c(actual == expected, 'the rise, coast and landing match the original height checkpoints', str(actual))
+
+
+@sequence
+def amethyst_native_detached_arm_contact(c):
+    """An upward rebound into the floor retires the detached arm's collider."""
+    ticks = dos_irregular_frames(7900)
+    run = c.run(secs=ticks[-1] / 182 + 0.01, throttle=0, twist=0, mission='AMY_SCN1', dos_look=True,
+                mech='maddog/mdg00std', size='640x480',
+                env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, ticks)), 'MW2_AI_AIM_TRACE': '1', 'SDL_AUDIODRIVER': 'none'})
+    pulses = re.findall(r'^aiaim (4[23]\.\d+) actor 0 w 25 ', run.out, re.M)
+    c(pulses[:2] == ['43.07', '43.36'],
+      'the enemy releases its first two pulses at the original times after the arm lands', str(pulses))
+
+
+@sequence
+def golden_spade_native_lethal_impact(c):
+    """A lethal missile retains the DOS player-torso impact flags."""
+    ticks = dos_irregular_frames(6150)
+    run = c.run(secs=ticks[-1] / 182, throttle=0, twist=0, mission='GOLDSCN1', dos_look=True,
+                mech='maddog/mdg00std', size='640x480', dump='/0.01',
+                env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, ticks)), 'MW2_FX_TRACE': '1', 'SDL_AUDIODRIVER': 'none'})
+    impacts = re.findall(r'^plfx 33\.57 group \d+ type (\d+)$', run.out, re.M)
+    c(run.last['dead'] == 1 and impacts == ['16', '16', '17'],
+      'two laser hits and the lethal missile use the original player impact types', str(impacts))
+
+
 @sequence
 def scorching_sand_native_descent_brake(c):
     """The lead Jenner uses its jets to arrest a fast descent below the DOS altitude limit."""
@@ -9829,6 +10129,18 @@ def scorching_sand_native_descent_brake(c):
     running = re.findall(r'^anim 31\.(?:07|17)s actor 4 held 0 .*? y 0 ground 0 throttle 1\.00 key (\S+) \(seq 1\)$',
                          run.out, re.M)
     c(running == ['13.83', '14.00'], 'the grounded Jenner advances to the recorded running key', str(running))
+
+
+@sequence
+def scorching_sand_native_jump_fire(c):
+    """The airborne Jenner picks its weapon before deciding how to finish the jump."""
+    tick = 15629
+    ticks = ' '.join(map(str, [*range(168, 3109, 14), *range(3127, tick + 1, 19)]))
+    run = c.run(secs=tick / 182 + 0.01, throttle=0, twist=0, mission='BROWSCN1', dos_look=True,
+                mech='maddog/mdg00std', size='640x480',
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_AI_AIM_TRACE': '1', 'SDL_AUDIODRIVER': 'none'})
+    shots = re.findall(r'^aiaim (85\.\d+) actor 4 w (\d+) hit \d+ dist .*$', run.out, re.M)
+    c(('85.77', '25') in shots, 'the Jenner releases the selected missile during its jump', str(shots))
 
 
 @sequence

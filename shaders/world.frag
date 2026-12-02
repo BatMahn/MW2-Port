@@ -59,7 +59,7 @@ vec3 ti_light(vec3 nn) {
 // (base is the index), 1 flat lit (base = ramp x 16), 2 textured (the texel's index through LUMA). The shade level =
 // ((C >> 1) x ((f x (128 - amb) >> 7) + amb)) / 0x440, f = 127 x cos(light, normal), less one per fog distance of
 // depth, clamped 0-15
-vec3 dos_colour(float idx) { return texture(u_dos_tab, vec2((idx + 0.5) / 256.0, 16.5 / 17.0)).rgb; }
+vec3 dos_colour(float idx) { return texelFetch(u_dos_tab, ivec2(int(clamp(idx, 0.0, 255.0)), 16), 0).rgb; }
 // DOS Gouraud (type 4: 0x3bb80 -> 0x3bd08 / 0x3bd69, the map mode's 0x12690 -> 0x1272d; both only with Gouraud on,
 // DAT_00097024, else the flat fill 0x59180). The vertices: projected to whole pixels about the window's centre,
 // ((p << s) / z + 2) >> 2 (0x3dfb7: quarter pixels, rounded), the shade c (16.16) = ramp x 16 + i (L + 1) / 16
@@ -231,8 +231,9 @@ void main() {
   if (u_dos != 0) {
     int kind = int(v_color.r + 0.5); float base = floor(v_color.g + 0.5), C = floor(v_color.b + 0.5);
     if (kind == 0) { o_color = vec4(dos_colour(base), 1.0); return; }
+    // DOS index textures use nearest sampling at level zero. The material branches can diverge within a pixel quad.
     // kind 4: a type 3 billboard - its texel indices as they are (0x38ae3 returns a 0x3000 word unshaded)
-    if (kind == 4) { vec4 tb = texture(u_tex, v_uv / u_texsize); if (tb.a < 0.5) discard; o_color = vec4(dos_colour(floor(tb.r * 255.0 + 0.5)), 1.0); return; }
+    if (kind == 4) { vec4 tb = textureLod(u_tex, v_uv / u_texsize, 0.0); if (tb.a < 0.5) discard; o_color = vec4(dos_colour(floor(tb.r * 255.0 + 0.5)), 1.0); return; }
     float nl = length(v_normal); vec3 Ld = u_dos_dir != 0 ? normalize(u_dos_lpos) : normalize(u_dos_lpos - v_world);
     // one-sided (0x3e1de): a polygon is drawn only when its normal faces the eye - (v0 - eye) . n < 0 - and lit by the
     // same normal, signed (0x3e086: 127 cos; behind the light below the ambient). The DOS normal (0x380a0 -> 0x3a4b9)
@@ -250,9 +251,19 @@ void main() {
     // part in its u (i, or 0); filled and dithered as 0x59e77 does (dos_gouraud). Flat-lit (types 1 / 2, 0x59180) and
     // textured (5-7: 0x5b549 affine, 0x3fb20 perspective) polygons have no dither in DOS
     if (kind == 3) { o_color = vec4(dos_gouraud(lev), 1.0); return; }
-    vec4 tx = texture(u_tex, v_uv / u_texsize); if (tx.a < 0.5) discard;
+    vec4 tx = textureLod(u_tex, v_uv / u_texsize, 0.0); if (tx.a < 0.5) discard;
     float ti = floor(tx.r * 255.0 + 0.5);
-    float si = lev >= 15.0 ? ti : floor(texture(u_dos_tab, vec2((ti + 0.5) / 256.0, (lev + 0.5) / 17.0)).r * 255.0 + 0.5);
+    // DOS MW2.EXE 0x38e38: damage remaps shaded levels, with full light bypassing LUMA.
+    int shade = int(lev);
+    if (shade < 15 && v_dnib > 0) {
+      if (u_dsign != 0) {
+        int headroom = ((15 - shade) << 16) / 15;
+        shade += (headroom * v_dnib + 0x8000) >> 16;
+      } else {
+        shade = (shade * (16 - v_dnib) + 8) >> 4;
+      }
+    }
+    float si = shade >= 15 ? ti : floor(texelFetch(u_dos_tab, ivec2(int(ti), shade), 0).r * 255.0 + 0.5);
     o_color = vec4(dos_colour(si), 1.0); return;
   }
 #endif

@@ -441,6 +441,9 @@ Gouraud shading. The DOS palette and dithering remain, and on Direct3D 12, Vulka
 can smooth the interpolated polygons' outlines. Those backends also interpolate cockpit and clipped geometry
 above 1024×768 in Native mode. Set `render=full-native` to reproduce the exact DOS spans
 at full resolution, or choose a fixed DOS resolution to get exact spans at 4:3.
+On Adreno X1 with Mesa Turnip, fixed resolutions also use interpolated palette shading
+to avoid a GPU reset in the exact span shader. The Linux release provides x86_64 and
+AArch64 tarballs.
 
 Resolution (with anti-aliasing), the display mode and the look are also in the game: the global menu (Esc / right
 button) -> COMBAT VARIABLES (RESOLUTION, DISPLAY, RENDERER, TEXTURES - RENDERER and TEXTURES head the DETAIL group). Controls follow your install's GAMEKEY.MAP / INPUT.MAP; set them up in the

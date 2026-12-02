@@ -133,7 +133,10 @@ static int ref_get(const ai_mind *m, const ai_view *v, int ref, float *d, float 
         *d = v->leader_dist;
         return 1;
     case 0x40:
-        if (m->to_navref) return ref_get(m, v, 0x2101, d, radius, is_enemy);
+        /* DOS 0x2164f reads the current target. An attacker can interrupt
+         * a nav order while its waypoint is still saved for the return. */
+        if (m->to_navref && (!ai_dos_int || m->state == AI_GODIRECT))
+            return ref_get(m, v, 0x2101, d, radius, is_enemy);
         if (!m->target && (m->state == AI_GODIRECT || m->state == AI_RECON))
             return ref_get(m, v, 0x2a, d, radius, is_enemy);   /* the order's nav is the "target" there */
         if (!v->has_enemy) return 0;                            /* else the enemy engaged */
@@ -188,7 +191,9 @@ static int action(ai_mind *m, const ai_rule *r)
         m->entered = 1; m->entered_from = m->state;   /* 0x10013320 -> 0x10013e00(pushed state, pushed target) */
         m->state = m->prev_state;
         m->target = m->state == AI_TARGET || m->state == AI_ATTACK;
-        m->rule_fired = 1;
+        /* DOS 0x22783 returns zero after the pop. The restored state can
+         * write movement inputs in the same controller visit at 0x215c4. */
+        m->rule_fired = !ai_dos_int;
         return 0;
     case 4: m->post_cond = r->cond; return 0;   /* 0x100141e0: post (cond, +0xdc) to the leader - itself if it leads; no state change */
     default: return 0;
@@ -570,6 +575,16 @@ static void end_manoeuvre(ai_mind *m, int *flank_slots)
     m->man_phase = 0;
 }
 
+void ai_dos_after_fire(ai_mind *m, int *flank_slots)
+{
+    if (!m->dos_jump_followup) return;
+    m->dos_jump_followup = 0;
+    if (ai_rand(m, 4) == 0) {
+        m->forced_man = 5;
+        if (m->man == 9) end_manoeuvre(m, flank_slots);
+    }
+}
+
 void ai_dos_attack_exit(ai_mind *m, int *flank_slots)
 {
     if (m->man >= 0) end_manoeuvre(m, flank_slots);
@@ -719,7 +734,8 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R,
             if (m->man_phase == 0) {
                 if (v->can_jump && v->heat < 40.0f && v->jump_low) { m->jet = 1; break; }
                 m->man_phase = 1; m->man_phase_ticks = 0;
-                if (v->can_jump && v->heat < 20.0f && ai_rand(m, 4) == 0) m->forced_man = 5;
+                /* 0x2d5de selects a weapon before 0x2d6a9 rolls for the next manoeuvre. */
+                m->dos_jump_followup = v->can_jump && v->heat < 20.0f;
             } else if (m->man_phase == 1) {
                 m->man_phase_ticks += ticks;
                 if (m->man_phase_ticks > 182.0f) m->man_phase = 2; else m->jet = 1;
@@ -933,7 +949,10 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
                 if (!action(m, r)) { if (m->rule_fired) fired = 1; continue; }   /* a pop changed the state */
                 fired = 1;
                 m->entered = 1; m->entered_from = m->state;                 /* 0x10013e00: exit + entry, even into the same state */
-                if (r->cond == 3 && m->to_navref) m->nav_ok = 0;            /* 0x10014f60: the nav reached is released */
+                /* Reaching an enemy in a temporary assignment leaves the
+                 * saved navigation point available to the attack rules. */
+                if (r->cond == 3 && m->to_navref && (!ai_dos_int || r->cond_ref == 0x2101 ||
+                    (m->state == AI_GODIRECT && r->cond_ref == 0x40))) m->nav_ok = 0;
                 if (r->cond == 7) m->c7_fired = 1;                          /* ref2 0x25: the condition's pick */
                 int allowed = program_allows(lib, m, r->next_state);
                 int next = r->next_state;

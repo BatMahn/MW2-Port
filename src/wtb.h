@@ -79,5 +79,7 @@ static inline int wtb_dos_split_piece(const wtb_model *model, const wtb_object *
 /* Parse a POLY payload. Returns 0 on success, -1 if malformed. */
 int  wtb_parse(const uint8_t *data, size_t len, wtb_model *out);
 void wtb_free(wtb_model *m);
+/* A scenery model's DOS LOD threshold, or -1 for an ordinary object. */
+int  wtb_dos_lod_distance(const wtb_object *object);
 
 #endif
