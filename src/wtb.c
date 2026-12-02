@@ -1,8 +1,18 @@
 /* wtb.c - see wtb.h. */
 #include "wtb.h"
 
+#include <ctype.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
+
+int wtb_dos_lod_distance(const wtb_object *object)
+{
+    if (!(object->flags & 0x1000)) return -1;
+    const char *suffix = strchr(object->name, '_');
+    const long distance = suffix && isdigit((unsigned char)suffix[1]) ? strtol(suffix + 1, NULL, 10) : 0;
+    return distance <= INT_MAX ? (int)distance : INT_MAX;
+}
 
 static float rdf64(const uint8_t *p)
 {

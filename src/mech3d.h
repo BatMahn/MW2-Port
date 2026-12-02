@@ -57,7 +57,7 @@ typedef struct {
     int       hull_count;
     float     hull_center[3], hull_radius;   /* the piece's bounding sphere (model space): its type 6 collision volume */
     int       sphere_ok;     /* hull_center / hull_radius computed */
-    int32_t   dos_sphere[4]; /* local whole-centimetre centre and radius */
+    int32_t   dos_sphere[4]; /* local whole-centimetre centre and radius, before render adjustments */
     int       moving;        /* world objects: carried by a path task (PTBL, world3d_paths) - pos / rot change every step:
                                 left out of the static world mesh and collision lists, drawn and hit-tested as they are */
     int       facing;        /* world objects of class 0x10 / 0x60 (the fire and smoke cards, OBJ type word): turned about
@@ -118,7 +118,8 @@ typedef struct {
     float        mount_local[8][3];   /* rest pose, heading 0, origin 0 (filled by mech3d_load) */
     float        mount_from[3];       /* the origin mount_pos was posed at */
     unsigned     mount_local_ok;
-    int32_t      centre_h;       /* MGEO int[0] of the record's name (the unit's centre above its feet), 0 if none */
+    int          mgeo_id;        /* DOS MGDF reference, 0 when no numeric reference was loaded */
+    int32_t      centre_h;       /* MGEO int[0], the unit's centre above its feet */
 } mech3d;
 /* the mount slot for a weapon in MEK location loc (H, LT, CT, RT, LA, RA, LL, RL), -1 if none */
 int  mech3d_mount_slot(int loc);
@@ -138,6 +139,7 @@ int  mech3d_group_point(const mech3d *m, int group, const float origin[3], float
 
 void mech3d_use_skeleton(mech3d *dst, const mech3d *src);   /* dst's meshes posed on src's skeleton (the engine's LOD swap) */
 int  mech3d_load(prj_archive *a, const char *record, int repr, mech3d *out);
+int  mech3d_read_mgeo(prj_archive *a, const mech3d *m, const char *record, prj_record *out);
 /* Combat Variables DISPLAY DETAIL: 0 high, 1 low (engine 0x1002ff90: detail level 1 / 2). Loads asking for representation
  * 0 use this one instead when the model has it. */
 extern int mech3d_lod;

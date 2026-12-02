@@ -131,6 +131,6 @@ typedef struct {
 /* scene: payload of the scene record (e.g. CYANSCN1). */
 int  mtbl_logic_init(mtbl_logic *ml, const uint8_t *scene, size_t len);
 /* Advance to time `now` (ms). Timer delays are mission seconds (engine: clock / 181). */
-void mtbl_logic_step(mtbl_logic *ml, int32_t now, const mtbl_world *w);
+void mtbl_logic_step(mtbl_logic *ml, int32_t now, const mtbl_world *w, int dos);
 
 #endif

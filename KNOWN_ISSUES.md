@@ -9,13 +9,18 @@ Open issues in the port. Technical details and evidence are in [ASSUMPTIONS.md](
   Select Vulkan in Combat Variables to keep playing. The mission and Radeon driver version
   are still unknown.
 - **DOS mission parity**. The opening captures agree in 48 of 49 scenarios. Bone Machine
-  retains the requested turret and reserve guards. The full Bronze Anvil and Golden Spade
-  captures match through 81 and 49 seconds, respectively. The 38-second captures match in 43
-  scenarios. Common 60-second captures match in 36 scenarios. The driven second Wolf Trial
-  and fourth Cadet Training mission match all recorded draws and both debrief files.
+  retains the requested turret and reserve guards. At the recorded frame cadence, all 48 other
+  stationary captures match every random draw through two minutes or the end of the capture.
+  The driven second Wolf Trial and fourth Cadet Training mission match all recorded draws and
+  both debrief files. On Sable Flame the driven Timber Wolf matches the turn over the ridge,
+  landing, and autopilot disengagement on target selection. Sustained autopilot reaches
+  the original stopping point and matches its random draws through roughly 136 seconds.
+  Later combat still diverges, and other approaches and frame schedules need coverage.
   The alternate Jill, Mary and Aquiline Fire captures also match. All ten configured
   Instant Action replays match the original's random draws through 60 seconds.
-  The target display still has differences in hidden-edge coverage.
+  Two paired target display captures at 640 × 480 match the original pixel for pixel.
+  Two Wolf Trial Satellite View captures match about 99.98% of the original pixels.
+  The paired 500 m captures on the first trial match pixel for pixel.
   [DOS parity audit](docs/AUDIT_DOS.md)
 - **Titanium simulation**. The 8-bit and 16-bit editions use their original combat tables. All 54
   single-player scenes pass the objective sweep with each disc archive. Isolated firing routines

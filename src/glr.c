@@ -54,8 +54,6 @@ typedef struct {
     int     batch_first[GLR_BATCHES];   /* + GLR_SLOTS: untextured; + 1: shadows; + 2: unlit plain colours (type 0); GLR_B0 + n bank 0 */
     int     batch_count[GLR_BATCHES];
     int     batch_acount[GLR_SLOTS];    /* of a slot's count: its alpha-flag polygons, last (the ARGB4444 reading, tex_a) */
-    uint8_t dos_damaged[GLR_SLOTS + 1]; /* surface batches that need a damage palette */
-    uint8_t *dos_damage;                /* one damage nibble per triangle */
     int     vertex_count;
     float      *tic;       /* vertex_count x 4: what tic_vbo holds */
     float      *tipn;      /* vertex_count x 6: the GL position and the normal the lights use (lit polygons) */
@@ -102,11 +100,9 @@ struct glr {
     float  center[3], radius;
     /* the DOS edition */
     int    dos;
-    int    dos_interpolated_gouraud;
+    glr_dos_gouraud dos_gouraud;
     int    prog;                            /* RB_PROG_WORLD, or RB_PROG_WORLD_DOS for the DOS look (glr_use_variant) */
     rb_tex dos_tex;                         /* 256 x 17: rows 0-15 the LUMA table (as indices), row 16 the palette (RGB) */
-    rb_tex dos_damage_tex[16];
-    unsigned dos_damage_valid;
     /* the DOS cockpit set's polygons (glr_view: mech3d_part.dos_pit), in emission order: their world corners (game
      * coordinates) for the draw order (dos_pit_ranks) */
 #define GLR_PIT_MAX 128
@@ -160,53 +156,13 @@ struct glr {
 static void glr_draw_arrays(glr *r, int first, int count)
 {
     r->D.u_first = first;
-    /* The fullscreen DOS horizon uses the palette fill shared by both world programs. */
-    rb_program(r->D.u_horizon ? RB_PROG_WORLD : r->prog);
+    /* The horizon and RGBA effects use the world program without DOS rasterization. */
+    rb_program(r->D.u_horizon || !r->F.u_dos ? RB_PROG_WORLD : r->prog);
     rb_uniforms(0, &r->F, sizeof r->F);
     rb_uniforms(1, &r->D, sizeof r->D);
     rb_draw(first, count);
 }
 
-/* DOS MW2.EXE 0x38e38: damage adjusts the 0..15 light level before the LUMA lookup. */
-static rb_tex dos_damage_palette(glr *r, int damage)
-{
-    if (!damage) return r->dos_tex;
-    rb_tex *tex = &r->dos_damage_tex[damage];
-    if (!(r->dos_damage_valid & (1u << damage))) {
-        uint8_t image[17][256][4];
-        memcpy(image, r->dos_img, sizeof image);
-        for (int level = 0; level < 16; level++) {
-            const int shade = glr_dos_damage_level(level, damage, r->dsign);
-            if (shade == 15) {
-                for (int x = 0; x < 256; x++) image[level][x][0] = (uint8_t)x;
-            } else {
-                memcpy(image[level], r->dos_img[shade], sizeof image[level]);
-            }
-        }
-        if (!*tex) {
-            *tex = rb_tex_new();
-            rb_tex_filter(*tex, RB_NEAREST, RB_NEAREST);
-            rb_tex_wrap(*tex, RB_CLAMP_TO_EDGE, RB_CLAMP_TO_EDGE);
-        }
-        rb_tex_image(*tex, 256, 17, image, 0);
-        r->dos_damage_valid |= 1u << damage;
-    }
-    return *tex ? *tex : r->dos_tex;
-}
-
-static void draw_dos_damage_batch(glr *r, const glr_layer *layer, int batch)
-{
-    int triangle = layer->batch_first[batch] / 3;
-    const int end = triangle + layer->batch_count[batch] / 3;
-    while (triangle < end) {
-        int first = triangle;
-        const int damage = layer->dos_damage[first];
-        do { triangle++; } while (triangle < end && layer->dos_damage[triangle] == damage);
-        rb_texture(1, dos_damage_palette(r, damage));
-        glr_draw_arrays(r, first * 3, (triangle - first) * 3);
-    }
-    rb_texture(1, r->dos_tex);
-}
 /* glBindTexture on unit 0 with its filters (the OpenGL renderer set them on the bound texture before each draw) */
 static void glr_bind(rb_tex t, int minf, int magf)
 {
@@ -268,7 +224,6 @@ void glr_destroy(glr *r)
     for (k = 0; k < 2; k++) rb_tex_delete(r->env_tex[k]);
     rb_tex_delete(r->ground_flat); rb_tex_delete(r->sky_flat);
     rb_tex_delete(r->dos_tex);
-    for (k = 1; k < 16; k++) rb_tex_delete(r->dos_damage_tex[k]);
     rb_tex_delete(r->ptab_tex);
     for (k = 0; k < 64; k++) rb_tex_delete(r->spr_tex[k]);
     for (k = 0; k < GLR_SLOTS; k++) rb_tex_delete(r->dome_tex[k]);
@@ -280,7 +235,6 @@ void glr_destroy(glr *r)
         rb_buf_delete(r->layer[k].sph_vbo);
         rb_buf_delete(r->layer[k].tic_vbo);
         free(r->kl[k]);
-        free(r->layer[k].dos_damage);
         free(r->layer[k].tic); free(r->layer[k].tipn); free(r->layer[k].tistat); free(r->layer[k].tip); free(r->layer[k].fp);
     }
     free(r);
@@ -336,7 +290,7 @@ static void upload_texture(glr *r, int slot, const texture *t)
     if (slot < GLR_SLOTS) r->tex_buf[slot] = px;
     r->tex_w[slot] = t->w;
     r->tex_h[slot] = t->h;
-    rb_tex_image_abgr(r->tex[slot], t->w, t->h, px, 1);
+    rb_tex_image_abgr(r->tex[slot], t->w, t->h, px, !r->dos);
     rb_tex_wrap(r->tex[slot], RB_REPEAT, RB_REPEAT);
 }
 
@@ -492,7 +446,6 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
     float *buf = NULL, *sph = NULL, *tic = NULL, *tipn = NULL, psph[4] = {0, 0, 0, 0}, mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
     glr_tipoly *tip = NULL;
     glr_fpoly *fp = NULL;
-    uint8_t *dos_damage = NULL;
     int pi, k, j, a, pass, b, tip_n = 0, tip_cap = 0, pit_o = -1, apoly, fp_n = 0, fp_cap = 0;
     size_t acount[GLR_SLOTS], apos[GLR_SLOTS];
     int cache_geometry = 0;
@@ -522,7 +475,6 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
     count = calloc(GLR_BATCHES, sizeof *count);
     pos = calloc(GLR_BATCHES, sizeof *pos);
     if (!buf || !sph || (r->ti_slots && (!tic || !tipn)) || !count || !pos) { free(buf); free(sph); free(tic); free(tipn); free(count); free(pos); return -1; }
-    memset(L->dos_damaged, 0, sizeof L->dos_damaged);
     if (r->ti_slots) memcpy(r->ti_pal[li], palette, sizeof r->ti_pal[li]);
 
     /* two passes: count triangles per texture batch, then write them grouped */
@@ -537,7 +489,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
             /* TEXTURES TITANIUM: a world object's Titanium model in place of its own; a Titanium mech's parts (ti) */
             const wtb_model *model = r->ti_slots && part->ti_model ? part->ti_model : &part->model;
             const int ti = r->ti_slots && (part->ti || part->ti_model);
-            const int interpolate_dos = r->dos_interpolated_gouraud && !part->dos_pit;
+            const int interpolate_dos = r->dos_gouraud != GLR_DOS_GOURAUD_EXACT && !part->dos_pit;
             const int draw_object = r->dos && li != GLR_ACTORS && model == &part->model ? part->dos_draw_object : 0;
             const wtb_object *o = model->object_count > 0 ? &model->objects[draw_object] : NULL;
             const int trial_wall = r->dos && !model->extended && li != GLR_ACTORS &&
@@ -869,13 +821,6 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                     else if (ty == 0 || ty == 2 || ty == 3) { poly_col[0] = 0; poly_col[1] = (float)((q->color >> 4) & 0xff); poly_col[2] = 0; }
                     else { poly_col[0] = ty == 4 ? 3.0f : 1.0f; poly_col[1] = (float)(((q->color >> 8) & 0xf) * 16); poly_col[2] = ty >= 5 ? 255.0f : (float)(q->color & 0xff); }
 #ifndef MW2_RB_GL12
-                    if (damage && batch < GLR_SLOTS) {
-                        if (!dos_damage) dos_damage = calloc(cap / 3, sizeof *dos_damage);
-                        if (dos_damage) {
-                            L->dos_damaged[batch] = 1;
-                            memset(dos_damage + pos[batch] / 3, damage, (size_t)(q->n - 2));
-                        }
-                    }
                     /* The GPU's DOS shader takes baked intensity for flat/Gouraud surfaces. */
                     if (damage && batch == GLR_SLOTS && (poly_col[0] == 1 || poly_col[0] == 3)) {
                         const float fraction = (float)damage / 16.0f;
@@ -1113,8 +1058,6 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
     rb_buf_data(L->vbo, buf, n * FLOATS_PER_VERTEX * sizeof *buf);
     rb_buf_data(L->sph_vbo, sph, n * 4 * sizeof *sph);
     if (tic) rb_buf_data(L->tic_vbo, tic, n * 4 * sizeof *tic);
-    free(L->dos_damage);
-    L->dos_damage = dos_damage;
     free(L->tic); free(L->tipn); free(L->tistat); free(L->tip); free(L->fp);
     L->tic = tic; L->tipn = tipn; L->tistat = NULL; L->tip = tip; L->tip_n = tip_n;
     L->fp = fp; L->fp_n = fp_n; fp = NULL;
@@ -1542,7 +1485,7 @@ static rb_tex sprite_texture(glr *r, const texture *t)
     k = r->spr_next;
     r->spr_next = (r->spr_next + 1) & 63;
     r->spr_src[k] = t;
-    rb_tex_image_abgr(r->spr_tex[k], t->w, t->h, t->rgba, 1);
+    rb_tex_image_abgr(r->spr_tex[k], t->w, t->h, t->rgba, !r->dos);
     rb_tex_wrap(r->spr_tex[k], RB_CLAMP_TO_EDGE, RB_CLAMP_TO_EDGE);
     return r->spr_tex[k];
 }
@@ -1648,7 +1591,6 @@ void glr_set_damage_shade(glr *r, int sign)
 {
     if (!r) return;
     r->dsign = sign != 0;
-    r->dos_damage_valid = 0;
 }
 
 void glr_set_dos_palette(glr *r, const uint8_t pal[256][3])
@@ -1656,7 +1598,6 @@ void glr_set_dos_palette(glr *r, const uint8_t pal[256][3])
     int x;
     for (x = 0; x < 256; x++) { r->dos_img[16][x][0] = pal[x][0]; r->dos_img[16][x][1] = pal[x][1]; r->dos_img[16][x][2] = pal[x][2]; }
     rb_tex_image(r->dos_tex, 256, 17, r->dos_img, 0);   /* (the whole table: a backend upload replaces it all) */
-    r->dos_damage_valid = 0;
 }
 
 void glr_set_dos(glr *r, const uint8_t pal[256][3], const uint8_t *luma)
@@ -1674,9 +1615,9 @@ void glr_set_dos(glr *r, const uint8_t pal[256][3], const uint8_t *luma)
     rb_tex_wrap(r->dos_tex, RB_CLAMP_TO_EDGE, RB_CLAMP_TO_EDGE);
 }
 
-void glr_set_dos_interpolated_gouraud(glr *r, int enabled)
+void glr_set_dos_gouraud(glr *r, glr_dos_gouraud mode)
 {
-    r->dos_interpolated_gouraud = enabled;
+    r->dos_gouraud = mode;
 }
 
 static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, int primary);
@@ -2387,7 +2328,8 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
     r->F.u_far = v->ortho_w > 0 ? 0.0f : v->far_cull;   /* the world and actor layers carry their spheres */
     U2(r->F.u_vp, (float)w, (float)h);                     /* the billboards' screen squares */
     U2(r->F.u_vpo, (float)x0, (float)y0);                  /* (and the DOS Gouraud fill's polygon) */
-    r->F.u_dos_near = v->dos_near;
+    /* Hardware interpolation uses the projection's near plane for insets. */
+    r->F.u_dos_near = r->dos_gouraud == GLR_DOS_GOURAUD_INTERPOLATED ? 0 : v->dos_near;
     r->F.u_pfade = r->dos ? 0.0f : r->pfade;
     r->F.u_notex = (v->notex_actors ? 1 : 0) | (v->notex_world ? 2 : 0);
     if (r->pfade > 0 && !r->dos) rb_texture(2, r->ptab_tex);
@@ -2398,7 +2340,9 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
 #if !defined(MW2_RB_GL12)
         /* Above the original resolutions, Native uses hardware coverage and
          * palette interpolation for the cockpit and clipped scene polygons. */
-        if (r->F.u_dos && r->dos_interpolated_gouraud && (w > 1024 || h > 768)) r->F.u_dos = 2;
+        if (r->F.u_dos && (r->dos_gouraud == GLR_DOS_GOURAUD_INTERPOLATED ||
+                           (r->dos_gouraud == GLR_DOS_GOURAUD_NATIVE && (w > 1024 || h > 768))))
+            r->F.u_dos = 2;
 #endif
         /* an explosion takes the light (0x51060: moved to the blast, the ambient 10 lower) */
         if (v->point_light) UV(r->F.u_dos_lpos, v->light_pos, 3);   /* (already in GL coordinates, as u_lpos) */
@@ -2484,10 +2428,6 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
             r->D.u_textured = 1;   /* Combat Variables textures: per object class (u_notex) */
         } else {
             r->D.u_textured = 0;
-        }
-        if (r->F.u_dos && L->dos_damaged[s]) {
-            draw_dos_damage_batch(r, L, s);
-            continue;
         }
         {   /* 3Dfx / S3 (texture.alt): the polygons without the alpha flag in tex[] (ARGB1555), the alpha-flag ones (acount,
              * last) in tex_a (ARGB4444) - or, with the texture cache (tex_cache_decide), both in the reading the cache holds

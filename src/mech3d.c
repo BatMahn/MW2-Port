@@ -61,6 +61,7 @@ void mech3d_use_skeleton(mech3d *dst, const mech3d *src)
     dst->dos_thng_count = src->dos_thng_count;
     memcpy(dst->dos_thng_node, src->dos_thng_node, sizeof src->dos_thng_node);
     dst->eye_node = src->eye_node; dst->twist_node = src->twist_node; dst->pitch_node = src->pitch_node;
+    dst->mgeo_id = src->mgeo_id;
     dst->centre_h = src->centre_h;
     memcpy(dst->pofo_node, src->pofo_node, sizeof src->pofo_node);
 }
@@ -81,6 +82,16 @@ int mech3d_load(prj_archive *a, const char *record, int repr, mech3d *out)
     mounts_local(out);
     return 0;
 }
+
+int mech3d_read_mgeo(prj_archive *a, const mech3d *m, const char *record, prj_record *out)
+{
+    if (mech3d_dos_hips && m->mgeo_id > 0) {
+        int rc = prj_read(a, prj_find_type(a, "MGEO"), m->mgeo_id, out);
+        if (rc != PRJ_ERR_NOT_FOUND) return rc;
+    }
+    return prj_read_named(a, "MGEO", record, out);
+}
+
 static int mech3d_load_repr(prj_archive *a, const char *record, int repr, mech3d *out)
 {
     prj_record rec;
@@ -165,9 +176,12 @@ static int mech3d_load_repr(prj_archive *a, const char *record, int repr, mech3d
         memcpy(out->skel_offset[out->skel_count], nd->offset, sizeof nd->offset);
         out->skel_count++;
     }
-    {   /* the centre height (MGEO int[0], the record's own name; engine controller +0xcc, 0x100400b0) */
+    {   /* DOS 0x4f13e loads geometry through the skeleton's MGDF reference. */
         prj_record mg;
-        if (prj_read_named(a, "MGEO", record, &mg) == PRJ_OK) {
+        for (k = 0; k < n; k++)
+            if (strcmp(chunks[k].tag, "MGDF") == 0 && chunks[k].size >= 2)
+                out->mgeo_id = (int16_t)(chunks[k].data[0] | (chunks[k].data[1] << 8));
+        if (mech3d_read_mgeo(a, out, record, &mg) == PRJ_OK) {
             if (mg.size >= 4) out->centre_h = (int32_t)((uint32_t)mg.data[0] | ((uint32_t)mg.data[1] << 8) | ((uint32_t)mg.data[2] << 16) | ((uint32_t)mg.data[3] << 24));
             prj_record_free(&mg);
         }
@@ -1550,6 +1564,7 @@ typedef struct {
     int      type;                /* TSK type: 5 path, 0 spin, 1 colour frames, 2 circling, 4 sound */
     int      rec, node, mode, rotate, ended;   /* mode 0 loop, 1 repeat, 2 oneshot */
     uint32_t period;
+    int      object_order, authored_order;
     float    due, start;
     int      path;
     wp_filt  pos[3], ang[3];      /* x y z; pitch yaw roll */
@@ -1943,6 +1958,14 @@ static void vehicle_decals(wtb_object *o)
     free(mv);
 }
 
+static int wp_dos_task_order(const void *a, const void *b)
+{
+    const wp_task *left = a, *right = b;
+    if (left->rec != right->rec) return left->rec - right->rec;
+    if (left->object_order != right->object_order) return left->object_order - right->object_order;
+    return right->authored_order - left->authored_order;
+}
+
 world3d_paths *world3d_paths_load(prj_archive *a, const char *scene, mech3d *world)
 {
     bwd_mission m;
@@ -1953,7 +1976,7 @@ world3d_paths *world3d_paths_load(prj_archive *a, const char *scene, mech3d *wor
     if (!P || !(P->paths = calloc(64, sizeof *P->paths))) { free(P); bwd_mission_free(&m); return NULL; }
     for (i = 0; i < m.record_count; i++) {
         const bwd_record *br = &m.records[i];
-        int ri = -1;
+        int ri = -1, object_order[WP_NODES] = {0};
         for (k = 0; k < br->chunk_count; k++) {
             const bwd_chunk *c = &br->chunks[k];
             bwd_tsk tk;
@@ -1983,6 +2006,7 @@ world3d_paths *world3d_paths_load(prj_archive *a, const char *scene, mech3d *wor
                     bwd_obj o;
                     wp_rec *r = &P->recs[ri];
                     if (bwd_obj_decode(&br->chunks[j], &o) != 0 || o.index < 0 || o.index >= WP_NODES) continue;
+                    object_order[o.index] = j;
                     r->present[o.index] = 1;
                     r->parent[o.index] = o.parent;
                     wp_yaw(&r->local[o.index], (float)o.rotation[1] / 65536.0f);
@@ -1996,6 +2020,8 @@ world3d_paths *world3d_paths_load(prj_archive *a, const char *scene, mech3d *wor
             t = &P->tasks[P->ntask++];
             memset(t, 0, sizeof *t);
             t->type = tk.type; t->rec = ri; t->node = tk.node; t->path = pi; t->period = tk.period;
+            t->object_order = object_order[tk.node];
+            t->authored_order = k;
             if (tk.type != 5) {   /* created at load (0x10008280 mode 0): the start time 0 */
                 int ok = 1;
                 if (tk.type == 0) {        /* "%f,%f,%f,%f": pitch, yaw, roll degrees per <4th> seconds (x 181 ticks) */
@@ -2049,6 +2075,10 @@ world3d_paths *world3d_paths_load(prj_archive *a, const char *scene, mech3d *wor
     }
     bwd_mission_free(&m);
     if (P->ntask == 0) { world3d_paths_free(P); return NULL; }
+    /* DOS 0x35f90 visits the placed objects in their original order.
+     * Within one object, 0x17310 prepends tasks to that object's list. */
+    if (mech3d_dos_hips)
+        qsort(P->tasks, (size_t)P->ntask, sizeof *P->tasks, wp_dos_task_order);
     P->nparts = world->part_count;
     P->part_rec = malloc((size_t)(P->nparts > 0 ? P->nparts : 1) * sizeof *P->part_rec);
     P->part_node = malloc((size_t)(P->nparts > 0 ? P->nparts : 1) * sizeof *P->part_node);
@@ -2084,7 +2114,11 @@ world3d_paths *world3d_paths_load(prj_archive *a, const char *scene, mech3d *wor
             if (strcmp(pp->rec, P->recs[i].rec) == 0 && pp->obj_index >= 0 && pp->obj_index < WP_NODES && wp_carried(&P->recs[i], pp->obj_index)) {
                 P->part_rec[q] = i; P->part_node[q] = pp->obj_index;
                 pp->moving = 1;
-                if (pp->model.object_count > 0) vehicle_decals(&pp->model.objects[0]);
+                if (pp->model.object_count > 0) {
+                    if (mech3d_dos_hips && pp->coll == 6 && !pp->dos_sphere[3])
+                        mech3d_dos_model_sphere(&pp->model.objects[0], pp->dos_sphere);
+                    vehicle_decals(&pp->model.objects[0]);
+                }
                 if (mw2_development_env("MW2_DEBUG_CARDS")) fprintf(stderr, "carried %d %s %s\n", q, pp->rec, pp->model_name);   /* TEST hook */
                 break;
             }
@@ -2117,17 +2151,6 @@ static int wp_rotation_for(const world3d_paths *P, int i, const char *record, in
 void world3d_paths_dos_seed(world3d_paths *P, const char *record, int node, unsigned period, int32_t yaw)
 {
     if (!P) return;
-    /* The DOS task list runs the newest rotation on each node first. */
-    int first = 0, last = P->ntask - 1;
-    while (first < last) {
-        while (first < last && !wp_rotation_for(P, first, record, node)) first++;
-        while (first < last && !wp_rotation_for(P, last, record, node)) last--;
-        if (first < last) {
-            wp_task swap = P->tasks[first];
-            P->tasks[first++] = P->tasks[last];
-            P->tasks[last--] = swap;
-        }
-    }
     wp_task *rotation = NULL;
     for (int i = 0; i < P->ntask; i++) {
         if (!wp_rotation_for(P, i, record, node)) continue;
@@ -2154,21 +2177,17 @@ int world3d_paths_step(world3d_paths *P, mech3d *world, float now, unsigned *dos
         }
         P->dos_started = 1;
     }
-    if (dos_phase) {
-        /* 0x40e2a reads the placed transform before this pass applies the
-         * path changes to the scene graph. */
-        for (i = 0; i < P->ntask; i++) {
-            wp_task *t = &P->tasks[i];
-            wp_xf placed;
-            if (t->type == 4 && !t->ended && now >= t->due &&
-                wp_world(&P->recs[t->rec], t->node, &placed, 0) == 0)
-                memcpy(t->dos_sound_pos, placed.t, sizeof t->dos_sound_pos);
-        }
-    }
     for (i = 0; i < P->ntask; i++) {
         wp_task *t = &P->tasks[i];
         if (t->ended) { ended |= t->ended == 1; t->ended = 2; continue; }   /* 1: ended since the last step */
         if (now < t->due) continue;
+        if (dos_phase && t->type == 4) {
+            /* 0x40e2a reads the transform after any earlier path tasks
+             * have placed the node (0x1c051). */
+            wp_xf placed;
+            if (wp_world(&P->recs[t->rec], t->node, &placed, 0) == 0)
+                memcpy(t->dos_sound_pos, placed.t, sizeof t->dos_sound_pos);
+        }
         t->due = now + (float)t->period;                    /* 0x100083d0: next run at now + period */
         if (!(t->type == 5 ? wp_run(P, t, now) : wp_run_other(P, world, t, now, dos_phase))) { t->ended = 2; ended = 1; }
     }

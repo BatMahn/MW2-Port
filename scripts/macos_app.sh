@@ -42,6 +42,8 @@ bundle() {
       chmod u+w "$APP/Contents/Frameworks/$LIB"
       install_name_tool -id "@executable_path/../Frameworks/$LIB" "$APP/Contents/Frameworks/$LIB"
       install_name_tool -change "$SDL" "@executable_path/../Frameworks/$LIB" "$APP/Contents/MacOS/$BIN"
+      strip -S "$APP/Contents/Frameworks/$LIB"
+      sh scripts/check_release_binary.sh "$APP/Contents/Frameworks/$LIB"
       echo "bundled $SRC into $APP" ;;
   esac
   cat > "$APP/Contents/Info.plist" <<PLIST

@@ -180,12 +180,13 @@ static int standing_protection(const mtbl_logic *ml, int node)
     return 1;
 }
 
-void mtbl_logic_step(mtbl_logic *ml, int32_t now, const mtbl_world *w)
+void mtbl_logic_step(mtbl_logic *ml, int32_t now, const mtbl_world *w, int dos)
 {
     int t, i, changed = 1, guard = 0;
     ml->now = now;
-    /* repeat while something finishes, so chains resolve within one step */
-    while (changed && guard++ < 16) {
+    /* DOS 0x16e80 visits each node once. A backward dependency is seen on
+     * the next update. The other editions keep the existing chained pass. */
+    while (changed && guard++ < (dos ? 1 : 16)) {
         changed = 0;
         for (t = 0; t < ml->table_count; t++) {
             for (i = 0; i < ml->tables[t].node_count; i++) {

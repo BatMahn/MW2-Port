@@ -19,6 +19,7 @@
  */
 #include "rb_gl12.h"
 #include "glr.h"
+#include "dos_raster.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -743,24 +744,10 @@ static int dos_gouraud_spans(const wv *v0, int lev)
     g_lastpoly = s0;
     /* Use the original span origin for shading and dither, even when skipping offscreen rows and runs. */
     for (y = V[top][1] > ymin ? V[top][1] : ymin; y <= ybot && y <= ymax; y++) {
-        int e[2][2], d, x0, w, st;
+        const dos_gouraud_span span = dos_gouraud_row(V, CF, m, top, ybot, y);
+        const int x0 = span.x, w = span.width, st = span.step;
         const int py = ybase - y;
         const float y0n = ((float)py - (float)G.vp[1]) / (float)G.vp[3] * 2.0f - 1.0f, y1n = ((float)(py + 1) - (float)G.vp[1]) / (float)G.vp[3] * 2.0f - 1.0f;
-        for (d = 0; d < 2; d++) {   /* dos_gchain: the backward (-1) and forward chains at row y, (x, c) in 16.16 */
-            const int dir = d ? 1 : -1;
-            int a = top, b2 = (a + dir + m) % m, r0 = V[top][1], cnt, yq, gg;
-            unsigned tt;
-            for (gg = 0; gg < 20 && V[b2][1] == V[a][1] && b2 != top; gg++) { a = b2; b2 = (a + dir + m) % m; }
-            cnt = V[b2][1] - V[a][1]; yq = y == ybot && y > r0 ? y - 1 : y;
-            for (gg = 0; gg < 20 && yq >= r0 + cnt && b2 != top; gg++) { r0 += cnt; a = b2; b2 = (a + dir + m) % m; cnt = V[b2][1] - V[a][1]; if (cnt == 0) cnt = 1; }
-            if (cnt == 0) cnt = 1;
-            tt = (unsigned)(y - r0);
-            e[d][0] = (int)((unsigned)(V[a][0] * 65536 + 0x8000) + tt * (unsigned)dos_idiv((V[b2][0] - V[a][0]) * 65536, cnt));
-            e[d][1] = (int)((unsigned)(CF[a] + 0x8000) + tt * (unsigned)dos_idiv(CF[b2] - CF[a], cnt));
-        }
-        if (e[1][0] <= e[0][0]) { int q0 = e[0][0], q1 = e[0][1]; e[0][0] = e[1][0]; e[0][1] = e[1][1]; e[1][0] = q0; e[1][1] = q1; }   /* 0x5a1d5 */
-        x0 = e[0][0] >> 16; w = (e[1][0] >> 16) - x0;
-        st = w != 0 ? dos_idiv(e[1][1] - e[0][1], (w >> 1) > 1 ? (w >> 1) : 1) : 0;
         if (w < 0 || w > 8192) continue;
         {   /* pixel pair j (pixels 2j, 2j + 1) shares val = cL + j s: lo = val >> 16 and hi = (val + 0x7fff) >> 16 (lo or lo +
              * 1), hi on the pixels with k + r even = (px + py + B) even: column 1 where x + y + phase is odd, phase = B + 1 */
@@ -769,13 +756,13 @@ static int dos_gouraud_spans(const wv *v0, int lev)
             int j = 0, j1;
             if (span_x + w < xmin) continue;
             while (j < n2 && span_x + 2 * j < xmax) {
-                const unsigned val = (unsigned)e[0][1] + (unsigned)j * (unsigned)st;
+                const unsigned val = (unsigned)span.shade + (unsigned)j * (unsigned)st;
                 const int lo = (int)((val >> 16) & 0xffu), hi = (int)(((val + 0x7fffu) >> 16) & 0xffu);
                 int kend;
                 if (st == 0) j1 = n2;
                 else {
                     for (j1 = j + 1; j1 < n2; j1++) {
-                        const unsigned v2 = (unsigned)e[0][1] + (unsigned)j1 * (unsigned)st;
+                        const unsigned v2 = (unsigned)span.shade + (unsigned)j1 * (unsigned)st;
                         if ((int)((v2 >> 16) & 0xffu) != lo || (int)(((v2 + 0x7fffu) >> 16) & 0xffu) != hi) break;
                     }
                 }

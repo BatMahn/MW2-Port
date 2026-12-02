@@ -35,7 +35,15 @@ jobs:
           path: dist/*.zip
 
   build-linux:
-    runs-on: ubuntu-22.04   # (older glibc: the tarball runs on more systems)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x86_64
+          - runner: ubuntu-22.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}   # Older glibc keeps the tarballs compatible with more systems.
     env:
       SDL3_VERSION: 3.4.18
     steps:
@@ -58,7 +66,7 @@ jobs:
           curl -sSfL -o sdl3.tar.gz https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VERSION}/SDL3-${SDL3_VERSION}.tar.gz
           tar xzf sdl3.tar.gz
           cmake -S SDL3-${SDL3_VERSION} -B sdl3-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$PWD/sdl3 -DCMAKE_INSTALL_LIBDIR=lib \
-            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_STATIC=OFF
+            -DCMAKE_BUILD_TYPE=Release -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_STATIC=OFF
           cmake --build sdl3-build -j$(nproc)
           cmake --install sdl3-build
           echo "SDL3_DIR=$PWD/sdl3" >> $GITHUB_ENV
@@ -74,13 +82,15 @@ jobs:
           readelf -d mapview | grep -q 'RUNPATH.*\$ORIGIN'
           cp mw2 mapview dist/MW2-Port/
           cp -L $SDL3_DIR/lib/libSDL3.so.0 dist/MW2-Port/
+          strip --strip-unneeded dist/MW2-Port/libSDL3.so.0
+          sh scripts/check_release_binary.sh dist/MW2-Port/libSDL3.so.0
           cp -r assets dist/MW2-Port/
           cp README.md CHANGELOG.md THIRD_PARTY.md LICENSE dist/MW2-Port/
-          cd dist && tar czf MW2-Port-${{ github.ref_name }}-linux-x86_64.tar.gz MW2-Port
+          cd dist && tar czf MW2-Port-${{ github.ref_name }}-linux-${{ matrix.arch }}.tar.gz MW2-Port
 
       - uses: actions/upload-artifact@v4
         with:
-          name: linux
+          name: linux-${{ matrix.arch }}
           path: dist/*.tar.gz
 
   build-fedora:

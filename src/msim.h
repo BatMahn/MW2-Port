@@ -36,6 +36,7 @@ typedef struct {
     unsigned dos_rot_left;
     int32_t dos_rot[9];
     int32_t dos_mount_pitch;
+    int     dos_limb_collidable;
     int     dos_mount_pitch_pending;
     int32_t dos_velocity[3], dos_spin[3], dos_bottom;
     int32_t dos_centre[3];   /* sphere centre relative to the model origin */
@@ -129,7 +130,7 @@ typedef struct {
     int          dos_player_anim_seq, dos_player_gait, dos_player_anim_rate, dos_player_anim_held;
     int          dos_player_anim_event;
     void       (*on_dos_player_gait)(void);  /* player gait sounds during the controller pass */
-    void       (*on_dos_world_sound)(void);  /* scenery sound tasks before pooled debris */
+    void       (*on_dos_world_sound)(void);  /* scenery sound tasks after pooled debris */
     unsigned     dos_player_anim_phase;   /* phase at the player skeleton allocation */
     uint8_t      dos_shot_kinds[MSIM_DOS_MAX_SHOTS];
     int32_t      dos_shot_radius[MSIM_DOS_MAX_SHOTS];
@@ -158,6 +159,7 @@ typedef struct {
     ai_mind     *minds;          /* per actor */
     int          ai_ok;
     combat_planet planet;        /* the mission's PLNT values */
+    int32_t      dos_slope_limit; /* PLNT movement threshold in 16.16 */
     /* called for every projectile launched; first = the volley's first (weapon sound) */
     void       (*on_shot)(void *user, int weapon, int owner, int first, float x, float z);
     int        (*dos_warning_view)(void *user, const float convergence[3], const float target[3],
@@ -437,7 +439,7 @@ int msim_shot_obstruction(msim *s, const float from[3], const float to[3]);
 /* jump-jet flames for a unit jetting at (x, y, z) facing heading (via on_effect) */
 void msim_jet_flames(msim *s, float x, float y, float z, float heading);
 /* the same at the mech's jet mounts (POFO slots 6 / 7) when it has them */
-void msim_jet_flames_at(msim *s, const mech3d *m, float x, float y, float z, float heading);
+void msim_jet_flames_at(msim *s, const mech3d *m, float x, float y, float z, float heading, float sound_origin[3]);
 /* As msim_ground, also giving the chosen surface's normal (n[3]; up for boxes and the flat plane). */
 float msim_ground_n(const msim *s, float x, float z, float y, float *n);
 /* Locomotion (engine 0x10019310): a step from (x0, z0) to (x, z) at height y is refused when steep
@@ -448,6 +450,7 @@ int  msim_can_step(const msim *s, float x0, float z0, float x, float z, float y)
  * unit `self` (-1 the player) from centre p0 to centre p1 touches another unit when the centres come closer than
  * r1 + r2 and closer than before. Returns the unit touched (-1 the player, else an actor; -2 none) with the contact normal
  * n (from its centre toward p1, unit length), its centre c, r1 + r2 (*rr) and its velocity ov (cm/tick). */
+void msim_dos_kick_debris(msim *s, int actor, const float end[3]);
 int  msim_unit_contact(const msim *s, int self, const float p0[3], const float p1[3], float n[3], float c[3], float *rr, float ov[3]);
 int  msim_can_step_hr(const msim *s, float x0, float z0, float x, float z, float y, float H, float R);   /* H centre height, R contact radius (MGEO) */
 /* the same in 3D: the move also rises / falls by dy (an airborne unit's frame, combat_jets_dy; engine 0x10019310 ->
