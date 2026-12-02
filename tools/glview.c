@@ -3742,6 +3742,43 @@ static void range_text(char *out, size_t n, float cm)
  * turning as you move round it): the model's polygon edges, seen from the player's bearing, a little from above,
  * scaled to fit the box. view_yaw: the player's bearing from the target, relative to the target's heading (degrees) */
 static float g_wire_r[2] = {1, 0}, g_wire_f[2] = {0, 1};   /* the camera's right / forward on the ground (x, z), set per frame */
+static float target_actor_view_bounds(int actor, float centre[3])
+{
+    const world_actor *target = &g_actors[actor];
+    const mech3d *model = &target->mech;
+    const float height = g_sim.centre_h ? g_sim.centre_h[actor] : 550.0f;
+    const float radius = g_sim.radius ? g_sim.radius[actor] : 545.0f;
+    centre[0] = (float)model->origin[0];
+    centre[1] = (actor < g_sim.actor_count ? g_sim.units[actor].y : (float)model->origin[1]) + height;
+    centre[2] = (float)model->origin[2];
+    if (target->unit_class != 5) return radius;
+
+    /* Flight height and model offsets are separate. Frame the posed aircraft,
+     * whose hull and rotor can extend well beyond the combat radius. */
+    float low[3] = {1e30f, 1e30f, 1e30f}, high[3] = {-1e30f, -1e30f, -1e30f};
+    for (int i = 0; i < model->part_count; i++) {
+        const mech3d_part *part = &model->parts[i];
+        if (part->hidden || part->model.object_count <= 0) continue;
+        const wtb_object *object = &part->model.objects[0];
+        for (int j = 0; j < object->vert_count; j++) {
+            float point[3];
+            sat_vertex(part, &object->verts[j], point);
+            for (int axis = 0; axis < 3; axis++) {
+                low[axis] = fminf(low[axis], point[axis]);
+                high[axis] = fmaxf(high[axis], point[axis]);
+            }
+        }
+    }
+    if (low[0] > high[0]) return radius;
+    float extents_sq = 0;
+    for (int axis = 0; axis < 3; axis++) {
+        centre[axis] = (low[axis] + high[axis]) * 0.5f;
+        const float half = (high[axis] - low[axis]) * 0.5f;
+        extents_sq += half * half;
+    }
+    return fmaxf(radius, sqrtf(extents_sq));
+}
+
 /* the viewer's camera (DOS 0x30220 -> 0x28810(7, 0x20000, camera, object); 3Dfx 0x10021300 -> 0x1001bc50(2.0f, object)):
  * the target's point (a mech: its object position +0x50..+0x58 copied to the player's +0xc8..+0xd0 by 0x1001d050; a
  * structure: its bounding sphere's centre, 0x10029890) less 3 x its radius (+0xe8 / the sphere's, 0x102475d4 = 3.0) along
@@ -6528,14 +6565,14 @@ static void test_drop(const char *r)
     if (g_sim.air_speed) g_sim.air_speed[a] = hs;
     if (g_sim.minds) g_sim.minds[a].speed = hs;
 }
-/* MW2_TEST_NODE_OK="t:node,..."  (one t:node per entry) table-0 node `node` succeeds at t (state 5, as its condition passing would - the nodes
- * depending on it run in the next logic step: objectives_dustoff_shown) */
+/* MW2_TEST_NODE_OK="t:node[:table],..." completes an authored node at t. */
 static void test_node_ok(const char *r)
 {
-    int n = atoi(r);
-    if (n < 0 || n >= g_sim.logic.tables[0].node_count) return;
-    g_sim.logic.state[0][n] = MTBL_OK;
-    g_sim.logic.ended[0][n] = g_sim.now;
+    int n, table = 0;
+    if (sscanf(r, "%d:%d", &n, &table) < 1 || table < 0 || table >= g_sim.logic.table_count ||
+        n < 0 || n >= g_sim.logic.tables[table].node_count) return;
+    g_sim.logic.state[table][n] = MTBL_OK;
+    g_sim.logic.ended[table][n] = g_sim.now;
 }
 static void test_place_player(const char *r)
 {
@@ -10186,7 +10223,6 @@ int main(int argc, char **argv)
 
             if (target_actor) {
                 const world_actor *ta = &g_actors[g_tgt_sel];
-                const float ch = g_sim.centre_h ? g_sim.centre_h[g_tgt_sel] : 550.0f;
                 model = &ta->mech;
                 if (!target_solid && c3d_ti && g_tex_kind != 3) {
                     const mech3d *ti = ti_actor(g_tgt_sel, model, ta->skel, 0);
@@ -10196,9 +10232,7 @@ int main(int argc, char **argv)
                     unit = &g_sim.units[g_tgt_sel];
                     fly = mech3d_fly_mask(unit->loc_gone);
                 }
-                R = g_sim.radius ? g_sim.radius[g_tgt_sel] : 545.0f;
-                center[0] = (float)ta->mech.origin[0];
-                center[2] = (float)ta->mech.origin[2];
+                R = target_actor_view_bounds(g_tgt_sel, center);
                 {   /* turrets (class 3): framed on their model as drawn - the unit's centre height (MGEO, 5.5 m by default) is
                      * not where a turret's guns sit (user report, Scorching Sand: the TURRETFs at the box's lower edge, cut
                      * off). The model's height span gives the centre, its size the distance */
@@ -10220,7 +10254,7 @@ int main(int argc, char **argv)
                         const float half = fmaxf((ymx - ymn) * 0.5f, xzr);
                         if (half > R) R = half;
                         center[1] = (ymn + ymx) * 0.5f;
-                    } else center[1] = (g_tgt_sel < g_sim.actor_count ? g_sim.units[g_tgt_sel].y : (float)ta->mech.origin[1]) + ch;
+                    }
                 }
             } else {
                 const struct msim_building *gb = &g_sim.bld[g_tgt_thing];
@@ -11133,9 +11167,10 @@ int main(int argc, char **argv)
                             /* the posed parts are already in the world (heading applied): only the viewing direction turns */
                             {   /* the viewer's camera (wire_camera): level at the mech's centre, 3 R back along the bearing */
                                 float sr0 = g_wire_r[0], sr1 = g_wire_r[1], sf0 = g_wire_f[0], sf1 = g_wire_f[1];
-                                float R = g_sim.radius ? g_sim.radius[tgt] : 545.0f, ch = g_sim.centre_h ? g_sim.centre_h[tgt] : 550.0f;
+                                float centre[3];
+                                const float radius = target_actor_view_bounds(tgt, centre);
                                 (void)brg; (void)wblue;
-                                wire_camera((float)ta2->mech.origin[0], (tgt < g_sim.actor_count ? g_sim.units[tgt].y : (float)ta2->mech.origin[1]) + ch, (float)ta2->mech.origin[2], R);
+                                wire_camera(centre[0], centre[1], centre[2], radius);
                                 g_wire_unit = g_sim.armed[tgt] ? &g_sim.units[tgt] : NULL;
                                 draw_target_wire(&ta2->mech, 0, ta2->mech.part_count, head, bx, by, bw, bh, HP(7));   /* colour 7 (0x28810's first argument) */
                                 g_wire_unit = NULL; g_wire_persp = 0;

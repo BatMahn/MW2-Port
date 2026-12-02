@@ -6,8 +6,13 @@
 # the app runs without Homebrew (the graphics are Metal through SDL3's GPU API: nothing else to bundle). The bundle is ad-hoc signed (codesign -s -), not notarised: a downloaded copy
 # needs  xattr -dr com.apple.quarantine "MechWarrior 2.app"  once (README).
 set -e
-VERSION=${GITHUB_REF_NAME#v}   # the release tag in CI, or the version below
-[ -n "$VERSION" ] || VERSION=2.4
+TAG=${GITHUB_REF_NAME:-}
+case "$TAG" in
+  v[0-9]*) ;;
+  *) TAG=$(git describe --tags --exact-match --match 'v[0-9]*' HEAD 2>/dev/null || :) ;;
+esac
+VERSION=${TAG#v}
+[ -n "$VERSION" ] || VERSION=0.0.0
 
 sh scripts/check_release_binary.sh mw2
 if [ -f mapview ]; then sh scripts/check_release_binary.sh mapview; fi

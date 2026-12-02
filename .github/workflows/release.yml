@@ -127,18 +127,21 @@ jobs:
       - name: Install MinGW-w64 and SDL3 (MinGW development package)
         run: |
           sudo apt-get update
-          sudo apt-get install -y mingw-w64 g++-mingw-w64-x86-64 pkg-config zip
+          sudo apt-get install -y g++-mingw-w64-x86-64 pkg-config zip
           curl -sSfL -o sdl3.tar.gz https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VERSION}/SDL3-devel-${SDL3_VERSION}-mingw.tar.gz
           tar xzf sdl3.tar.gz
           echo "SDL=$PWD/SDL3-${SDL3_VERSION}/x86_64-w64-mingw32" >> $GITHUB_ENV
 
       - name: Build
-        run: make mw2 mapview WINDOWS=1 CC=x86_64-w64-mingw32-gcc CXX=x86_64-w64-mingw32-g++ AR=x86_64-w64-mingw32-ar SDL3_DIR=$SDL
+        run: make mw2 mapview WINDOWS=1 CC=x86_64-w64-mingw32-gcc CXX=x86_64-w64-mingw32-g++ AR=x86_64-w64-mingw32-ar SDL3_DIR=$SDL MW2_VERSION="${GITHUB_REF_NAME#v}"
 
       - name: Package
         run: |
           mkdir -p dist/MW2-Port
           sh scripts/check_release_binary.sh mw2.exe mapview.exe
+          for binary in mw2.exe mapview.exe; do
+            strings -el -n 3 "$binary" | grep -Fx "${GITHUB_REF_NAME#v}"
+          done
           cp mw2.exe mapview.exe $SDL/bin/SDL3.dll dist/MW2-Port/
           x86_64-w64-mingw32-strip --strip-all dist/MW2-Port/SDL3.dll
           python3 scripts/check_windows_release.py dist/MW2-Port/*.exe dist/MW2-Port/SDL3.dll
@@ -163,13 +166,13 @@ jobs:
       - name: Install MinGW-w64 (i686) and SDL2 (MinGW development package)
         run: |
           sudo apt-get update
-          sudo apt-get install -y mingw-w64 g++-mingw-w64-i686 pkg-config zip
+          sudo apt-get install -y g++-mingw-w64-i686 pkg-config zip
           curl -sSfL -o sdl2.tar.gz https://github.com/libsdl-org/SDL/releases/download/release-${SDL2_VERSION}/SDL2-devel-${SDL2_VERSION}-mingw.tar.gz
           tar xzf sdl2.tar.gz
           echo "SDL2_PREFIX=$PWD/SDL2-${SDL2_VERSION}/i686-w64-mingw32" >> $GITHUB_ENV
 
       - name: Build
-        run: make mw2 WINDOWS=1 RB=gl12 SDL=2 CC=i686-w64-mingw32-gcc CXX=i686-w64-mingw32-g++ AR=i686-w64-mingw32-ar SDL2_DIR=$SDL2_PREFIX
+        run: make mw2 WINDOWS=1 RB=gl12 SDL=2 CC=i686-w64-mingw32-gcc CXX=i686-w64-mingw32-g++ AR=i686-w64-mingw32-ar SDL2_DIR=$SDL2_PREFIX MW2_VERSION="${GITHUB_REF_NAME#v}"
 
       - name: Check the imports (every DLL function Windows XP SP3 has)
         run: |
@@ -183,6 +186,7 @@ jobs:
         run: |
           mkdir -p dist/MW2-Port
           sh scripts/check_release_binary.sh mw2.exe
+          strings -el -n 3 mw2.exe | grep -Fx "${GITHUB_REF_NAME#v}"
           cp mw2.exe $SDL2_PREFIX/bin/SDL2.dll dist/MW2-Port/
           i686-w64-mingw32-strip --strip-all dist/MW2-Port/SDL2.dll
           python3 scripts/check_windows_release.py dist/MW2-Port/mw2.exe dist/MW2-Port/SDL2.dll

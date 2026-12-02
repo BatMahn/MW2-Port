@@ -2,11 +2,13 @@
  * and version information. mw2port.ico: the original MechWarrior 2 icon (32 x 32, 16 colours - mw2port-32.png,
  * isolated camouflage specks removed), pixel-doubled for 64 / 128 / 256, resampled for 24 / 48 and redrawn by hand
  * for 16. */
+#include "mw2version.h"
+
 1 ICON "mw2port.ico"
 
 1 VERSIONINFO
-FILEVERSION     2,4,0,0
-PRODUCTVERSION  2,4,0,0
+FILEVERSION     MW2_VERSION_NUMBERS
+PRODUCTVERSION  MW2_VERSION_NUMBERS
 FILEOS          0x40004
 FILETYPE        0x1
 BEGIN
@@ -15,8 +17,8 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "FileDescription", "MechWarrior 2 (64-bit port)"
-      VALUE "FileVersion", "2.4"
-      VALUE "ProductVersion", "2.4"
+      VALUE "FileVersion", MW2_VERSION_STRING
+      VALUE "ProductVersion", MW2_VERSION_STRING
       VALUE "ProductName", "MW2-Port"
       VALUE "OriginalFilename", "mw2.exe"
       VALUE "InternalName", "mw2"
