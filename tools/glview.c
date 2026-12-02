@@ -534,11 +534,7 @@ static void draw_message_lines(int w, int h, const float *color)
     for (int k = 0; k < 2; k++) {
         if (g_msg_line[k].until <= g_sim.now) continue;
         active = 1;
-        /* The red flash leaves the grey message bar alone. */
-        const float flash = hud_flash_level(g_hud);
-        hud_set_flash(g_hud, 1, 0, 0, 0);
         msg_bar(k, w, h);
-        hud_set_flash(g_hud, 1, 0, 0, flash);
         msg_text(k, w, h, color);
     }
     if (!active) g_msg_t = 0;
@@ -2075,7 +2071,6 @@ static int jolt_step(int32_t now, float off[4])
  * starts from the colours reached (DAT_1007c6b8 / DAT_0014fe0c) with no way back (DAT_1024e468 = -1). */
 static int32_t g_flash_t0 = -1;          /* the fade in's start (sim ms); -1 none */
 static float   g_flash_from, g_flash_in, g_flash_back;   /* start level; fade in / back lengths (ticks) */
-static float   g_frame_ticks = 182.0f / 30.0f;   /* the last frame's ticks (DAT_1024ab4c) */
 static int     g_flash_n;                /* DAT_1024cd5c */
 static float flash_level(int32_t now, int *in_phase)
 {
@@ -2088,45 +2083,38 @@ static float flash_level(int32_t now, int *in_phase)
     if (k < g_flash_back) return 1.0f - k / g_flash_back;
     return 0;
 }
-/* Leaving the mission (DOS MW2.EXE 0x15110 -> 0x28980 once the loop ends): the screen's colours fade (VFX 0x58e0d, 0x5a
- * steps) to the PALG slot 0x10 palette - all black - or, when the end status has bit 4 (DAT_000a564d = 4: an automatic
- * ejection aborted by a hostile atmosphere, 0x25340), to slot 0x11 (every colour pure red but the grey ramp), and that
- * palette is set (0x3e710). Only the colours in the 3D window's buffer (0xa46bc) fade: DOSBox (YELLSCN1 eject, "Press any
- * key to exit...", a key) - the ground 125 -> 93 -> 52 -> 8 -> 0 at 0.5 s steps, the message bar's grey unchanged until
- * the screen goes black. 0x5a steps taken as vertical retraces at 70 Hz: 1.29 s (INFERRED from DOSBox's ~1.3 s). The 3Dfx
- * DLL has no such fade. Returns the level 0-1 (1 when no fade runs); *red: towards red. */
-static int32_t g_exit_fade_t0 = -1;   /* sim ms; -1 none */
-static float exit_fade_level(int *red)
+/* DOS freezes the viewport and fades the VGA entries it used over 90 retraces. */
+enum { DOS_EXIT_RETRACES = 90, DOS_RETRACES_PER_SECOND = 70 };
+enum { DOS_EXIT_INACTIVE, DOS_EXIT_PROBE, DOS_EXIT_FADING };
+static int g_exit_state;
+static unsigned g_exit_retraces, g_exit_delta;
+static uint8_t g_exit_used[256], g_exit_from[768], g_exit_to[768], g_exit_remainder[768];
+static int g_exit_last_phase;
+static float exit_fade_level(void)
 {
-    float k;
-    if (red) *red = g_sim.player_unit.ejected == 2;   /* career status 4 (0x25340) */
-    if (g_exit_fade_t0 < 0) return 1.0f;
-    k = (float)(g_sim.now - g_exit_fade_t0) / 1290.0f;
-    return k < 0 ? 0 : k > 1 ? 1 : k;
+    if (g_exit_state == DOS_EXIT_INACTIVE) return 1.0f;
+    return (float)g_exit_retraces / DOS_EXIT_RETRACES;
 }
-static int g_dos_fade_left;             /* time-of-day / light amplification frames remaining */
+static int dos_red_flash(int ticks);
 static int32_t g_amp_fade_end = -1;      /* the 3D editions' light amplification fade (0x1002b090(.., 0xb5)): its end, sim ms */
-static int fade_running(int32_t now)     /* DAT_1024e470 / DAT_000970b8 > 0 */
-{
-    if (g_flash_t0 >= 0 && (float)(now - g_flash_t0) * 0.182f < g_flash_in + g_flash_back) return 1;
-    if (g_tex_kind == 3) return g_dos_fade_left > 0;
-    return g_amp_fade_end >= 0 && now < g_amp_fade_end;
-}
 static void red_flash(int dur, int32_t now)
 {
-    int dos = g_tex_kind == 3;
-    float half = (float)(dur >> 1), frames = g_frame_ticks > 0 ? half / g_frame_ticks : 20.0f;
-    if (fade_running(now)) {   /* mode 1 while a fade runs: dropped (0x1002ad50 / DOS 0x3e7d0 return 0) */
+    const int half = dur >> 1;
+    int back = half;
+    if (g_tex_kind == 3) back = dos_red_flash(half);
+    else if ((g_flash_t0 >= 0 && (float)(now - g_flash_t0) * 0.182f < g_flash_in + g_flash_back) ||
+             (g_amp_fade_end >= 0 && now < g_amp_fade_end)) back = 0;
+    if (!back) {   /* mode 1 while a fade runs: dropped (0x1002ad50 / DOS 0x3e7d0 return 0) */
         if (mw2_development_env("MW2_STATE_DUMP")) printf("FLASH_DROPPED now=%d dur=%d n=%d\n", (int)now, dur, g_flash_n);   /* TEST hook */
         return;
     }
-    g_flash_from = flash_level(now, NULL);
-    if (dos) frames = floorf(frames);   /* the 16.16 frame count, at least 1 */
-    if (frames < 1) frames = 1;
-    g_flash_t0 = now;
-    g_flash_in = half;
-    g_flash_back = dos ? frames : half;
-    if (mw2_development_env("MW2_STATE_DUMP")) printf("FLASH now=%d dur=%d in=%.0f back=%.0f from=%.2f n=%d\n", (int)now, dur, (double)g_flash_in, (double)g_flash_back, (double)g_flash_from, g_flash_n);   /* TEST hook */
+    if (g_tex_kind != 3) {
+        g_flash_from = flash_level(now, NULL);
+        g_flash_t0 = now;
+        g_flash_in = (float)half;
+        g_flash_back = (float)back;
+    }
+    if (mw2_development_env("MW2_STATE_DUMP")) printf("FLASH now=%d dur=%d in=%d back=%d from=%.2f n=%d\n", (int)now, dur, half, back, (double)g_flash_from, g_flash_n);   /* TEST hook */
 }
 static void flash_upkeep(void)
 {
@@ -2135,7 +2123,6 @@ static void flash_upkeep(void)
     combat_unit *pu = &g_sim.player_unit;
     int32_t now = g_sim.now;
     if (last_now < 0 || now < last_now) { g_flash_t0 = -1; g_flash_n = 0; dead_done = 0; g_amp_fade_end = -1; }   /* a new mission */
-    if (now > last_now && last_now >= 0) g_frame_ticks = (float)(now - last_now) * 0.182f;
     last_now = now;
     /* 0x1001e6c0 -> 0x1001bda0 (DOS 0x32fc0 -> 0x28930): taken by the cockpit update (0x1001e340 / DOS 0x32c50), which
      * runs only while the controller state is neither 4 (destroyed) nor 5 (ejected) - a flash pending as the player dies
@@ -4211,7 +4198,8 @@ static uint8_t g_dos_slotpal[20][768];
 static int     g_dos_slot_ok[20], g_dos_t0, g_dos_day, g_dos_group, g_dos_cycle_updates, g_dos_amp;
 static float   g_dos_band;
 static uint8_t g_dos_from[768], g_dos_to[768], g_dos_cur[768];
-static int     g_dos_fade_steps;
+static int     g_dos_fade_steps, g_dos_fade_left, g_dos_flash_back_ticks;
+static uint8_t g_dos_flash_back_palette[768];
 static int     g_dos_startup_fade;
 static int32_t g_dos_palette_frame, g_dos_next_eval;
 static struct {
@@ -4233,6 +4221,100 @@ static void dos_apply_palette(glr *r, const uint8_t *p6)
         hud_repalette(g_hud, p6);
         for (k = 0; k < 256; k++) hud_pal_color(g_hud, k, g_hp[k]);
     }
+}
+
+static void dos_exit_marker(uint8_t *rgb, unsigned index)
+{
+    rgb[0] = (uint8_t)((index & 15) * 4);
+    rgb[1] = (uint8_t)((index >> 4) * 4);
+    rgb[2] = (uint8_t)(17 + (index * 97 % 32));
+}
+
+static void dos_exit_begin(glr *r)
+{
+    /* One hidden frame identifies which VGA entries the viewport used, even
+     * when two entries share the same visible RGB colour. */
+    uint8_t markers[768];
+    for (unsigned index = 0; index < 256; index++) {
+        for (unsigned channel = 0; channel < 3; channel++)
+            g_exit_from[index * 3 + channel] = g_scene.palette[index][channel] >> 2;
+        dos_exit_marker(markers + index * 3, index);
+    }
+    /* 0x28980 selects the red slot for a hostile-atmosphere ejection. */
+    const int slot = g_sim.player_unit.ejected == 2 ? 17 : 16;
+    if (g_dos_slot_ok[slot]) memcpy(g_exit_to, g_dos_slotpal[slot], sizeof g_exit_to);
+    else memset(g_exit_to, 0, sizeof g_exit_to);
+    memset(g_exit_used, 0, sizeof g_exit_used);
+    g_exit_delta = g_exit_retraces = 0;
+    g_exit_last_phase = -1;
+    g_exit_state = DOS_EXIT_PROBE;
+    dos_apply_palette(r, markers);
+}
+
+static void dos_exit_read_viewport(int w, int h)
+{
+    const size_t count = (size_t)w * (size_t)h;
+    uint8_t *pixels = w > 0 && h > 0 ? malloc(count * 3) : NULL;
+    if (pixels) {
+        rb_read_rgb(0, 0, w, h, pixels);
+        for (size_t i = 0; i < count; i++) {
+            const uint8_t *rgb = pixels + i * 3;
+            const unsigned index = (unsigned)(rgb[0] >> 4) | (rgb[1] & 0xf0u);
+            uint8_t marker[3];
+            dos_exit_marker(marker, index);
+            /* Allow the rounding from 6-bit VGA expansion and RGB565 targets. */
+            if (abs(rgb[0] - ((marker[0] << 2) | (marker[0] >> 4))) <= 4 &&
+                abs(rgb[1] - ((marker[1] << 2) | (marker[1] >> 4))) <= 4 &&
+                abs(rgb[2] - ((marker[2] << 2) | (marker[2] >> 4))) <= 4)
+                g_exit_used[index] = 1;
+        }
+        free(pixels);
+    } else {
+        uint8_t sample[3];
+        rb_read_rgb(0, 0, 1, 1, sample);   /* retire the hidden draw before the next frame */
+    }
+    if (!memchr(g_exit_used, 1, sizeof g_exit_used)) memset(g_exit_used, 1, sizeof g_exit_used);
+    unsigned used_count = 0;
+    for (unsigned index = 0; index < 256; index++) {
+        if (!g_exit_used[index]) continue;
+        used_count++;
+        for (unsigned channel = 0; channel < 3; channel++) {
+            const unsigned i = index * 3 + channel;
+            const unsigned delta = (unsigned)abs(g_exit_to[i] - g_exit_from[i]);
+            if (delta > g_exit_delta) g_exit_delta = delta;
+        }
+    }
+    /* 0x58ecd seeds a contiguous prefix. Earlier VFX fades can leave data in
+     * the rest of the native accumulator. */
+    if (used_count > 1) memset(g_exit_remainder, (int)(g_exit_delta / 2), used_count - 1);
+    g_exit_state = DOS_EXIT_FADING;
+}
+
+static void dos_exit_palette(glr *r, double seconds)
+{
+    const double retraces = seconds * DOS_RETRACES_PER_SECOND;
+    g_exit_retraces = retraces >= DOS_EXIT_RETRACES || !g_exit_delta ? DOS_EXIT_RETRACES : (unsigned)retraces;
+    if (g_exit_retraces == DOS_EXIT_RETRACES) {
+        dos_apply_palette(r, g_exit_to);
+        return;
+    }
+    /* The first write is immediate. The rest share the retrace budget using
+     * the rounded 16.16 interval at 0x58ef3. */
+    const unsigned interval = (DOS_EXIT_RETRACES << 16) / g_exit_delta;
+    unsigned phase = 0;
+    while (phase < g_exit_delta && ((phase * interval + 0x8000) >> 16) <= g_exit_retraces) phase++;
+    if (g_exit_last_phase == (int)phase) return;
+    g_exit_last_phase = (int)phase;
+    uint8_t palette[768];
+    memcpy(palette, g_exit_from, sizeof palette);
+    for (unsigned i = 0; i < sizeof palette; i++) {
+        if (!g_exit_used[i / 3]) continue;
+        const int delta = g_exit_to[i] - g_exit_from[i];
+        unsigned distance = ((unsigned)abs(delta) * phase + g_exit_remainder[i]) / g_exit_delta;
+        if (distance > phase) distance = phase;
+        palette[i] = (uint8_t)(g_exit_from[i] + (delta > 0 ? (int)distance : -(int)distance));
+    }
+    dos_apply_palette(r, palette);
 }
 
 /* DOS mode 2 presents the requested palette on the next frame and returns to
@@ -4267,15 +4349,31 @@ static int dos_nuke_palette(uint8_t out[768], const uint8_t base[768], int32_t n
     return 1;
 }
 
-static void dos_begin_palette_fade(int slot, int ticks)
+static void dos_start_fade(const uint8_t *palette, int ticks)
 {
-    if (!g_dos_slot_ok[slot]) return;
     memcpy(g_dos_from, g_dos_cur, sizeof g_dos_from);
-    memcpy(g_dos_to, g_dos_slotpal[slot], sizeof g_dos_to);
+    memcpy(g_dos_to, palette, sizeof g_dos_to);
     /* 0x3e7d0 fixes the number of steps from the trigger frame's tick count. */
     const int frame_ticks = g_sim.dos_frame_ticks;
     const int steps = frame_ticks > 0 ? ticks / frame_ticks : 20;
     g_dos_fade_left = g_dos_fade_steps = steps > 0 ? steps : 1;
+}
+
+static int dos_red_flash(int ticks)
+{
+    if (g_dos_fade_left || !g_dos_slot_ok[17] || g_dos_nuke_palette.pending || g_dos_nuke_palette.remaining) return 0;
+    memcpy(g_dos_flash_back_palette, g_dos_cur, sizeof g_dos_flash_back_palette);
+    dos_start_fade(g_dos_slotpal[17], ticks);
+    /* Mode 1 uses the outward step count as the return duration in ticks. */
+    g_dos_flash_back_ticks = g_dos_fade_steps;
+    return g_dos_flash_back_ticks;
+}
+
+static void dos_begin_palette_fade(int slot, int ticks)
+{
+    if (!g_dos_slot_ok[slot]) return;
+    dos_start_fade(g_dos_slotpal[slot], ticks);
+    g_dos_flash_back_ticks = 0;
 }
 
 static int g_vision;
@@ -4303,6 +4401,10 @@ static void dos_time_of_day(glr *r, int32_t now_ms)
         if (g_dos_startup_fade) {
             g_fade_level = (float)step / g_dos_fade_steps;
             g_dos_startup_fade = g_dos_fade_left > 0;
+        }
+        if (!g_dos_fade_left && g_dos_flash_back_ticks) {
+            dos_start_fade(g_dos_flash_back_palette, g_dos_flash_back_ticks);
+            g_dos_flash_back_ticks = 0;
         }
     }
 
@@ -4333,7 +4435,7 @@ static void dos_scene(glr *r, prj_archive *ma, const char *mission)
     g_sat_max_y = 20000;
     snprintf(name, sizeof name, "%.4sSCN1", mission);
     g_dos_day = 0; g_dos_group = -1; g_dos_cycle_updates = 0; g_dos_amp = 0; g_dos_startup_fade = 0;
-    g_dos_band = 0; g_dos_palette_frame = 0; g_dos_next_eval = 0; g_dos_fade_left = 0; g_dos_t0 = 0;
+    g_dos_band = 0; g_dos_palette_frame = 0; g_dos_next_eval = 0; g_dos_fade_left = 0; g_dos_flash_back_ticks = 0; g_dos_t0 = 0;
     memset(&g_dos_nuke_palette, 0, sizeof g_dos_nuke_palette);
     memset(g_dos_slot_ok, 0, sizeof g_dos_slot_ok);
     if (bwd_mission_load(ma, name, &bm) == 0) {
@@ -5505,7 +5607,7 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
                 fprintf(stderr, "card %d %s %s type %x obj %d parent %d pos %d %d %d hidden %d\n", q, m.parts[q].rec, m.parts[q].model_name,
                         m.parts[q].objtype, m.parts[q].obj_index, m.parts[q].parent_obj, m.parts[q].pos[0], m.parts[q].pos[1], m.parts[q].pos[2], m.parts[q].hidden);
         }
-        g_exit_fade_t0 = -1;
+        g_exit_state = DOS_EXIT_INACTIVE;
         msim_use_titanium_16bit(g_edition == PORTCFG_ED_RENDITION);
         g_sim_ok = msim_init(&g_sim, ma, scene, g_actors, g_actor_count) == 0;
         cheat_reset();   /* the cheats last one mission (the Combat Variables come back from MW2DIF.CFG with the sim) */
@@ -6745,7 +6847,8 @@ static void test_dump(const char *tag)
         for (i = 0; i < g_actor_count; i++)
             if (hypotf((float)g_actors[i].mech.origin[0] - (float)g_pl.origin[0], (float)g_actors[i].mech.origin[2] - (float)g_pl.origin[2]) < 1000.0f) near++;
         printf(" near=%d pmech=%s pload=%s billboards=%d", near, g_sim.player_skel, g_sim.player_loadout, glr_billboard_count());
-        printf(" viewfar=%.0f exitfade=%.2f", (double)g_view_far, (double)(g_exit_fade_t0 >= 0 ? exit_fade_level(NULL) : 0.0f));
+        printf(" viewfar=%.0f exitfade=%.2f", (double)g_view_far,
+               (double)(g_exit_state != DOS_EXIT_INACTIVE ? exit_fade_level() : 0.0f));
         printf(" fade=%.3f gnd=%.0f lvy=%.2f jolt=%.2f", (double)g_fade_level, (double)g_sim.player_unit.ground, (double)g_sim.player_unit.landed_vy, (double)g_jolt_view[3]);   /* the opening palette fade (1 = done); the ground under the player, its touch-down speed, the jolt pitch */
     }
     /* the walk-cycle keys: the player's and MW2_KILL_ACTOR's actor's (a destroyed mech keeps its pose: standing_wreck_frozen) */
@@ -7345,7 +7448,6 @@ static void classic_flight_reset(void)
     memset(g_msg_line, 0, sizeof g_msg_line);
     g_radio_qn = g_radio_waiting = g_vq_n = g_vq_phase = 0;
     g_autopilot = g_ap_avoiding = g_reset_inputs = g_vision = g_dos_nav_stop = 0;
-    g_frame_ticks = 182.0f / 30.0f;
     g_groups[0] = UINT32_MAX;
     g_groups[1] = g_groups[2] = 0;
     g_cc_page = g_mm_ed_req = g_mm_tx_req = g_mm_ned = g_mm_tx_lock = -1;
@@ -7356,7 +7458,9 @@ static void classic_flight_reset(void)
     g_auto_on = 0;
     g_auto_elapsed = 0;
     g_auto_dt = 1.0f / 30.0f;
-    g_flash_t0 = g_amp_fade_end = g_exit_fade_t0 = g_sd_at = -1;
+    g_flash_t0 = g_amp_fade_end = g_sd_at = -1;
+    g_exit_state = DOS_EXIT_INACTIVE;
+    memset(g_exit_remainder, 0, sizeof g_exit_remainder);
     g_hud_slot = g_snow_t0 = g_snow_step = -1;
     g_pl_stride = 100.0f;
     g_camode = g_cam_prev = g_cam_last = 0;
@@ -7642,9 +7746,12 @@ int main(int argc, char **argv)
     }
 
     const char *test_frame_ticks = g_auto_on ? mw2_development_env("MW2_TEST_FRAME_TICKS") : NULL;
+    double exit_started = 0;
+    int dos_exit_requested = 0;
     while (running) {
         SDL_Event e;
         int reload = 0;
+        const int32_t frame_start = g_sim.now;
         perf_frame_start();
         if (g_drop_tex) {   /* hold the drop screen until 2 s after launch (user choice; was 5 s); the mission waits. Then
                              * as the original: the mission's CD track starts and the drop screen fades to black over 0.86 s
@@ -7752,6 +7859,7 @@ int main(int argc, char **argv)
                       && !(SDL_GetModState() & SDL_KMOD_GUI));   /* Cmd held: the system gets its shortcuts back (Cmd+Tab, Cmd+Shift+4 ...) */
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_EVENT_QUIT) running = 0;
+            else if (dos_exit_requested || g_exit_state != DOS_EXIT_INACTIVE) continue;
             else if ((g_mm_depth || g_paused) && (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_WHEEL)
                      && !(e.type == SDL_EVENT_MOUSE_MOTION && g_mm_depth && !g_paused && g_im_menu_mouse)) continue;   /* controls off (0x1003a3c0); the mouse driver still moves for menu controls on it */
             else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) dragging = 1;
@@ -7846,7 +7954,7 @@ int main(int argc, char **argv)
                 }
                 if (g_sim_ok && g_world && g_sim.dos_prompted && !g_sim.over && k != SDLK_LSHIFT && k != SDLK_RSHIFT && k != SDLK_LCTRL &&
                     k != SDLK_RCTRL && k != SDLK_LALT && k != SDLK_RALT && k != SDLK_LGUI && k != SDLK_RGUI && k != SDLK_CAPSLOCK) {
-                    msim_end_now(&g_sim);   /* DOS 0x45d80: the prompt up (DAT_000982f4), any key ends the mission */
+                    dos_exit_requested = 1;   /* DOS 0x45d80: any key once the prompt is up */
                     continue;
                 }
                 if (g_sim_ok && g_world && g_sim.ending && !g_sim.over && k == SDLK_ESCAPE && !A("EXIT_SIM")) continue;   /* the end phase: key dispatch off (0x100374e0) */
@@ -7855,7 +7963,10 @@ int main(int argc, char **argv)
                     continue;
                 }
                 if ((k == SDLK_ESCAPE && !(g_sim_ok && g_world)) || A("EXIT_SIM")) {
-                    if (g_sim_ok && g_world && !g_sim.over) msim_end_now(&g_sim);   /* abort: results are still written */
+                    if (g_sim_ok && g_world && !g_sim.over) {
+                        if (msim_dos_int) dos_exit_requested = 1;
+                        else msim_end_now(&g_sim);
+                    }
                     else running = 0;
                 }
                 else if (A("DISPLAY_OBJECTIVES")) g_show_objectives = !g_show_objectives;
@@ -8121,7 +8232,7 @@ int main(int argc, char **argv)
             mech3d_pose(&g_mech, &g_anim, (float)first + fmodf((float)SDL_GetTicks() / 1000.0f * g_kps, (float)count));
             glr_set_mech(r, &g_mech, (const uint8_t (*)[3])g_scene.palette, g_scene.slot, g_camo, g_clan);
         }
-        if (g_world && (g_actors || g_sim_ok)) {   /* (a mission with no units still has its player: PROVSCN1 launched alone) */
+        if (g_exit_state == DOS_EXIT_INACTIVE && g_world && (g_actors || g_sim_ok)) {
             /* actors: animate (walking only while P is on), move along their heading */
             static Uint64 aprev;
             static float dos_pending;
@@ -9218,7 +9329,7 @@ int main(int argc, char **argv)
                 if (!g_mm_depth && !g_paused) start_up_sounds();   /* the first frame's unit updates (0x1001ab71) */
                 if (!g_mm_depth && !g_paused) player_upkeep();   /* self-destruct countdown, automatic ejection */
                 if (!g_mm_depth && !g_paused) player_messages();   /* heat, shutdown, criticals: messages + voices */
-                if (!g_mm_depth && !g_paused) flash_upkeep();   /* the red palette flash */
+                if (!g_mm_depth && !g_paused && (g_tex_kind != 3 || frame_ms > 0)) flash_upkeep();
                 if (!msim_dos_int && !g_mm_depth && !g_paused) obj_sounds();    /* object sound tasks (TSK type 4) */
                 target_upkeep();   /* the sim drops destroyed targets (0x10016280 / 0x10046a90), HUD or not */
                 if (g_tex_kind == 3) dos_time_of_day(r, g_sim.now);   /* DOS: the time-of-day palette */
@@ -9765,9 +9876,20 @@ int main(int argc, char **argv)
             g_mm_world_dirty = 0;
         }
         if (g_mm_quit) { write_results(); running = 0; exit_code = 42; }   /* Flee to Windows: the shell leaves too */
-        if (g_sim_ok && g_world && g_sim.over && g_tex_kind == 3 && g_exit_fade_t0 < 0 && !mw2_development_env("MW2_NO_EXIT_FADE"))
-            g_exit_fade_t0 = g_sim.now;   /* DOS: the exit fade first (exit_fade_level) */
-        if (g_sim_ok && g_world && g_sim.over && exit_fade_level(NULL) >= 1.0f) {   /* the mission has ended: results for the shell, then leave */
+        if (dos_exit_requested && (g_sim.now != frame_start || g_sim.over || g_paused || g_mm_depth || !g_pilot)) {
+            /* DOS checks the exit flag at 0x15de4, after the final frame's
+             * scenery tasks and other simulation updates have run. */
+            if (!g_sim.over) msim_end_now(&g_sim);
+            dos_exit_requested = 0;
+        }
+        if (g_sim_ok && g_world && g_sim.over && g_tex_kind == 3 && !mw2_development_env("MW2_NO_EXIT_FADE")) {
+            if (g_exit_state == DOS_EXIT_INACTIVE) dos_exit_begin(r);
+            else {
+                const double clock = g_auto_on ? (double)g_auto_elapsed : (double)SDL_GetTicks() / 1000.0;
+                dos_exit_palette(r, clock - exit_started);
+            }
+        }
+        if (g_sim_ok && g_world && g_sim.over && exit_fade_level() >= 1.0f) {
             test_dump("over");   /* TEST hook */
             write_results();
             running = 0;
@@ -10191,7 +10313,7 @@ int main(int argc, char **argv)
         v.wire = g_world && HUD_VIEW && g_vision == 2;
         v.notex_world = g_notex_world; v.notex_actors = g_notex_actors;
         v.far_cull = g_world ? g_view_far : 0.0f;   /* the planet's VIEW far (load_view_far) */
-        v.dos_sky_smooth = g_dos_sky_smooth;        /* the port's dos_shading= (the DOS look's Gouraud fill and haze band) */
+        v.dos_sky_smooth = g_exit_state == DOS_EXIT_PROBE ? 0 : g_dos_sky_smooth;
         /* the ATi look's affine polygons follow COMBAT VARIABLES DISPLAY DETAIL (ATi 0x10066570: high -> 0x1018a84c = 0,
          * types 5 / 9 / 11 perspective-correct; low -> 1, every textured polygon affine) */
         v.ati_tex = look_tex(g_edition);
@@ -10243,7 +10365,7 @@ int main(int argc, char **argv)
              * (on_player_down) - not a centred 0.79 */
             prev_st = st;
         }
-        if (g_sim_ok && g_world) {   /* display damage: levels and the per-frame static rolls (0x1001e670, 0x10011720, 0x10021300) */
+        if (g_sim_ok && g_world && g_exit_state != DOS_EXIT_FADING) {   /* the per-frame instrument static rolls */
             if (msim_dos_int) {
                 float wf, hf;
                 const int shown = g_hud && g_pl_ok && g_pilot && HUD_VIEW && !g_hud_off &&
@@ -10441,23 +10563,6 @@ int main(int argc, char **argv)
                 rb_viewport(0, 0, w, h);
                 target_camera_drawn = 1;
             }
-        }
-        if (g_hud && g_world && g_sim_ok) {   /* the red palette flash (red_flash): the world, then the HUD's colours */
-            int in_ph;
-            float k = flash_level(g_sim.now, &in_ph);
-            int ex_red;
-            float ek = exit_fade_level(&ex_red);
-            if (g_exit_fade_t0 >= 0) {   /* DOS, leaving: the picture toward black / red (exit_fade_level), the bar not */
-                const float mul[3] = {1.0f - ek, 1.0f - ek, 1.0f - ek}, add[3] = {ex_red ? ek : 0.0f, 0, 0};
-                HUD_BEGIN(g_hud, w, h); hud_tint(g_hud, w, h, mul, add); hud_end(g_hud);
-            }
-            if (k > 0 && g_tex_kind == 3) {   /* DOS: the palette - every colour toward (63, 0, 0) */
-                const float mul[3] = {1.0f - k, 1.0f - k, 1.0f - k}, add[3] = {k, 0, 0};
-                HUD_BEGIN(g_hud, w, h); hud_tint(g_hud, w, h, mul, add); hud_end(g_hud);
-            }   /* 3D editions: the world's own fade (world_fade, before the 3D draw) */
-            /* DOS: the HUD's colours in the VGA palette fade with it; the 3D editions' HUD table 0x10260324 is not touched
-             * by a fade (only reloaded with the same slot when the fade back ends, see pal3_upkeep): no HUD flash */
-            hud_set_flash(g_hud, 1.0f, 0.0f, 0.0f, g_tex_kind == 3 ? k : 0.0f);
         }
         if (hud_visible) {   /* F11: TOGGLE_HUD */
             /* The cockpit HUD, laid out as the original (PowerVR edition screenshots): layout values are
@@ -11604,7 +11709,11 @@ int main(int argc, char **argv)
             dorcs_draw();
             hud_end(g_hud);
         }
-        if (g_hud) hud_set_flash(g_hud, 0, 0, 0, 0);
+        if (g_exit_state == DOS_EXIT_PROBE) {
+            dos_exit_read_viewport(w, h);
+            exit_started = g_auto_on ? (double)g_auto_elapsed : (double)SDL_GetTicks() / 1000.0;
+            continue;
+        }
         if (g_frame_tgt && !g_lr_565) {
             lowres_present(g_out_w, g_out_h);
             w = g_out_w; h = g_out_h;

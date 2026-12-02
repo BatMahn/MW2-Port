@@ -599,6 +599,7 @@ static void horizon(void)
 /* ---- one triangle of the world program */
 static gl12_key g_k;            /* the draw's base key */
 static int g_tex_ok;             /* unit 0's texture has texels */
+static float g_tex_size[2];      /* UV denominator including any point texture padding */
 
 /* the draw's vertex-stage outputs (the DOS spans' depth) and its first vertex in the layer; the last DOS polygon drawn
  * as spans (its fan's other triangles skip) */
@@ -1109,7 +1110,7 @@ static void world_tri(const wv *v0, const wv *v1, const wv *v2)
             fz[i] = -s->viewpos[2];   /* (the view depth, linear in clip space: GL's clipping keeps it so - not clamped; after
                                        * clipping every pixel lies beyond the near plane, so max(z, 1) has no effect) */
             if (textured) {
-                float su = s->uv[0] / D->u_texsize[0], tv = s->uv[1] / D->u_texsize[1], w = s->clip[3];
+                float su = s->uv[0] / g_tex_size[0], tv = s->uv[1] / g_tex_size[1], w = s->clip[3];
                 if (affine) { o[i].t0[0] = su * w; o[i].t0[1] = tv * w; o[i].t0[3] = w; }
                 else { o[i].t0[0] = su; o[i].t0[1] = tv; }
             }
@@ -1168,6 +1169,11 @@ void gl12_world_draw(int first, int count)
     key_init(&g_k);
     t0 = gl12_T(G.tex[0]);
     g_tex_ok = t0 && t0->rgba != NULL;
+    memcpy(g_tex_size, G.D.u_texsize, sizeof g_tex_size);
+    if (g_tex_ok && t0->exact) {
+        g_tex_size[0] *= (float)gl12_exact_extent(t0->w) / (float)t0->w;
+        g_tex_size[1] *= (float)gl12_exact_extent(t0->h) / (float)t0->h;
+    }
     g_k.tex = G.tex[0];
     if (!g_tex_ok) {   /* (nothing bound: SDL_GPU's backend samples a white texel) */
         static rb_tex white;

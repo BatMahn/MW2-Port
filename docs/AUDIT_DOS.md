@@ -344,6 +344,34 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   The DOSBox screenshots at ticks 420 and 490 still show the preceding palette, while
   the VGA trace records the new values. The cockpit replay also checks ground colors
   from the black frame at tick 196 through the full palette at tick 560.
+- The DOS death and hit flashes use PALG slot 17 and leave the gray ramp intact.
+  Mode 1 starts its outward fade before the first palette update and passes the
+  outward step count as the return duration in ticks (0x3e7d0 and 0x3e7a3).
+  The step count for the return is computed at the update that reaches full red.
+  In Pyre Light (YELLSCN1), both versions match all 768 VGA palette components in all 14
+  death flash updates at a steady 14 ticks per update. They also match all 15 writes
+  when the cadence changes from 14 to 6 ticks during the outward fade, which extends
+  the return from one update to two.
+- OpenGL used bilinear resizing to upload DOS effect textures on power-of-two
+  surfaces. That produced 5,308 pixels outside the DOS palette at peak red in
+  Pyre Light. The OpenGL renderer keeps the source texels in a padded surface
+  and adjusts the texture coordinates. The peak-red frame uses only DOS palette
+  colors on both OpenGL and Vulkan.
+- DOS mission exit holds the final viewport and fades the palette entries it uses
+  over 90 retraces (0x289be and 0x58e0d). The largest component difference determines
+  the number of palette writes. In the Pyre Light ejection replay, the port and
+  DOS use the same seven entries and match all 364 entry updates across 52 writes.
+  The ground and green radio text fade while the gray message bar holds its color.
+  A separate hostile-atmosphere replay in the first Falcon Trial (CINDSCN1) exercises the port's red exit and
+  records mission failure and an aborted ejection in their respective results files.
+- DOS checks the exit flag after the last scenery update (0x15de4). With that
+  ordering, the Pyre Light cockpit abort shows the DropShip light at index 0x2d
+  and uses 52 palette steps, matching DOS. The port's viewport mask still lacks
+  the cockpit's 0x4d shade. Earlier DOS loading fades leave accumulator bytes that
+  the next fade reuses (0x58ecd). A trace-based reconstruction using those bytes
+  matches every original palette write in the normal and forced-red cockpit abort
+  captures. The port currently starts that accumulator empty. A native
+  hostile-atmosphere ejection still needs an end-to-end comparison.
 - Aquiline Fire's wreck in AQUAARE2 uses a colour task on the S_1DUMMY model for the wing light.
   The VCDDROPX debris record has five WTB objects marked 0x2000. Its destruction now launches five independently
   moving fragments and four small chunks. The mission's wreck is named Hermione in the GT record.
