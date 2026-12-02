@@ -450,11 +450,12 @@ Resolution (with anti-aliasing), the display mode and the look are also in the g
 button) -> COMBAT VARIABLES (RESOLUTION, DISPLAY, RENDERER, TEXTURES - RENDERER and TEXTURES head the DETAIL group). Controls follow your install's GAMEKEY.MAP / INPUT.MAP; set them up in the
 global menu -> COCKPIT CONTROLS, as in the original.
 In a mission, Esc opens the original's MAIN MENU and pauses the game: Abort Mission, Graphics (Textured Sky / Ground and
-the port's Renderer - Enhanced, 3Dfx, ATi, S3, PowerVR, Matrox or Rendition - and Textures - Original or Titanium - switched on
+the port's Renderer - Enhanced, DOS, 3Dfx, ATi, S3, PowerVR, Matrox, Rendition or Titanium - and Textures - Original or Titanium - switched on
 the spot and kept for the next mission), Audio Ctrl (music / effects / voice sliders), Combat Variables (textures, detail, density, explosion chunks, the menu music device)
 and Flee to Windows (leaves the game). Digits pick an item, arrows / Space change a value, 0 or Enter accepts, Esc
-backs out. Ctrl+Q still aborts the mission directly. The DOS renderer keeps its own archive: choose it in the shell
-(in a DOS mission Renderer and Textures stay as they are).
+backs out. Ctrl+Q still aborts the mission directly. The Graphics menu lists the looks supported by your installed
+archives. Changing the look applies immediately and keeps the current mission's combat rules and progress.
+The Titanium renderer menu choice selects Enhanced with Titanium textures and requires the Titanium archive.
 
 VSync defaults to On. Set it in Combat Variables, to the right of Object Textures, or during a mission
 under Esc → Graphics → VSync. Accept applies the setting immediately during the mission and saves it for future missions.
@@ -612,6 +613,9 @@ DISPLAY row, right half). *wide* (the default) moves the cockpit instruments to 
 than 4:3: radar, altitude tape and target display on the left; weapons, damage display, throttle bar and speed on the
 right. The compass, reticle and heat bars stay centred. *original* keeps the whole HUD in the 4:3 middle, as the original
 game drew it. At 4:3 the two are identical.
+
+On ultrawide displays, native rendering centres the cockpit in a 16:9 view with black side margins.
+The external, missile, and Satellite View cameras continue to use the full width.
 
 ### Movie Options
 

@@ -663,7 +663,7 @@ static void music_stop(void)
 static fx_defs     g_fxd;
 static fx_world    g_fxw;
 static int         g_fx_ok, g_fx_ati;
-static prj_archive *g_fx_ta;
+static prj_archive *g_fx_ta, *g_visual_ma, *g_fx_visual_ta;
 static texture    *g_fxtex[4096];
 
 static prj_archive *g_ma;
@@ -883,6 +883,17 @@ static void ti_world_attach(mech3d *world)
     }
 }
 
+static int fx_decode(const prj_record *r, int kind, texture *t)
+{
+    /* 3Dfx and S3 effect frames use their transparent reading. */
+    const int encoding = kind == 1 ? TEX_ATI : kind == 2 ? TEX_PVR : kind == 3 ? TEX_DOS :
+                         kind == 4 ? TEX_MGA : TEX_3DFX_4444;
+    if (tex_decode(r->data, r->size, encoding, t) != 0) return -1;
+    free(t->alt);
+    t->alt = NULL;
+    return 0;
+}
+
 static texture *fx_texture(int cel)
 {
     prj_record r;
@@ -894,7 +905,7 @@ static texture *fx_texture(int cel)
     if (prj_read(g_fx_ta, prj_find_type(g_fx_ta, "CEL"), cel, &r) == PRJ_OK) {
         prj_record tr;
         /* the Titanium look: the frame of this name in its archive (the effect frames are among the names it has) */
-        if (c3d_ti && g_fx_ati != 3 && prj_read_named(c3d_ti, "CEL", r.name, &tr) == PRJ_OK) {
+        if (c3d_ti && prj_read_named(c3d_ti, "CEL", r.name, &tr) == PRJ_OK) {
             /* (a type 0 frame - A9EXP423-432, the PPC hit's last ten - has no alpha: drawn as a black square; those
              * take the 3D archive's frame below, as the frames Titanium lacks do) */
             int ok = tex_decode(tr.data, tr.size, TEX_TITANIUM, t) == 0;
@@ -902,9 +913,12 @@ static texture *fx_texture(int cel)
             if (ok && t->type != 0) { prj_record_free(&r); return t; }
             if (ok) { tex_free(t); memset(t, 0, sizeof *t); }
         }
-        /* ATi: one format; 3dfx/S3: effect frames carry transparency (ARGB4444) */
-        if (tex_decode(r.data, r.size, g_fx_ati == 1 ? TEX_ATI : g_fx_ati == 2 ? TEX_PVR : g_fx_ati == 3 ? TEX_DOS : g_fx_ati == 4 ? TEX_MGA : TEX_3DFX_4444, t) != 0) t->rgba = NULL;
-        else if (t->alt) { free(t->alt); t->alt = NULL; }   /* (drawn as cards: the ARGB4444 reading only) */
+        if (g_fx_visual_ta && prj_read_named(g_fx_visual_ta, "CEL", r.name, &tr) == PRJ_OK) {
+            const int ok = fx_decode(&tr, g_tex_kind, t) == 0;
+            prj_record_free(&tr);
+            if (ok) { prj_record_free(&r); return t; }
+        }
+        fx_decode(&r, g_fx_ati, t);
         prj_record_free(&r);
     }
     return t->rgba ? t : NULL;
@@ -1337,6 +1351,7 @@ static float     g_proj_scale[7][3];   /* the pool object's OBJ scale (x, y, z) 
  * free pool entry of the weapon's kind for every kind, cards included (0x1006ca96..0x1006cac3: entry +0 = weapon +0x10,
  * +0x48 free, +0x3c an object), and the 16-bit engine has only its own archive */
 static int       g_card_slot[2][2] = {{0x0b, 0x0d}, {0x52, 0x5a}};
+static int       g_card_mission_slot[2];
 static float     g_card_half[2][2] = {{200.0f, 100.0f}, {199.0f, 100.0f}};
 static float     g_card_tri[2][2][3][3];   /* the card's triangle in the object's frame (x right, y up, z along the course), x its
                                          * OBJ scale - image enhancement draws this outline (DOSBox: red triangles) */
@@ -1381,6 +1396,11 @@ static void load_projectiles_into(prj_archive *a, mech3d_part *proj, float (*psc
     static const int SLOT_OF_KIND[7] = {0, 1, 2, 6, 3, 4, 5};
     int i, have[9] = {0};
     prj_record r;
+    g_card_tri_ok[cs][0] = g_card_tri_ok[cs][1] = 0;
+    g_card_slot[cs][0] = cs ? 0x52 : 0x0b;
+    g_card_slot[cs][1] = cs ? 0x5a : 0x0d;
+    g_card_half[cs][0] = cs ? 199.0f : 200.0f;
+    g_card_half[cs][1] = 100.0f;
     for (i = 0; i < 7; i++) pscale[i][0] = pscale[i][1] = pscale[i][2] = 1.0f;
     pscale[0][0] = pscale[0][1] = pscale[1][0] = pscale[1][1] = pscale[2][0] = pscale[2][1] = 3.0f;
     pscale[0][2] = pscale[1][2] = pscale[2][2] = 12.0f;   /* the lasers' (3, 3, 12) if no pool */
@@ -1572,7 +1592,13 @@ static rb_tex g_frame_tgt;   /* the frame's render target: 0 the window, or g_lr
 static int g_vsync = 1;
 static int g_aa;   /* the anti-aliasing samples chosen (mw2port.cfg aa=; the viewer's M key toggles them) */
 static int g_lr_w, g_lr_h, g_out_w, g_out_h;
-static int g_frame_320, g_lr_565, g_lr320_565;
+static int g_frame_320, g_frame_ultrawide_cockpit, g_lr_565, g_lr320_565;
+static int cockpit_width(int w, int h)
+{
+    const int limit = (int)((int64_t)h * 16 / 9);
+    return h > 0 && w > limit ? limit : w;
+}
+
 static int lowres_target(int w, int h, int rgb565)
 {
     if (g_lr_fbo[0] && g_lr_w == w && g_lr_h == h && g_lr_565 == rgb565) return 0;
@@ -1599,6 +1625,7 @@ static void lowres_present(int ow, int oh)
     if (vw / sw < k) k = vw / sw;
     if (g_frame_320) { if (vh / 240 >= 2) { vh = vh / 240 * 240; vw = vh * 4 / 3; } }   /* 200 lines at 4:3: multiples of 240 */
     else if (k >= 2) { vh = sh * k; vw = sw * k; }   /* whole multiples when at least 2 fit, else the largest 4:3 that fits */
+    if (g_frame_ultrawide_cockpit) { vw = sw; vh = sh; }
     x0 = (ow - vw) / 2; y0 = (oh - vh) / 2;
     {
         static const float black[4] = {0, 0, 0, 1};
@@ -2088,8 +2115,32 @@ enum { DOS_EXIT_RETRACES = 90, DOS_RETRACES_PER_SECOND = 70 };
 enum { DOS_EXIT_INACTIVE, DOS_EXIT_PROBE, DOS_EXIT_FADING };
 static int g_exit_state;
 static unsigned g_exit_retraces, g_exit_delta;
-static uint8_t g_exit_used[256], g_exit_from[768], g_exit_to[768], g_exit_remainder[768];
+static uint8_t g_exit_used[256], g_exit_from[768], g_exit_to[768], g_dos_vfx_remainder[768];
 static int g_exit_last_phase;
+static void dos_vfx_seed(unsigned used, unsigned delta)
+{
+    /* 0x58ecd seeds a contiguous prefix, leaving the rest from earlier fades. */
+    if (used > 1 && delta) memset(g_dos_vfx_remainder, (int)(delta / 2), used - 1);
+}
+static unsigned dos_vfx_phase(unsigned retraces, unsigned duration, unsigned delta)
+{
+    if (!delta || retraces >= duration) return delta;
+    /* The first write is immediate. The remaining writes share the budget
+     * using the rounded 16.16 interval at 0x58ef3. */
+    const unsigned interval = (duration << 16) / delta;
+    unsigned phase = 0;
+    while (phase < delta && ((phase * interval + 0x8000) >> 16) <= retraces) phase++;
+    return phase;
+}
+
+static uint8_t dos_vfx_component(uint8_t from, uint8_t to, unsigned phase, unsigned steps, unsigned i)
+{
+    if (phase == steps) return to;
+    const int delta = to - from;
+    unsigned distance = ((unsigned)abs(delta) * phase + g_dos_vfx_remainder[i]) / steps;
+    if (distance > phase) distance = phase;
+    return (uint8_t)(from + (delta > 0 ? (int)distance : -(int)distance));
+}
 static float exit_fade_level(void)
 {
     if (g_exit_state == DOS_EXIT_INACTIVE) return 1.0f;
@@ -3569,13 +3620,49 @@ static void sim_log(void *u, const char *line)
 /* the drop screen (DOSBox: the simulation's own loading screen): the mission's launch picture (its brief record's SUPS
  * chunk names the disc's LAUNCH\<name>6.SHP, a 640 x 480 shape with its own palette) and LAUNCH6.SHP's "DROP PROCEDURE
  * INITIATED" at (368, 20) in light grey; drawn 4:3 in the window before the mission loads and held 2 s from launch (user choice) */
+enum { DROP_W = 640, DROP_H = 480, DROP_FRAMES = 5 };
 #ifdef MW2_CLASSIC_MAC
-static struct { int x, y, w, h; } g_drop_overlay[5];
+static struct { int x, y, w, h; } g_drop_overlay[DROP_FRAMES];
 #endif
-static rb_tex g_drop_tex, g_drop_texs[5];   /* the picture; with each LAUNCH6 frame 0-4 (0: the text alone) */
+static rb_tex g_drop_tex, g_drop_texs[DROP_FRAMES];
 static int    g_drop_dos;                  /* the DOS edition: the overlay where the DOS capture has it */
-static Uint64 g_drop_t0;
-static float  g_drop_level = 1.0f;         /* the drop screen's brightness (its fade-out) */
+static int    g_drop_frame;                /* the last overlay drawn, held during the DOS fade */
+enum { DROP_RETRACES = 60, DROP_FADE_MS = (DROP_RETRACES * 1000 + DOS_RETRACES_PER_SECOND - 1) / DOS_RETRACES_PER_SECOND };
+#define DROP_PIXELS (DROP_W * DROP_H)
+static struct drop_dos_screen {
+    uint8_t backdrop[DROP_PIXELS], composite[DROP_PIXELS];
+    uint32_t rgba[DROP_PIXELS];
+    uint8_t palette[768], ui_palette[768];
+    shp_frame overlay[DROP_FRAMES];
+    int w, h;
+    unsigned steps;
+    int last_phase;
+} *g_drop_indexed;
+static Uint64 g_drop_t0, g_drop_anim_t0;
+static float  g_drop_level = 1.0f;        /* the 3D editions' fade-out tint */
+
+static unsigned drop_dos_seed(const uint8_t *pixels, size_t pixels_n, const uint8_t *palette)
+{
+    uint8_t used[256] = {0};
+    unsigned count = 0, delta = 0;
+    for (size_t i = 0; i < pixels_n; i++) used[pixels[i]] = 1;
+    for (unsigned i = 0; i < 256; i++) {
+        if (!used[i]) continue;
+        count++;
+        for (unsigned c = 0; c < 3; c++)
+            if (palette[i * 3 + c] > delta) delta = palette[i * 3 + c];
+    }
+    dos_vfx_seed(count, delta);
+    return delta;
+}
+
+static uint8_t drop_dos_background_pixel(const shp_frame *pic, int x, int y, int right)
+{
+    if (x < 1 || x >= right || y < 1 || x > pic->w || y > pic->h) return 0;
+    const int i = (y - 1) * pic->w + x - 1;
+    return pic->mask[i] ? pic->pix[i] : 0;
+}
+
 static int drop_shp(const char *name, shp_frame *fr, uint8_t pal[256][3])
 {
     char path[48];
@@ -3597,6 +3684,89 @@ static int drop_shp(const char *name, shp_frame *fr, uint8_t pal[256][3])
     free(d);
     return 0;
 }
+static void drop_dos_build(const shp_frame *pic, const uint8_t *pal, int low)
+{
+    /* DOS writes these fixed colors to slots 0-15 after the fade-in (0x153ea). */
+    static const uint8_t dos_ui[16][3] = {
+        {0, 0, 0}, {206, 210, 218}, {156, 161, 173}, {128, 131, 140},
+        {110, 112, 120}, {95, 100, 110}, {84, 87, 95}, {74, 82, 90},
+        {70, 73, 83}, {67, 67, 73}, {57, 64, 74}, {54, 57, 66},
+        {50, 51, 56}, {36, 39, 43}, {18, 18, 21}, {7, 7, 8}
+    };
+    g_drop_indexed = calloc(1, sizeof *g_drop_indexed);
+    if (!g_drop_indexed) return;
+    struct drop_dos_screen *d = g_drop_indexed;
+    d->w = low ? 320 : DROP_W;
+    d->h = low ? 200 : DROP_H;
+    /* DOS starts at (1,1) and clips the last column in the 640-wide mode. */
+    const int right = low ? d->w : d->w - 1;
+    for (int y = 0; y < d->h; y++)
+        for (int x = 0; x < d->w; x++)
+            d->backdrop[y * d->w + x] = drop_dos_background_pixel(pic, x, y, right);
+    for (int i = 0; i < 768; i++) d->palette[i] = pal[i] >> 2;
+    memcpy(d->ui_palette, d->palette, sizeof d->palette);
+    for (int i = 0; i < 16; i++)
+        for (int c = 0; c < 3; c++) d->ui_palette[i * 3 + c] = dos_ui[i][c] >> 2;
+    uint8_t *data;
+    size_t bytes;
+    if (dp_read_file(low ? "LAUNCH/LAUNCH.SHP" : "LAUNCH/LAUNCH6.SHP", &data, &bytes) == 0) {
+        for (int i = 0; i < DROP_FRAMES; i++) shp_decode(data, bytes, i, &d->overlay[i]);
+        free(data);
+    }
+    d->steps = drop_dos_seed(d->backdrop, (size_t)d->w * d->h, d->palette);
+    d->last_phase = -1;
+    g_drop_tex = rb_tex_new();
+    rb_tex_filter(g_drop_tex, RB_NEAREST, RB_NEAREST);
+}
+
+static void drop_dos_overlay(int frame)
+{
+    struct drop_dos_screen *d = g_drop_indexed;
+    memcpy(d->composite, d->backdrop, (size_t)d->w * d->h);
+    const shp_frame *shape = &d->overlay[frame];
+    const int left = (d->w - 1) * 55 / 100 + shape->left;
+    for (int y = 0; y < shape->h; y++) {
+        for (int x = 0; x < shape->w; x++) {
+            const int px = left + x, py = 1 + shape->top + y;
+            const int i = y * shape->w + x;
+            if (px >= 0 && px < d->w && py >= 0 && py < d->h && shape->mask[i])
+                d->composite[py * d->w + px] = shape->pix[i];
+        }
+    }
+}
+
+enum { DROP_FADE_IN, DROP_HOLD, DROP_FADE_OUT };
+static void drop_dos_update(int state, unsigned elapsed, int frame)
+{
+    struct drop_dos_screen *d = g_drop_indexed;
+    if (state == DROP_HOLD) {
+        if (d->last_phase == frame) return;
+        drop_dos_overlay(frame);
+    }
+    const unsigned phase = dos_vfx_phase(elapsed * DOS_RETRACES_PER_SECOND / 1000,
+                                          DROP_RETRACES, d->steps);
+    if (state != DROP_HOLD && d->last_phase == (int)phase) return;
+    d->last_phase = state == DROP_HOLD ? frame : (int)phase;
+
+    const uint8_t *indices = state == DROP_FADE_IN ? d->backdrop : d->composite;
+    const uint8_t *p6 = state == DROP_FADE_IN ? d->palette : d->ui_palette;
+    uint32_t colors[256];
+    for (unsigned i = 0; i < 256; i++) {
+        uint32_t rgba = 0xff000000;
+        for (unsigned c = 0; c < 3; c++) {
+            unsigned k = i * 3 + c;
+            unsigned v = p6[k];
+            if (state == DROP_FADE_IN) v = dos_vfx_component(0, p6[k], phase, d->steps, k);
+            if (state == DROP_FADE_OUT) v = dos_vfx_component(p6[k], 0, phase, d->steps, k);
+            rgba |= (v << 2 | v >> 4) << (c * 8);
+        }
+        colors[i] = rgba;
+    }
+    const size_t pixels_n = (size_t)d->w * d->h;
+    for (size_t i = 0; i < pixels_n; i++) d->rgba[i] = colors[indices[i]];
+    rb_tex_image_abgr(g_drop_tex, d->w, d->h, d->rgba, 0);
+}
+
 static void drop_screen_build(prj_archive *ma, const char *mission)
 {
     char brf[16], sups[16] = "", nm[24];
@@ -3614,14 +3784,22 @@ static void drop_screen_build(prj_archive *ma, const char *mission)
         prj_record_free(&r);
     }
     if (!sups[0]) snprintf(sups, sizeof sups, "supanm");   /* 0x100073b0: no SUPS name -> supanm6 */
-    snprintf(nm, sizeof nm, "%s6", sups);
-    if (drop_shp(nm, &pic, pal) != 0) return;
-    rgba = calloc(640 * 480, 4);
+    const int low = g_drop_dos && g_render_w == 320 && drop_shp(sups, &pic, pal) == 0;
+    if (!low) {
+        snprintf(nm, sizeof nm, "%s6", sups);
+        if (drop_shp(nm, &pic, pal) != 0) return;
+    }
+    if (g_drop_dos) {
+        drop_dos_build(&pic, &pal[0][0], low);
+        shp_frame_free(&pic);
+        return;
+    }
+    rgba = calloc(DROP_PIXELS, sizeof *rgba);
     if (!rgba) { shp_frame_free(&pic); return; }
-    for (y = 0; y < pic.h && y < 480; y++)
-        for (x = 0; x < pic.w && x < 640; x++)
-            if (pic.mask[y * pic.w + x]) { const uint8_t *c = pal[pic.pix[y * pic.w + x]]; rgba[y * 640 + x] = 0xff000000u | (uint32_t)c[2] << 16 | (uint32_t)c[1] << 8 | c[0]; }
-    for (y = 0; y < 480; y++) for (x = 0; x < 640; x++) if (!rgba[y * 640 + x]) rgba[y * 640 + x] = 0xff000000u;
+    for (y = 0; y < pic.h && y < DROP_H; y++)
+        for (x = 0; x < pic.w && x < DROP_W; x++)
+            if (pic.mask[y * pic.w + x]) { const uint8_t *c = pal[pic.pix[y * pic.w + x]]; rgba[y * DROP_W + x] = 0xff000000u | (uint32_t)c[2] << 16 | (uint32_t)c[1] << 8 | c[0]; }
+    for (y = 0; y < DROP_H; y++) for (x = 0; x < DROP_W; x++) if (!rgba[y * DROP_W + x]) rgba[y * DROP_W + x] = 0xff000000u;
     {   /* LAUNCH6.SHP: five shapes at one hotspot - the text alone, then the text with the spinner (four diamonds
          * turning, right of the text) - drawn in the simulation's fixed interface colours (indices 1-7, 10, 13, 14; the
          * file has no palette): matched to the DOS capture's bevelled grey letters */
@@ -3633,13 +3811,12 @@ static void drop_screen_build(prj_archive *ma, const char *mission)
         if (dp_read_file("LAUNCH/LAUNCH6.SHP", &d, &n) == 0) {
             if (n > 16) {
                 int fr;
-                for (fr = 0; fr <= 4; fr++) {   /* one texture per frame: 0x10007730 cycles all five, 0 included */
+                for (fr = 0; fr < DROP_FRAMES; fr++) {
                     shp_frame sf;
                     uint32_t *img;
-#ifdef MW2_CLASSIC_MAC
                     if (shp_decode(d, n, fr, &sf) != 0) continue;
-                    int left = (g_drop_dos ? 348 : 351) + sf.left;
-                    int top = (g_drop_dos ? -4 : 0) + sf.top;
+                    const int left = 351 + sf.left, top = sf.top;
+#ifdef MW2_CLASSIC_MAC
                     img = calloc((size_t)sf.w * sf.h, sizeof *img);
                     if (img) {
                         for (int i = 0; i < sf.w * sf.h; i++) {
@@ -3656,26 +3833,25 @@ static void drop_screen_build(prj_archive *ma, const char *mission)
                         g_drop_overlay[fr].h = sf.h;
                         free(img);
                     }
-                    shp_frame_free(&sf);
 #else
-                    img = malloc(640 * 480 * 4);
-                    if (!img) break;
-                    memcpy(img, rgba, 640 * 480 * 4);
-                    if (shp_decode(d, n, fr, &sf) == 0) {
+                    img = malloc(DROP_W * DROP_H * sizeof *img);
+                    if (img) {
+                        memcpy(img, rgba, DROP_W * DROP_H * sizeof *img);
                         for (y = 0; y < sf.h; y++)
                             for (x = 0; x < sf.w; x++) {
-                                /* 3D editions: x = trunc(639 x 0.55) = 351 (0x102470e0), y 0, by the hotspot; DOS: as captured */
-                                int px = (g_drop_dos ? 348 : 351) + sf.left + x, py = (g_drop_dos ? -4 : 0) + sf.top + y, ci = sf.pix[y * sf.w + x];
-                                if (!sf.mask[y * sf.w + x] || px < 0 || py < 0 || px >= 640 || py >= 480 || ci > 15) continue;
-                                img[py * 640 + px] = 0xff000000u | (uint32_t)UI[ci][2] << 16 | (uint32_t)UI[ci][1] << 8 | UI[ci][0];
+                                const int px = left + x, py = top + y, ci = sf.pix[y * sf.w + x];
+                                if (!sf.mask[y * sf.w + x] || px < 0 || py < 0 || px >= DROP_W || py >= DROP_H) continue;
+                                if (ci < 16) {
+                                    img[py * DROP_W + px] = 0xff000000u | (uint32_t)UI[ci][2] << 16 | (uint32_t)UI[ci][1] << 8 | UI[ci][0];
+                                }
                             }
-                        shp_frame_free(&sf);
+                        g_drop_texs[fr] = rb_tex_new();
+                        rb_tex_image_abgr(g_drop_texs[fr], DROP_W, DROP_H, img, 0);
+                        rb_tex_filter(g_drop_texs[fr], RB_LINEAR, RB_LINEAR);
+                        free(img);
                     }
-                    g_drop_texs[fr] = rb_tex_new();
-                    rb_tex_image_abgr(g_drop_texs[fr], 640, 480, img, 0);
-                    rb_tex_filter(g_drop_texs[fr], RB_LINEAR, RB_LINEAR);
-                    free(img);
 #endif
+                    shp_frame_free(&sf);
                 }
             }
             free(d);
@@ -3683,7 +3859,7 @@ static void drop_screen_build(prj_archive *ma, const char *mission)
     }
     shp_frame_free(&pic);
     g_drop_tex = rb_tex_new();
-    rb_tex_image_abgr(g_drop_tex, 640, 480, rgba, 0);
+    rb_tex_image_abgr(g_drop_tex, DROP_W, DROP_H, rgba, 0);
     rb_tex_filter(g_drop_tex, RB_LINEAR, RB_LINEAR);
     free(rgba);
 }
@@ -3705,13 +3881,17 @@ static void drop_screen_quad(rb_tex tex, float x0, float y0, float x1, float y1)
     rb_draw(0, 6);
 }
 
-static void drop_screen_draw(SDL_Window *win)
+static void drop_screen_draw(SDL_Window *win, int state, unsigned elapsed)
 {
     if (!g_drop_tex) return;
     int w, h, vw, vh;
     /* The AIL timer advances the five shapes every 330 ms. */
-    int fr = (int)((SDL_GetTicks() / 330) % 5);
+    if (!g_drop_indexed || state == DROP_HOLD)
+        g_drop_frame = (int)(((SDL_GetTicks() - (g_drop_indexed ? g_drop_anim_t0 : 0)) / 330) % DROP_FRAMES);
+    const int fr = g_drop_frame;
+    if (g_drop_indexed) drop_dos_update(state, elapsed, fr);
     SDL_GetWindowSizeInPixels(win, &w, &h);
+    if (w <= 0 || h <= 0) return;
     vh = h; vw = h * 4 / 3; if (vw > w) { vw = w; vh = w * 3 / 4; }
     float x0 = -(float)vw / w, y0 = -(float)vh / h;
     static const float black[4] = {0, 0, 0, 1};
@@ -3722,6 +3902,11 @@ static void drop_screen_draw(SDL_Window *win)
     rb_clear(black, 1, 1);
     rb_depth_test(0);
     rb_blend(RB_BLEND_OFF);
+    if (g_drop_indexed) {
+        drop_screen_quad(g_drop_tex, x0, y0, -x0, -y0);
+        rb_present();
+        return;
+    }
 #ifdef MW2_CLASSIC_MAC
     drop_screen_quad(g_drop_tex, x0, y0, -x0, -y0);
     if (g_drop_texs[fr]) {
@@ -3738,6 +3923,20 @@ static void drop_screen_draw(SDL_Window *win)
     drop_screen_quad(g_drop_texs[fr] ? g_drop_texs[fr] : g_drop_tex, x0, y0, -x0, -y0);
 #endif
     rb_present();
+}
+
+static void drop_screen_free(void)
+{
+    if (g_drop_indexed) {
+        for (int i = 0; i < DROP_FRAMES; i++) shp_frame_free(&g_drop_indexed->overlay[i]);
+        free(g_drop_indexed);
+        g_drop_indexed = NULL;
+    }
+    if (g_drop_tex) rb_tex_delete(g_drop_tex);
+    g_drop_tex = 0;
+    for (int i = 0; i < DROP_FRAMES; i++)
+        if (g_drop_texs[i]) rb_tex_delete(g_drop_texs[i]);
+    memset(g_drop_texs, 0, sizeof g_drop_texs);
 }
 /* the target viewer's range (DOS 0x30173, 3Dfx 0x10021150): whole metres (cm / 100, truncated) "%3ldm" up to 1000, then
  * "%2.2fk" km. The 3Dfx edition: (float)m x 0.001f (0x102475d0) through the C library's %f. The DOS edition: m x 0.001
@@ -4284,9 +4483,7 @@ static void dos_exit_read_viewport(int w, int h)
             if (delta > g_exit_delta) g_exit_delta = delta;
         }
     }
-    /* 0x58ecd seeds a contiguous prefix. Earlier VFX fades can leave data in
-     * the rest of the native accumulator. */
-    if (used_count > 1) memset(g_exit_remainder, (int)(g_exit_delta / 2), used_count - 1);
+    dos_vfx_seed(used_count, g_exit_delta);
     g_exit_state = DOS_EXIT_FADING;
 }
 
@@ -4298,21 +4495,14 @@ static void dos_exit_palette(glr *r, double seconds)
         dos_apply_palette(r, g_exit_to);
         return;
     }
-    /* The first write is immediate. The rest share the retrace budget using
-     * the rounded 16.16 interval at 0x58ef3. */
-    const unsigned interval = (DOS_EXIT_RETRACES << 16) / g_exit_delta;
-    unsigned phase = 0;
-    while (phase < g_exit_delta && ((phase * interval + 0x8000) >> 16) <= g_exit_retraces) phase++;
+    const unsigned phase = dos_vfx_phase(g_exit_retraces, DOS_EXIT_RETRACES, g_exit_delta);
     if (g_exit_last_phase == (int)phase) return;
     g_exit_last_phase = (int)phase;
     uint8_t palette[768];
     memcpy(palette, g_exit_from, sizeof palette);
     for (unsigned i = 0; i < sizeof palette; i++) {
         if (!g_exit_used[i / 3]) continue;
-        const int delta = g_exit_to[i] - g_exit_from[i];
-        unsigned distance = ((unsigned)abs(delta) * phase + g_exit_remainder[i]) / g_exit_delta;
-        if (distance > phase) distance = phase;
-        palette[i] = (uint8_t)(g_exit_from[i] + (delta > 0 ? (int)distance : -(int)distance));
+        palette[i] = dos_vfx_component(g_exit_from[i], g_exit_to[i], phase, g_exit_delta, i);
     }
     dos_apply_palette(r, palette);
 }
@@ -4514,6 +4704,22 @@ static void dos_scene(glr *r, prj_archive *ma, const char *mission)
     glr_set_dos(r, (const uint8_t (*)[3])g_scene.palette, have_luma ? luma : NULL);
 }
 
+/* DOS draws flat sky and ground and shades scenery through the VGA palette. */
+static void dos_environment(glr *r, glr_view *view)
+{
+    static texture skyt, gndt;
+    static uint32_t skyp, gndp;
+    skyp = (uint32_t)g_scene.palette[0xe0][0] | ((uint32_t)g_scene.palette[0xe0][1] << 8) | ((uint32_t)g_scene.palette[0xe0][2] << 16) | 0xff000000u;
+    gndp = (uint32_t)g_scene.palette[0xef][0] | ((uint32_t)g_scene.palette[0xef][1] << 8) | ((uint32_t)g_scene.palette[0xef][2] << 16) | 0xff000000u;
+    skyt.w = skyt.h = gndt.w = gndt.h = 1; skyt.rgba = &skyp; gndt.rgba = &gndp;
+    glr_set_environment(r, &gndt, &skyt, 1.0f, 1.0f);
+    view->fog_density = 0;
+    view->sky_color[0] = g_scene.palette[0xe0][0] / 255.0f; view->sky_color[1] = g_scene.palette[0xe0][1] / 255.0f; view->sky_color[2] = g_scene.palette[0xe0][2] / 255.0f;
+    view->dos_lpos[0] = g_dos_lite[0]; view->dos_lpos[1] = g_dos_lite[1]; view->dos_lpos[2] = g_dos_lite[2];
+    view->dos_amb = g_dos_lite[3]; view->dos_dir = (int)g_dos_lite[4]; view->dos_fogdist = g_dos_lite[5];
+    view->dos_band = g_dos_band > 0 ? g_dos_band : 0;
+}
+
 /* the HUD's palette (both editions): the 3D editions draw every HUD sprite and fill through the 16-bit table 0x10260324,
  * filled only by 0x1002ac40 (RGB555 of the PAL record in the mission's current PALG slot; 0x101b0d20 holds the slots'
  * record ids, set from the PALG chunk by 0x1003e104), so the HUD takes the mission's palette - YELL_DA's indices 6 / 7 / 13
@@ -4710,10 +4916,11 @@ static const char *const MM_ED_TEXT[PORTCFG_ED_COUNT] = {"Enhanced", "DOS", "3Df
 static const char *const MM_TX_TEXT[PORTCFG_TX_COUNT] = {"Original", "Titanium"};
 static const char *const MM_HUD_TEXT[2] = {"Wide", "Original"};
 static const char *const MM_DOSSKY_TEXT[2] = {"Dithered", "Smooth"};
+enum { MM_LOOK_TITANIUM = PORTCFG_ED_COUNT };  /* Enhanced + Titanium textures */
 static int  g_mm_stack[8], g_mm_depth;          /* open pages; empty = closed */
 static int  g_mm_sel;                           /* the chosen item of the top page */
 static int  g_mm_v[MV_COUNT], g_mm_old[MV_COUNT];   /* the pages' values (sliders 0..0x10000), as opened */
-static int  g_mm_eds[PORTCFG_ED_COUNT], g_mm_ned = -1;   /* the renderers the Renderer item offers */
+static int  g_mm_eds[PORTCFG_ED_COUNT + 1], g_mm_ned = -1;   /* the renderers the Renderer item offers */
 static int  g_mm_tx_lock = -1;                  /* Textures locked to Original: a DOS mission, or no titanium/ folder */
 static int  g_mm_vol[3] = {-1, -1, -1};         /* music, effects, voice in force (16.16; -1 = not read yet) */
 static int  g_mm_ed_req = -1, g_mm_tx_req = -1, g_mm_world_dirty, g_mm_quit, g_mm_flee;   /* g_mm_flee: leaving once the self-destruct has ended the mission */
@@ -4761,14 +4968,24 @@ static void mm_apply_volumes(const int *mus_fx_vo)
     if (g_cd) { int v = mus_fx_vo[0] * 255 / 0x10000; sfx_lock(g_sfx); cdaudio_set_volume(g_cd, (uint8_t)v, (uint8_t)v); sfx_unlock(g_sfx); }
     g_voice_off = mus_fx_vo[2] <= 0;
 }
-/* Textures can't change: locked to Original (g_mm_tx_lock), or to Titanium with the RENDITION renderer (a Titanium plugin) */
-static int mm_tx_locked(void) { return g_mm_tx_lock > 0 || g_edition == PORTCFG_ED_RENDITION; }
+static int mm_look(void) { return g_mm_ned > 0 ? g_mm_eds[g_mm_v[MV_VIDEO]] : g_edition; }
+static int mm_tx_locked(void)
+{
+    const int look = mm_look();
+    return g_mm_tx_lock > 0 || look == PORTCFG_ED_DOS || look == PORTCFG_ED_RENDITION;
+}
 static int mm_value_count(int mv) { return mv == MV_VIDEO ? (g_mm_ned > 0 ? g_mm_ned : 1) : mv == MV_TEXSET && mm_tx_locked() ? 1 : 2; }
+static void mm_select_look(int look)
+{
+    for (int k = 0; k < g_mm_ned; k++) {
+        if (g_mm_eds[k] == look) { g_mm_v[MV_VIDEO] = k; return; }
+    }
+}
 /* an item that can't change here (the port's Textures when locked): drawn dim, passed over by the arrows */
 static int mm_locked(const mm_item *it) { return it->type == MI_VAL && it->arg == MV_TEXSET && mm_tx_locked(); }
 static const char *mm_value_text(int mv)
 {
-    if (mv == MV_VIDEO) return MM_ED_TEXT[g_mm_ned > 0 ? g_mm_eds[g_mm_v[mv]] : g_edition];
+    if (mv == MV_VIDEO) return mm_look() == MM_LOOK_TITANIUM ? "Titanium" : MM_ED_TEXT[mm_look()];
     if (mv == MV_TEXSET) return MM_TX_TEXT[g_mm_v[mv] ? 1 : 0];
     if (mv == MV_HUDLAYOUT) return MM_HUD_TEXT[g_mm_v[mv] ? 1 : 0];
     if (mv == MV_DOSSKY) return MM_DOSSKY_TEXT[g_mm_v[mv] ? 1 : 0];
@@ -4777,29 +4994,27 @@ static const char *mm_value_text(int mv)
 /* a page's values as they stand (0x10064d90 state 1: each item's getter) */
 static void mm_load_page(int pg)
 {
-    int k;
     if (pg == MP_GRAPHICS || pg == MP_GRAPHICS_DOS) {
         g_mm_v[MV_DOSSKY] = g_dos_sky_smooth;
         g_mm_v[MV_VSYNC] = g_vsync;
         g_mm_v[MV_SKY] = !(g_view && g_view->flat_sky);
         g_mm_v[MV_GROUND] = !(g_view && g_view->flat_ground);
-        if (g_mm_ned < 0) {   /* the 3D editions whose files are present (none to switch to in a DOS mission) */
+        if (g_mm_ned < 0) {   /* the looks whose files are available */
             portcfg pc;
             char a[PORTCFG_PATH], b[PORTCFG_PATH], c[PORTCFG_PATH], d[PORTCFG_PATH], e[PORTCFG_PATH]; const char *bp = SDL_GetBasePath();
             portcfg_load(NULL, &pc); portcfg_resolve(&pc, bp, NULL);
             g_mm_ned = 0;
-            if (g_tex_kind != 3)
-                for (k = 0; k < PORTCFG_ED_COUNT; k++)
-                    if (k != PORTCFG_ED_DOS && (k == g_edition || portcfg_edition(&pc, k, a, b, c, d, e) == 0)) g_mm_eds[g_mm_ned++] = k;
+            for (int k = 0; k < PORTCFG_ED_COUNT; k++)
+                if (k == g_edition || portcfg_edition(&pc, k, a, b, c, d, e) == 0) g_mm_eds[g_mm_ned++] = k;
+            g_mm_tx_lock = !portcfg_texset_ok(&pc, PORTCFG_ED_ENHANCED, PORTCFG_TX_TITANIUM);
+            if (!g_mm_tx_lock && (g_edition == PORTCFG_ED_ENHANCED ||
+                portcfg_edition(&pc, PORTCFG_ED_ENHANCED, a, b, c, d, e) == 0))
+                g_mm_eds[g_mm_ned++] = MM_LOOK_TITANIUM;
         }
         g_mm_v[MV_VIDEO] = 0;
-        for (k = 0; k < g_mm_ned; k++) if (g_mm_eds[k] == g_edition) g_mm_v[MV_VIDEO] = k;
-        if (g_mm_tx_lock < 0) {   /* the Titanium textures: not in a DOS mission, only with the titanium/ folder */
-            portcfg pc;
-            const char *bp = SDL_GetBasePath();
-            portcfg_load(NULL, &pc); portcfg_resolve(&pc, bp, NULL);
-            g_mm_tx_lock = g_tex_kind == 3 || !portcfg_texset_ok(&pc, g_edition, PORTCFG_TX_TITANIUM);
-        }
+        mm_select_look(g_edition);
+        if (g_edition == PORTCFG_ED_ENHANCED && g_texset == PORTCFG_TX_TITANIUM)
+            mm_select_look(MM_LOOK_TITANIUM);
         g_mm_v[MV_TEXSET] = g_texset == PORTCFG_TX_TITANIUM && (!g_mm_tx_lock || g_edition == PORTCFG_ED_RENDITION);
         g_mm_v[MV_HUDLAYOUT] = !g_hud_wide;
     } else if (pg == MP_AUDIO) {
@@ -4817,8 +5032,10 @@ static void mm_commit_page(int pg)
 {
     if (pg == MP_GRAPHICS || pg == MP_GRAPHICS_DOS) {
         if (g_view) { g_view->flat_sky = !g_mm_v[MV_SKY]; g_view->flat_ground = !g_mm_v[MV_GROUND]; }
-        if (g_mm_ned > 0 && g_mm_eds[g_mm_v[MV_VIDEO]] != g_edition) g_mm_ed_req = g_mm_eds[g_mm_v[MV_VIDEO]];
-        if (!mm_tx_locked() && g_mm_v[MV_TEXSET] != (g_texset == PORTCFG_TX_TITANIUM)) g_mm_tx_req = g_mm_v[MV_TEXSET] ? PORTCFG_TX_TITANIUM : PORTCFG_TX_ORIGINAL;
+        const int look = mm_look();
+        const int ed = look == MM_LOOK_TITANIUM ? PORTCFG_ED_ENHANCED : look;
+        if (ed != g_edition) g_mm_ed_req = ed;
+        if (g_mm_v[MV_TEXSET] != (g_texset == PORTCFG_TX_TITANIUM)) g_mm_tx_req = g_mm_v[MV_TEXSET] ? PORTCFG_TX_TITANIUM : PORTCFG_TX_ORIGINAL;
         if (g_mm_v[MV_VSYNC] != g_vsync) {
             if (rb_vsync(g_mm_v[MV_VSYNC])) {
                 portcfg raw;
@@ -4904,7 +5121,16 @@ static void mm_step(const mm_item *it, int dir)
         }
     } else if (it->type == MI_VAL) {
         int n = mm_value_count(mv);
+        const int before = mm_look();
         g_mm_v[mv] = (g_mm_v[mv] + dir + n) % n;
+        if (mv == MV_VIDEO) {
+            const int after = mm_look();
+            if (after == MM_LOOK_TITANIUM || after == PORTCFG_ED_RENDITION) g_mm_v[MV_TEXSET] = 1;
+            else if (after == PORTCFG_ED_DOS) g_mm_v[MV_TEXSET] = 0;
+            else if (before == MM_LOOK_TITANIUM && after == PORTCFG_ED_ENHANCED) g_mm_v[MV_TEXSET] = 0;
+        }
+        if (mv == MV_TEXSET && mm_look() == MM_LOOK_TITANIUM && !g_mm_v[MV_TEXSET])
+            mm_select_look(PORTCFG_ED_ENHANCED);
     }
 }
 static void mm_activate(int k)
@@ -4924,7 +5150,7 @@ static void mm_activate(int k)
          * has ended (its death sequence, "Press any key to exit...", the exit fade) - the GBL port's DOSBox check (MAIN MENU,
          * 5 Flee to DOS, 1 Accept: the mech blows up, the mission ends as after the key, MW2.EXE exits with status 255);
          * with the mech not up, the game leaves at once. (The Windows 95 edition leaves at once, 0x100642e0) */
-        if (it->arg && g_edition == PORTCFG_ED_DOS && g_sim_ok && g_world && !g_sim.over && !g_sim.ending) {
+        if (it->arg && msim_dos_int && g_sim_ok && g_world && !g_sim.over && !g_sim.ending) {
             const combat_unit *pu2 = &g_sim.player_unit;
             if (!pu2->destroyed && !pu2->shutdown && !(g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP"))) {
                 hud_message_v("Self-destruct sequence initiated", 16);   /* message 4 */
@@ -4962,7 +5188,9 @@ static void mm_key(SDL_Keycode k, Uint16 mod)
             g_mm_sel = (g_mm_sel + dir + p->n) % p->n;
             if (p->it[g_mm_sel].type != MI_LABEL && !mm_locked(&p->it[g_mm_sel])) break;
         }
-    } else if (k == SDLK_RIGHT || k == SDLK_SPACE || k == SDLK_LEFT) mm_step(&p->it[g_mm_sel], k == SDLK_LEFT ? -1 : 1);
+    } else if (k == SDLK_RIGHT || k == SDLK_SPACE || k == SDLK_LEFT) {
+        if (!mm_locked(&p->it[g_mm_sel])) mm_step(&p->it[g_mm_sel], k == SDLK_LEFT ? -1 : 1);
+    }
     /* the menu's sounds (move 0x10065f6d, a page opening 0x100662a9; DOS 0x181ec / 0x18543) are positional sounds at the
      * zero vector, not halved (edx 0): level 100 (0.8), the pan by the camera's yaw against the zero vector's 45 degrees
      * (sfx_pos_pan). DOSBox YELLSCN1 (heading 158): MECGCLX1 / MECMENU1 L 0.790 / 0.794, R 0.197 / 0.200 (pan 111);
@@ -5757,8 +5985,9 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
                 const char *damage_sign = mw2_development_env("MW2_TEST_DSIGN");   /* TEST ONLY */
                 glr_set_damage_shade(r, damage_sign ? atoi(damage_sign) : ati == 3 && g_plnt52);
                 g_hud_s = g_render_w == 320 ? 0.5f : 1.0f;
+                const int hud_width = cockpit_width(g_win_cols, g_win_lines);
                 g_hud_sfx = g_render_w == 320 ? "" : g_render_w == 640 ? "6" : g_render_w == 1024 ? "K" :
-                            abs(1024 - g_win_cols) + abs(768 - g_win_lines) < abs(640 - g_win_cols) + abs(480 - g_win_lines) ? "K" : "6";
+                            abs(1024 - hud_width) + abs(768 - g_win_lines) < abs(640 - hud_width) + abs(480 - g_win_lines) ? "K" : "6";
                 if (mw2_development_env("MW2_DEBUG_HUDPAL")) fprintf(stderr, "hud set: '%s' for %dx%d\n", g_hud_sfx, g_win_cols, g_win_lines);
                 if (g_hud) {
                     hud_sprite_free(&g_hs_compass); hud_sprite_free(&g_hs_reticle); hud_sprite_free(&g_hs_damage);
@@ -5946,20 +6175,7 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
             } else mech3d_free(&tm);
         }
     }
-    if (g_view && ati == 3) {   /* DOS (MW2.EXE 0x3c000): the view split at the horizon, sky palette 0xE0 above, ground 0xEF
-                                 * below, flat and unlit; no fog colour (distance only darkens the shading) */
-        static texture skyt, gndt;
-        static uint32_t skyp, gndp;
-        skyp = (uint32_t)g_scene.palette[0xe0][0] | ((uint32_t)g_scene.palette[0xe0][1] << 8) | ((uint32_t)g_scene.palette[0xe0][2] << 16) | 0xff000000u;
-        gndp = (uint32_t)g_scene.palette[0xef][0] | ((uint32_t)g_scene.palette[0xef][1] << 8) | ((uint32_t)g_scene.palette[0xef][2] << 16) | 0xff000000u;
-        skyt.w = skyt.h = gndt.w = gndt.h = 1; skyt.rgba = &skyp; gndt.rgba = &gndp;
-        glr_set_environment(r, &gndt, &skyt, 1.0f, 1.0f);
-        g_view->fog_density = 0;
-        g_view->sky_color[0] = g_scene.palette[0xe0][0] / 255.0f; g_view->sky_color[1] = g_scene.palette[0xe0][1] / 255.0f; g_view->sky_color[2] = g_scene.palette[0xe0][2] / 255.0f;
-        g_view->dos_lpos[0] = g_dos_lite[0]; g_view->dos_lpos[1] = g_dos_lite[1]; g_view->dos_lpos[2] = g_dos_lite[2];
-        g_view->dos_amb = g_dos_lite[3]; g_view->dos_dir = (int)g_dos_lite[4]; g_view->dos_fogdist = g_dos_lite[5];
-        g_view->dos_band = g_dos_band > 0 ? g_dos_band : 0;
-    }
+    if (g_view && ati == 3) dos_environment(r, g_view);
     if (mw2_development_env("MW2_DUMP_PAL")) { int q; for (q = 0; q < 256; q++) fprintf(stderr, "pal %02x: %d %d %d\n", q, g_scene.palette[q][0], g_scene.palette[q][1], g_scene.palette[q][2]); }
     if (mw2_development_env("MW2_DUMP_SLOTS")) {   /* tests: write the listed texture slots as PPM */
         const char *q = mw2_development_env("MW2_DUMP_SLOTS");
@@ -6119,49 +6335,83 @@ static void fx_flush(void)
     for (k = 0; k < 4096; k++) if (g_fxtex[k]) { tex_free(g_fxtex[k]); free(g_fxtex[k]); g_fxtex[k] = NULL; }
 }
 
-/* The in-game Renderer and Textures (the GRAPHICS menu; a port addition in place of the 3Dfx edition's "Resolution
- * 800x600", whose commit 0x10066520 -> 0x100667e0 does nothing): another 3D edition's look and / or the other texture
- * set mid-mission - the renderer's texture archive, sky file, fog and filtering, the Titanium textures, sky dome and
- * ground beside it. The mission keeps the archive it was started with for models and data (an edition's archive
- * differs in record ids, and the simulation lives on them); textures are found by name. The DOS look has its own
- * palette-indexed archive and stays a shell choice. The choice is saved as the next mission's renderer= / textures=. */
+/* Switch the visual archives. The flight keeps its initial archive, collision
+ * shapes, physics mode and live unit state. */
 static int switch_look(glr *r, glr_view *v, prj_archive *ma, prj_archive **ta, int *ati, const char *mission, int ed, int ts)
 {
     static char mo[PORTCFG_PATH], tx[PORTCFG_PATH], kind[PORTCFG_PATH], sky[PORTCFG_PATH], fog[PORTCFG_PATH];
     char err[256];
     const char *bp;
     portcfg pc, raw;
-    prj_archive *nt;
+    prj_archive *nt, *em;
     int k;
-    if (ed == PORTCFG_ED_RENDITION) ts = PORTCFG_TX_TITANIUM;   /* (the Titanium plugin: its textures only) */
-    if (ed == PORTCFG_ED_DOS || g_tex_kind == 3 || (ed == g_edition && ts == g_texset)) return -1;
+    if (ed == PORTCFG_ED_RENDITION) ts = PORTCFG_TX_TITANIUM;
+    if (ed == PORTCFG_ED_DOS) ts = PORTCFG_TX_ORIGINAL;
+    if (ed == g_edition && ts == g_texset) return 0;
     bp = SDL_GetBasePath(); portcfg_load(NULL, &pc); portcfg_resolve(&pc, bp, NULL);
     if (portcfg_look(&pc, ed, ts, mo, tx, kind, sky, fog) != 0) return -1;
-    if (titanium_open(ts == PORTCFG_TX_TITANIUM) != 0) return -1;   /* (the Titanium textures: their archive beside) */
-    if (!(nt = prj_open(tx, err, sizeof err))) { fprintf(stderr, "video mode: %s\n", err); titanium_open(g_texset == PORTCFG_TX_TITANIUM); return -1; }
+    nt = prj_open(tx, err, sizeof err);
+    if (!nt) { fprintf(stderr, "video mode: %s\n", err); return -1; }
+    em = strcmp(mo, tx) == 0 ? nt : prj_open(mo, err, sizeof err);
+    if (!em || titanium_open(ts == PORTCFG_TX_TITANIUM) != 0) {
+        if (!em) fprintf(stderr, "video mode: %s\n", err);
+        if (em && em != nt) prj_close(em);
+        prj_close(nt);
+        return -1;
+    }
     fx_flush();
-    k = strcmp(kind, "ati") == 0 ? 1 : strcmp(kind, "pvr") == 0 ? 2 : strcmp(kind, "mga") == 0 ? 4 : 0;
+    k = strcmp(kind, "dos") == 0 ? 3 : strcmp(kind, "ati") == 0 ? 1 :
+        strcmp(kind, "pvr") == 0 ? 2 : strcmp(kind, "mga") == 0 ? 4 : 0;
     if (sky[0]) setenv("MW2_SKYGND", sky, 1); else unsetenv("MW2_SKYGND");
     if (fog[0]) setenv("MW2_SKYGND_FOG", fog, 1); else unsetenv("MW2_SKYGND_FOG");
     setenv("MW2_EDITION", PORTCFG_ED_NAME[ed], 1);
     setenv("MW2_TEXTURES", PORTCFG_TX_NAME[ts], 1);
-    if (*ta != g_fx_ta) prj_close(*ta);   /* the effect frames stay with the mission's first texture archive (CEL ids) */
-    *ta = nt; *ati = k; g_tex_kind = k; g_edition = ed; g_texset = ts;
-    mech3d_dos_hips = k == 3;
+    const int family_changed = (g_tex_kind == 3) != (k == 3);
+    const int alternate_models = (k == 3) != (msim_dos_int != 0);
+    glr_set_visual_archive(r, NULL);
+    if (g_visual_ma && g_visual_ma != *ta) prj_close(g_visual_ma);
+    if (*ta != g_fx_ta && *ta != ma) prj_close(*ta);
+    *ta = nt;
+    g_visual_ma = alternate_models ? em : NULL;
+    *ati = g_tex_kind = k;
+    g_edition = ed;
+    g_texset = ts;
+    g_fx_visual_ta = (k == 3) != (g_fx_ati == 3) ? nt : NULL;
+    if (family_changed) {
+        for (int i = 0; i < 9; i++) wtb_free(&g_proj[i].model);
+        g_proj_ok = 0;
+        load_projectiles((k == 3) == (msim_dos_int != 0) ? ma : em);
+    }
     edition_look(v);
     c3d_free_scene(&g_scene);
-    {   /* the texture maps (BMID) of the edition's own archive when it has one: its sky and ground can differ */
-        prj_archive *em = strcmp(mo, tx) == 0 ? nt : prj_open(mo, err, sizeof err);
-        c3d_load_scene(em ? em : ma, nt, k, mission, &g_scene);
-        if (em && em != nt) prj_close(em);
+    c3d_load_scene(em, nt, k, mission, &g_scene);
+    if (k == 3) dos_scene(r, em, mission);
+    else glr_set_dos(r, NULL, NULL);
+    if (alternate_models) glr_set_visual_archive(r, em);
+    if (family_changed && g_hud) {
+        hud_mission_palette(em, mission);
+        glr_set_damage_shade(r, k == 3 && g_plnt52);
     }
     glr_set_bank0(r, g_scene.bank0);
     glr_flush_textures(r);
-    glr_set_mech(r, &g_mech, (const uint8_t (*)[3])g_scene.palette, g_scene.slot, g_camo, g_clan);
     c3d_environment(r, &g_scene, mission, v, -1.0f);
-    if (c3d_ti) c3d_ti_environment(r, &g_scene, mission, v, look_fog(ed)); else glr_set_skydome(r, NULL, g_scene.slot);
+    if (k == 3) {
+        const int32_t clock = msim_dos_frame_ticks(0, g_sim.now);
+        if (g_dos_day > 0) g_dos_group = tod_group((g_dos_t0 + clock / 182) % g_dos_day, g_dos_day);
+        g_dos_amp = g_vision == 1 && g_dos_slot_ok[12];
+        const int slot = g_dos_amp ? 12 : g_dos_group < 0 ? 0 : TOD_SLOT[g_dos_group];
+        if (g_dos_slot_ok[slot]) memcpy(g_dos_cur, g_dos_slotpal[slot], sizeof g_dos_cur);
+        g_dos_cycle_updates = 2;
+        g_dos_next_eval = clock + 1820;
+        dos_apply_palette(r, g_dos_cur);
+        dos_environment(r, v);
+    }
+    if (c3d_ti) c3d_ti_environment(r, &g_scene, mission, v, look_fog(ed));
+    else glr_set_skydome(r, NULL, g_scene.slot);
     if (c3d_ti && g_world && g_ti_world_for != g_mech.parts) ti_world_attach(&g_mech);
-    glr_set_mech(r, &g_mech, (const uint8_t (*)[3])g_scene.palette, g_scene.slot, g_camo, g_clan);   /* (with / without the Titanium models) */
+    glr_set_mech(r, &g_mech, (const uint8_t (*)[3])g_scene.palette, g_scene.slot, g_camo, g_clan);
+    g_sat_ground.world = NULL;
+    if (!alternate_models && em != nt) prj_close(em);
     if (g_lite_level > 0) v->ambient = (float)g_lite_level * 3.0f / 256.0f;
     if (c3d_ti) if (MW2_DEVELOPMENT_LOGS) printf("titanium: %d textures from the Titanium archive, %d from %s\n", c3d_ti_hits, c3d_ti_miss, tx);
     portcfg_load(NULL, &raw);   /* the file's own values (unresolved), the look changed: the next mission's */
@@ -6847,8 +7097,9 @@ static void test_dump(const char *tag)
         for (i = 0; i < g_actor_count; i++)
             if (hypotf((float)g_actors[i].mech.origin[0] - (float)g_pl.origin[0], (float)g_actors[i].mech.origin[2] - (float)g_pl.origin[2]) < 1000.0f) near++;
         printf(" near=%d pmech=%s pload=%s billboards=%d", near, g_sim.player_skel, g_sim.player_loadout, glr_billboard_count());
-        printf(" viewfar=%.0f exitfade=%.2f", (double)g_view_far,
-               (double)(g_exit_state != DOS_EXIT_INACTIVE ? exit_fade_level() : 0.0f));
+        printf(" viewfar=%.0f exitfade=%.2f exitsteps=%u", (double)g_view_far,
+               (double)(g_exit_state != DOS_EXIT_INACTIVE ? exit_fade_level() : 0.0f),
+               g_exit_state == DOS_EXIT_FADING ? g_exit_delta : 0);
         printf(" fade=%.3f gnd=%.0f lvy=%.2f jolt=%.2f", (double)g_fade_level, (double)g_sim.player_unit.ground, (double)g_sim.player_unit.landed_vy, (double)g_jolt_view[3]);   /* the opening palette fade (1 = done); the ground under the player, its touch-down speed, the jolt pitch */
     }
     /* the walk-cycle keys: the player's and MW2_KILL_ACTOR's actor's (a destroyed mech keeps its pose: standing_wreck_frozen) */
@@ -7370,6 +7621,7 @@ static void classic_flight_cleanup(void)
     g_tiproj_src = NULL;
     g_tip_n = g_tip_state = 0;
     fx_flush();
+    g_fx_ok = 0;
 
     for (int k = 0; k < 64; k++) hud_sprite_free(&g_sat_spr[k].s);
     memset(g_sat_spr, 0, sizeof g_sat_spr);
@@ -7460,7 +7712,6 @@ static void classic_flight_reset(void)
     g_auto_dt = 1.0f / 30.0f;
     g_flash_t0 = g_amp_fade_end = g_sd_at = -1;
     g_exit_state = DOS_EXIT_INACTIVE;
-    memset(g_exit_remainder, 0, sizeof g_exit_remainder);
     g_hud_slot = g_snow_t0 = g_snow_step = -1;
     g_pl_stride = 100.0f;
     g_camode = g_cam_prev = g_cam_last = 0;
@@ -7581,7 +7832,7 @@ int main(int argc, char **argv)
 #if !defined(MW2_RB_GL12)
         /* The exact span shader can stall and reset Turnip on Adreno X1. Keep
          * DOS palette dithering with hardware interpolation at all resolutions. */
-        if (g_tex_kind == 3 && !pc.render_full_native && strstr(rb_device_name(), "Adreno X1") &&
+        if (!pc.render_full_native && strstr(rb_device_name(), "Adreno X1") &&
             strstr(rb_device_name(), "turnip Mesa driver"))
             dos_gouraud = GLR_DOS_GOURAUD_INTERPOLATED;
 #endif
@@ -7680,14 +7931,31 @@ int main(int argc, char **argv)
             fclose(fs);
         }
     }
+    memset(g_dos_vfx_remainder, 0, sizeof g_dos_vfx_remainder);
+    g_drop_level = 1.0f;
+    g_drop_frame = 0;
     if (mission && mission[0] && !mw2_development_env("MW2_AUTOPILOT")) {   /* the drop screen while the mission loads */
         drop_screen_build(ma, mission);
         g_drop_t0 = SDL_GetTicks();
+        if (g_drop_indexed) {
+            /* DOS presents the backdrop on its own before starting the overlay and loading the mission. */
+            for (;;) {
+                SDL_Event e;
+                while (SDL_PollEvent(&e)) if (e.type == SDL_EVENT_QUIT) goto cleanup;
+                const Uint64 el = SDL_GetTicks() - g_drop_t0;
+                drop_screen_draw(win, DROP_FADE_IN, el < DROP_FADE_MS ? (unsigned)el : DROP_FADE_MS);
+                if (el >= DROP_FADE_MS) break;
+                SDL_Delay(8);
+            }
+            g_drop_indexed->last_phase = -1;
+            g_drop_anim_t0 = SDL_GetTicks();
+            drop_screen_draw(win, DROP_HOLD, 0);
+        } else if (g_drop_tex)
         {   /* a new window settles over its first events (macOS: a Retina window's drawable reports its point size until
              * then, and the first picture landed in a corner, held there while the mission loaded): pump and draw a few
              * frames before loading */
             int q;
-            for (q = 0; q < 8; q++) { SDL_PumpEvents(); drop_screen_draw(win); SDL_Delay(16); }
+            for (q = 0; q < 8; q++) { SDL_PumpEvents(); drop_screen_draw(win, DROP_HOLD, 0); SDL_Delay(16); }
         }
     }
     {   /* the look (the shell's Combat Variables RENDERER and TEXTURES, mw2port.cfg renderer= / textures=): known before
@@ -7740,6 +8008,7 @@ int main(int argc, char **argv)
         }
     }
     load_projectiles(ma);
+    memcpy(g_card_mission_slot, g_card_slot[0], sizeof g_card_mission_slot);
     if (mw2_development_env("MW2_SFX_TEST")) {   /* debug: play SNDS records at start ("199,75") */
         const char *p = mw2_development_env("MW2_SFX_TEST");
         while (*p) { sfx_play(g_sfx, atoi(p), 0.9f, 0.0f); while (*p && *p != ',') p++; if (*p) p++; SDL_Delay(700); }
@@ -7748,9 +8017,12 @@ int main(int argc, char **argv)
     const char *test_frame_ticks = g_auto_on ? mw2_development_env("MW2_TEST_FRAME_TICKS") : NULL;
     double exit_started = 0;
     int dos_exit_requested = 0;
+    Uint64 drop_fade_t0 = 0;
+    int drop_fading = 0, drop_music_started = 0;
     while (running) {
         SDL_Event e;
         int reload = 0;
+        int exit_probe_single_sample = 0;
         const int32_t frame_start = g_sim.now;
         perf_frame_start();
         if (g_drop_tex) {   /* hold the drop screen until 2 s after launch (user choice; was 5 s); the mission waits. Then
@@ -7759,8 +8031,10 @@ int main(int argc, char **argv)
                              * fade). DOS MW2.EXE 0x15d49 -> 0x3eb10(0) -> VFX 0x58e0d(window 0xa46bc, palette, 0x3c): a DDA
                              * fade, every colour linear to its target over 0x3c steps - 60 / 70 Hz retraces = 0.857 s */
             Uint64 el = SDL_GetTicks() - g_drop_t0;
-            static int music_on;
-            if (el >= 2000 && !music_on) { music_on = 1; if (g_world && g_sim_ok) music_start(g_sim.music_track); }
+            if (el >= 2000 && !drop_music_started && !g_drop_indexed) {
+                drop_music_started = 1;
+                if (g_world && g_sim_ok) music_start(g_sim.music_track);
+            }
             {   /* the pipelines the mission will use, built behind the drop screen, one a frame (rb_prewarm); the screen
                  * holds until they are done (from the GBL port: a new install's first mission no longer stalls) */
                 static int pw;
@@ -7769,16 +8043,28 @@ int main(int argc, char **argv)
                     if (el > 1900) { g_drop_t0 = SDL_GetTicks() - 1900; el = 1900; }
                 }
             }
-            if (el < 2000 + 860) {
-                g_drop_level = el <= 2000 ? 1.0f : 1.0f - (float)(el - 2000) / 860.0f;
+            if (el >= 2000 && !drop_fading) {
+                drop_fading = 1;
+                drop_fade_t0 = SDL_GetTicks();
+                if (g_drop_indexed) {
+                    if (g_world && g_sim_ok) music_start(g_sim.music_track);
+                    struct drop_dos_screen *d = g_drop_indexed;
+                    d->steps = drop_dos_seed(d->composite, (size_t)d->w * d->h, d->ui_palette);
+                    d->last_phase = -1;
+                }
+            }
+            const Uint64 fade_elapsed = drop_fading ? SDL_GetTicks() - drop_fade_t0 : 0;
+            if (g_drop_indexed ? fade_elapsed < DROP_FADE_MS ||
+                                 g_drop_indexed->last_phase != (int)g_drop_indexed->steps
+                               : el < 2000 + 860) {
+                if (!g_drop_indexed) g_drop_level = el <= 2000 ? 1.0f : 1.0f - (float)(el - 2000) / 860.0f;
                 while (SDL_PollEvent(&e)) if (e.type == SDL_EVENT_QUIT) running = 0;
-                drop_screen_draw(win);
-                SDL_Delay(15);
+                drop_screen_draw(win, drop_fading ? DROP_FADE_OUT : DROP_HOLD,
+                                 fade_elapsed < DROP_FADE_MS ? (unsigned)fade_elapsed : DROP_FADE_MS);
+                SDL_Delay(g_drop_indexed && drop_fading ? 8 : 15);
                 continue;
             }
-            rb_tex_delete(g_drop_tex); g_drop_tex = 0;
-            { int k; for (k = 0; k < 5; k++) rb_tex_delete(g_drop_texs[k]); }
-            memset(g_drop_texs, 0, sizeof g_drop_texs);
+            drop_screen_free();
         }
         sfx_log_time = g_sim_ok && g_world ? g_sim.now / 1000.0 : -1;   /* TEST ONLY (MW2_SFX_LOG) */
         vq_drain();   /* the voice queue (0x100313d0) */
@@ -8113,7 +8399,7 @@ int main(int argc, char **argv)
                     const combat_unit *pu2 = &g_sim.player_unit;
                     if (!pu2->destroyed && !pu2->shutdown && g_sd_at < 0 && !(g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP"))) {
                         hud_message_v("Self-destruct sequence initiated", 16);   /* message 4 */
-                        if (g_edition == PORTCFG_ED_DOS) { player_eject(0); g_sim.player_unit.down_in_update = 1; }   /* DOS: at once, inside the unit's update (its case 4 at once: msim on_player_down) */
+                        if (msim_dos_int) { player_eject(0); g_sim.player_unit.down_in_update = 1; }   /* DOS: at once, inside the unit's update (its case 4 at once: msim on_player_down) */
                         else g_sd_at = g_sim.now + 0x16a * 1000 / 182;            /* state 7: 0x16a ticks */
                     }
                 }
@@ -8222,6 +8508,36 @@ int main(int argc, char **argv)
                 else if (k == SDLK_RIGHTBRACKET && (!g_world || dbg_keys())) v.fog_density = v.fog_density <= 0 ? 0.0001f : v.fog_density * 1.25f;
                 else if (k == SDLK_LEFTBRACKET && (!g_world || dbg_keys())) v.fog_density = v.fog_density < 0.00011f ? 0 : v.fog_density / 1.25f;
             }
+        }
+        {   /* TEST ONLY: MW2_TEST_VIDEO=t:look[,t:look] - the GRAPHICS menu's choice at t autopilot seconds; look = a
+             * renderer (enhanced, 3dfx, ...), a texture set (original, titanium) or renderer+textures */
+            static int vdone;
+            const char *q = mw2_development_env("MW2_TEST_VIDEO");
+            int idx = 0;
+            while (q && *q) {
+                char nm[32] = "", *plus;
+                float t = (float)atof(q);
+                const char *c2 = strchr(q, ':');
+                if (!c2) break;
+                sscanf(c2 + 1, "%31[^,]", nm);
+                if (!(vdone & (1 << idx)) && g_auto_on && g_auto_elapsed >= t) {
+                    int k;
+                    vdone |= 1 << idx;
+                    if ((plus = strchr(nm, '+'))) *plus++ = 0;
+                    for (k = 0; k < PORTCFG_ED_COUNT; k++) if (strcmp(nm, PORTCFG_ED_NAME[k]) == 0) g_mm_ed_req = k;
+                    for (k = 0; k < PORTCFG_TX_COUNT; k++) if (strcmp(plus ? plus : nm, PORTCFG_TX_NAME[k]) == 0) g_mm_tx_req = k;
+                    break;
+                }
+                idx++;
+                q = strchr(c2, ',');
+                if (q) q++;
+            }
+        }
+        if (g_mm_ed_req >= 0 || g_mm_tx_req >= 0) {   /* Renderer / Textures */
+            if (switch_look(r, &v, ma, &ta, &ati, mission, g_mm_ed_req >= 0 ? g_mm_ed_req : g_edition,
+                            g_mm_tx_req >= 0 ? g_mm_tx_req : g_texset) != 0)
+                hud_message_v("Renderer files unavailable.", -1);
+            g_mm_ed_req = g_mm_tx_req = -1;
         }
         if (reload) load(r, ma, ta, ati, rec, mission, camo, clan);
         if (g_have_anim && g_walk && !g_world) {
@@ -9581,6 +9897,8 @@ int main(int argc, char **argv)
                         if (!g_sim.world || d->part >= g_sim.world->part_count) continue;
                         pp = g_sim.world->parts[d->part];
                         if (d->object >= pp.model.object_count) continue;
+                        if ((g_tex_kind == 3) != (msim_dos_int != 0))
+                            pp.model_name[0] = 0;  /* keep the selected fragment across renderer families */
                         pp.model.objects += d->object;
                         pp.model.object_count = 1;
                         if (msim_dos_int && wtb_dos_split_piece(&pp.model, pp.model.objects)) {
@@ -9708,7 +10026,8 @@ int main(int argc, char **argv)
                             mech3d_part pp;
                             int k3, n = 0;
                             if (!src->model.object_count) continue;
-                            o = &src->model.objects[0];
+                            const wtb_model *visual = glr_visual_model(r, src);
+                            o = &visual->objects[0];
                             /* The single-face leg proxies in the Mad Dog cockpit set are collision geometry. */
                             if (o->flags == 2 && o->poly_count == 1 && o->polys[0].color == 0x7800) continue;
                             if (ccap[q] < o->poly_count) { free(cpoly[q]); cpoly[q] = malloc(sizeof(wtb_poly) * (size_t)o->poly_count); ccap[q] = cpoly[q] ? o->poly_count : 0; }
@@ -9737,6 +10056,7 @@ int main(int argc, char **argv)
                             cul[q].polys = cpoly[q];
                             cul[q].poly_count = n;
                             pp = *src;
+                            pp.model.extended = visual->extended;
                             pp.model.objects = &cul[q];
                             pp.model.object_count = 1;
                             pp.dos_pit = 1;
@@ -9802,43 +10122,17 @@ int main(int argc, char **argv)
         rb_target(0);
         g_frame_tgt = 0;
         g_frame_320 = 0;
+        g_frame_ultrawide_cockpit = 0;
         g_out_w = w; g_out_h = h;
         g_win_lines = h; g_win_cols = w;
         music_poll();
-        {   /* TEST ONLY: MW2_TEST_VIDEO=t:look[,t:look] - the GRAPHICS menu's choice at t autopilot seconds; look = a
-             * renderer (enhanced, 3dfx, ...), a texture set (original, titanium) or renderer+textures */
-            static int vdone;
-            const char *q = mw2_development_env("MW2_TEST_VIDEO");
-            int idx = 0;
-            while (q && *q) {
-                char nm[32] = "", *plus;
-                float t = (float)atof(q);
-                const char *c2 = strchr(q, ':');
-                if (!c2) break;
-                sscanf(c2 + 1, "%31[^,]", nm);
-                if (!(vdone & (1 << idx)) && g_auto_on && g_auto_elapsed >= t) {
-                    int k;
-                    vdone |= 1 << idx;
-                    if ((plus = strchr(nm, '+'))) *plus++ = 0;
-                    for (k = 0; k < PORTCFG_ED_COUNT; k++) if (strcmp(nm, PORTCFG_ED_NAME[k]) == 0) g_mm_ed_req = k;
-                    for (k = 0; k < PORTCFG_TX_COUNT; k++) if (strcmp(plus ? plus : nm, PORTCFG_TX_NAME[k]) == 0) g_mm_tx_req = k;
-                    break;
-                }
-                idx++;
-                q = strchr(c2, ',');
-                if (q) q++;
-            }
-        }
-        if (g_mm_ed_req >= 0 || g_mm_tx_req >= 0) {   /* Renderer / Textures */
-            switch_look(r, &v, ma, &ta, &ati, mission, g_mm_ed_req >= 0 ? g_mm_ed_req : g_edition, g_mm_tx_req >= 0 ? g_mm_tx_req : g_texset);
-            g_mm_ed_req = g_mm_tx_req = -1;
-        }
         const int rgb565 = g_world && g_edition == PORTCFG_ED_RENDITION && w > 0 && h > 0 && rb_rgb565_available();
-        if (g_world && (g_render_w || rgb565)) {
+        const int cockpit_w = !g_render_w && VIEW_IN_COCKPIT && !g_satmap ? cockpit_width(w, h) : w;
+        if (g_world && (g_render_w || rgb565 || cockpit_w != w)) {
             /* the original resolutions: the frame is drawn at 640 x 480 (1024 x 768 for that choice) - the scale the HUD
              * art and layout are made for - then, for 320 x 200, point-sampled down to 320 x 200; the result is shown
              * scaled up in whole blocks to fill 4:3 (non-square pixels at 320 x 200, as a VGA monitor showed them) */
-            int dw = g_render_w == 320 ? 640 : g_render_w ? g_render_w : w;
+            int dw = g_render_w == 320 ? 640 : g_render_w ? g_render_w : cockpit_w;
             int dh = g_render_w == 320 ? 480 : g_render_w ? g_render_h : h;
             g_frame_320 = g_render_w == 320;
 #if defined(MW2_RB_GL12)
@@ -9859,6 +10153,7 @@ int main(int argc, char **argv)
 #endif
             if ((g_frame_320 || rgb565 || dw != w || dh != h ||
                  (int64_t)w * 3 != (int64_t)h * 4) && lowres_target(dw, dh, rgb565) == 0) {
+                g_frame_ultrawide_cockpit = cockpit_w != w;
                 w = dw; h = dh;
                 rb_target(g_lr_fbo[0]);
                 g_frame_tgt = g_lr_fbo[0];
@@ -9883,8 +10178,12 @@ int main(int argc, char **argv)
             dos_exit_requested = 0;
         }
         if (g_sim_ok && g_world && g_sim.over && g_tex_kind == 3 && !mw2_development_env("MW2_NO_EXIT_FADE")) {
-            if (g_exit_state == DOS_EXIT_INACTIVE) dos_exit_begin(r);
-            else {
+            if (g_exit_state == DOS_EXIT_INACTIVE) {
+                /* The resolve can blend two markers into a third index. */
+                exit_probe_single_sample = !g_frame_tgt && msaa && g_aa > 1;
+                if (exit_probe_single_sample) rb_samples(1);
+                dos_exit_begin(r);
+            } else {
                 const double clock = g_auto_on ? (double)g_auto_elapsed : (double)SDL_GetTicks() / 1000.0;
                 dos_exit_palette(r, clock - exit_started);
             }
@@ -9993,8 +10292,10 @@ int main(int argc, char **argv)
                 if (cs) {
                     t = c3d_ti_scene.bank0[slot];
                     { static int said; if (!said) { said = 1; if (MW2_DEVELOPMENT_LOGS) printf("titanium: card drawn from the Titanium pool, bank 0 slot 0x%02x, billboard 0x1004ef4c tint 0xc8\n", slot); } }
+                } else if (g_fx_visual_ta && g_scene.bank0[slot]) {
+                    t = g_scene.bank0[slot];
                 } else {
-                    an = &g_fxd.tex[slot];
+                    an = &g_fxd.tex[g_card_mission_slot[kind == 6 ? 0 : 1]];
                     if (an->frames <= 0) continue;
                     f = an->rate > 0 ? (int)((now / an->rate) % an->frames) : 0;
                     if (!(t = fx_texture(an->cel[f]))) continue;
@@ -11711,6 +12012,7 @@ int main(int argc, char **argv)
         }
         if (g_exit_state == DOS_EXIT_PROBE) {
             dos_exit_read_viewport(w, h);
+            if (exit_probe_single_sample) rb_samples(g_aa);
             exit_started = g_auto_on ? (double)g_auto_elapsed : (double)SDL_GetTicks() / 1000.0;
             continue;
         }
@@ -11745,7 +12047,7 @@ int main(int argc, char **argv)
             hud_end(g_hud);
         }
         if (g_frame_tgt && g_lr_565) {
-            if (g_render_w) { lowres_present(g_out_w, g_out_h); w = g_out_w; h = g_out_h; }
+            if (g_render_w || g_frame_ultrawide_cockpit) { lowres_present(g_out_w, g_out_h); w = g_out_w; h = g_out_h; }
             else {
                 rb_blit(g_frame_tgt, 0, 0, w, h, 0, 0, 0, w, h, 0);
                 rb_target(0);
@@ -11801,6 +12103,7 @@ int main(int argc, char **argv)
     }
     if (g_world) write_results();   /* left early: the shell still gets a result */
 cleanup:
+    drop_screen_free();
 #ifndef MW2_RELEASE
     if (g_perf_file) { fclose(g_perf_file); g_perf_file = NULL; }
 #endif
@@ -11831,12 +12134,15 @@ cleanup:
         SDL_DestroyWindow(win);
     }
     SDL_Quit();
-    if (g_fx_ta && g_fx_ta != ta) prj_close(g_fx_ta);   /* the mission's first texture archive, after a Video mode change */
+    if (g_visual_ma && g_visual_ma != ta && g_visual_ma != ma) prj_close(g_visual_ma);
+    g_visual_ma = NULL;
+    g_fx_visual_ta = NULL;
+    if (g_fx_ta && g_fx_ta != ta && g_fx_ta != ma) prj_close(g_fx_ta);   /* the mission's first texture archive, after a Video mode change */
     g_fx_ta = NULL;
     g_view = NULL;
     titanium_open(0);
     if (ma) prj_close(ma);
-    if (ta) prj_close(ta);
+    if (ta && ta != ma) prj_close(ta);
     return exit_code;   /* 42: Flee to Windows (the shell leaves too) */
 }
 

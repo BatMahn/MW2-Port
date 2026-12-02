@@ -1896,6 +1896,13 @@ def look_menu_textures(c):
     with open(cfg) as f:
         saved = f.read()
     c('textures=titanium' in saved and 'renderer=enhanced' in saved, 'saved for the next mission', saved)
+    preset = c.run('_preset', secs=7, throttle=0, nostart=True, mission='YELLSCN1',
+                   keys=[(1, 'esc'), (1.2, '2'), (1.4, '3'), (1.6, 'left'), (1.8, 'left'), (2, '0'), (2.2, 'esc'),
+                         (4, 'esc'), (4.2, '2'), (4.4, '3'), (4.6, '0'), (4.8, 'esc')],
+                   env={'MW2_CONFIG': titanium_cfg('look_menu_textures_preset', tdir)})
+    to_titanium = preset.out.find('video mode: enhanced, textures titanium')
+    to_enhanced = preset.out.find('video mode: enhanced, textures original')
+    c(0 <= to_titanium < to_enhanced, 'the Renderer row switches to Titanium and back to Enhanced in one flight')
     d = c.run('_dos', secs=6, throttle=0, nostart=True, mission='YELLSCN1', keys=keys, dos_look=True,
               env={'MW2_CONFIG': titanium_cfg('look_menu_textures_dos', tdir), 'MW2_TEXTURES': 'titanium'})
     c('video mode:' not in d.out and 'titanium:' not in d.out, 'DOS: Textures locked to Original', 'a look switch in a DOS mission')
@@ -1909,6 +1916,53 @@ def look_menu_textures(c):
         saved = f.read()
     c('video mode: 3dfx, textures titanium' in m.out, 'edition=titanium: the Titanium textures kept on a renderer switch', m.out[-300:])
     c('renderer=3dfx' in saved and 'textures=titanium' in saved and 'edition=' not in saved, 'migrated to renderer= / textures=', saved)
+
+
+@sequence
+def look_menu_dos_roundtrip(c):
+    """The flight's renderer can cross archive families in either direction from Graphics."""
+    from PIL import Image
+
+    tdir = titanium_dir()
+    dos_install = os.path.join(os.path.dirname(GAME.rstrip('/')), 'MECH2')
+    if not tdir or not os.path.isfile(os.path.join(dos_install, 'MW2.PRJ')):
+        c.note('DOS or Titanium media unavailable: skipped')
+        return
+
+    for dos in (False, True):
+        name = 'dos' if dos else 'enhanced'
+        folder = os.path.join(OUT, c.name + '_' + name)
+        os.makedirs(folder, exist_ok=True)
+        cfg = os.path.join(folder, 'look.cfg')
+        with open(cfg, 'w') as f:
+            f.write(f'game={GAME}\ninstall={dos_install}\ntitanium={tdir}\n'
+                    'renderer=enhanced\ntextures=original\n')
+        # Digits step the named rows. The first two looks are Enhanced and DOS,
+        # and Titanium is last so it can be reached by wrapping to the left.
+        menus = [('left', 'left') if dos else (),
+                 ('left', 'left') if dos else ('left', 'left', 'left'),
+                 ('right',) if dos else ()]
+        keys = []
+        for start, steps in zip((1, 4, 7), menus):
+            sequence = ('esc', '2', '3', *steps, '0', 'esc')
+            keys.extend((start + i * 0.2, key) for i, key in enumerate(sequence))
+        r = c.run('_' + name, secs=9, throttle=0, nostart=True, dos_look=dos, mission='YELLSCN1',
+                  size='640x480', keys=keys, files=voice_off_cfg(),
+                  shots=[(2.7, 'first'), (5.7, 'titanium'), (8.7, 'last')], env={'MW2_CONFIG': cfg})
+        changed = re.findall(r'^video mode: (\S+), textures (\S+)', r.out, re.M)
+        other = 'enhanced' if dos else 'dos'
+        c(changed == [(other, 'original'), ('enhanced', 'titanium'), (name, 'original')],
+          f'{name} flight switches through all three looks using the menu', str(changed))
+        c(r.last.get('now', 0) >= 5000 and not r.last.get('over', 1) and not r.last.get('dead', 1),
+          'the flight continues after all three switches')
+        blue = count_px(r.shots['titanium'], lambda R, G, B: (B > R + 80) & (B > G + 80), (0, 0, 1, 0.45))
+        c(blue > 2000, 'the Titanium scene renders its blue sky', str(blue))
+        with Image.open(r.shots['last' if dos else 'first']) as image:
+            ground = image.getpixel((570, 300))
+        c(ground == (125, 109, 73), 'the DOS view uses the mission VGA ground color', str(ground))
+        with open(cfg) as f:
+            saved = f.read()
+        c(f'renderer={name}\n' in saved and 'textures=original\n' in saved, 'the last look is saved')
 
 
 def kph_at(r, t0, t1):
@@ -2732,6 +2786,19 @@ def dos_exit_vga_palette(c):
             c(any(rgb == (0, text, 0) and count > 20 for count, rgb in ink),
               f'the radio text follows the green palette entry at {tick}')
     c((run.tag('over') or {}).get('exitfade') == 1, 'the exit completes after the palette fade')
+
+
+@sequence
+def dos_cockpit_exit_vga_palette(c):
+    """Multisampling must not add palette entries to the hidden DOS exit frame."""
+    run = c.run('', secs=6, throttle=0, mission='YELLSCN1', dos_look=True, size='640x480',
+                keys=[(791 / 182, 'ctrl+q')], files=voice_off_cfg(),
+                env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, range(168, 1555, 14))),
+                     'SDL_AUDIODRIVER': 'none'})
+    end = run.tag('over') or {}
+    c(end.get('now', -1) * 182 // 1000 == 812 and end.get('camode') == 0,
+      'the cockpit frame is held at DOS tick 812')
+    c(end.get('exitsteps') == 52, 'the fade uses the original 52 palette steps', str(end.get('exitsteps')))
 
 
 @sequence
@@ -5948,6 +6015,28 @@ def sable_flame_third_wave_reaches_dome(c):
 
 
 @sequence
+def ultrawide_cockpit(c):
+    """The 16:9 cockpit stays centred and the external and satellite cameras use the full display."""
+    from PIL import Image
+
+    shots = [(0.7, 'cockpit'), (1.4, 'external'), (2.1, 'returned'), (2.8, 'satellite')]
+    r = c.run('', secs=3, throttle=0, size='960x360', dos_look=True, nostart=True,
+              keys=[(1, 'c'), (1.7, 'c'), (2.4, 'f3')], shots=shots,
+              files=voice_off_cfg())
+    for _, name in shots:
+        with Image.open(r.shots[name]) as image:
+            left = image.crop((0, 0, 160, 360))
+            right = image.crop((800, 0, 960, 360))
+            centre = image.crop((160, 0, 800, 360))
+            if name in ('cockpit', 'returned'):
+                c(left.getbbox() is None and right.getbbox() is None and centre.getbbox() is not None,
+                  f'{name} has equal black margins around the 640-pixel view')
+            else:
+                c(left.getbbox() is not None and right.getbbox() is not None,
+                  f'{name} fills both sides of the display')
+
+
+@sequence
 def hud_layout_wide(c):
     """port (user request 2026-10-21): hud_layout=wide (the default) on a window wider than 4:3 moves the left-hand
     instruments (radar, altitude tape, target display, AUTOPILOT) to the window's left edge and the right-hand ones
@@ -5975,7 +6064,7 @@ def hud_layout_wide(c):
             b = rects(r)
             c(b and b[0]['_layout'] == lay, '%s %s: HUD rectangles dumped' % (size, lay), str(b[:1]))
             got[(size, lay)] = b[0] if b else {}
-    for size, margin in (('1920x1080', 240), ('2560x1080', 560), ('1440x1080', 0)):
+    for size, margin in (('1920x1080', 240), ('2560x1080', 240), ('1440x1080', 0)):
         w, o = got[(size, 'wide')], got[(size, 'original')]
         names = [n for n in o if not n.startswith('_')]
         c(len(names) >= 12 and set(names) == set(k for k in w if not k.startswith('_')), '%s: the same elements in both layouts' % size, str(names))

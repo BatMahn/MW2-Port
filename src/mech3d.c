@@ -423,6 +423,7 @@ static int world3d_append_chunks(prj_archive *a, const char *record, const bwd_c
              * 55 x 48 m), the training mountains 3 x taller (TRNJARE2 1 3 1), PROVMTN2's 0xc0 copies mirrored (1 -2 1) */
             int sx = nodes[i].scale[0] ? nodes[i].scale[0] : 1, sy = nodes[i].scale[1] ? nodes[i].scale[1] : 1;
             int sz = nodes[i].scale[2] ? nodes[i].scale[2] : 1, ob, q;
+            p->model_scale[0] = sx; p->model_scale[1] = sy; p->model_scale[2] = sz;
             float radius_sq = 0.0f;
             for (ob = 0; ob < p->model.object_count; ob++)
                 for (q = 0; q < p->model.objects[ob].vert_count; q++) {

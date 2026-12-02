@@ -14,6 +14,12 @@
 #define FLOATS_PER_VERTEX 13 /* pos3 normal3 uv2 color3 texsel1 edge1 */
 
 enum { GLR_WORLD, GLR_ACTORS, GLR_TERRAIN, GLR_SKY, GLR_LAYERS };
+typedef struct glr_scaled_model {
+    struct glr_scaled_model *next;
+    int id;
+    int32_t scale[3];
+    wtb_model model;
+} glr_scaled_model;
 /* batches: 0..255 the surface slots, +0 untextured, +1 shadows, +2 unlit plain colours, then GLR_B0 + n the bank-0
  * bitmaps (colour type 3 billboards); textures: tex[0..255] surfaces, tex[256 + n] bank 0 */
 #define GLR_B0      (GLR_SLOTS + 3)
@@ -98,6 +104,11 @@ struct glr {
     uint8_t ti_pal[GLR_LAYERS][256][3];              /* per layer: the palette its colour kinds 1 / 2 shade in (set_layer) */
 
     float  center[3], radius;
+    prj_archive *visual_archive;
+    wtb_model *visual_models;
+    uint8_t *visual_loaded;
+    int visual_type, visual_count;
+    glr_scaled_model *visual_scaled;
     /* the DOS edition */
     int    dos;
     glr_dos_gouraud dos_gouraud;
@@ -220,6 +231,7 @@ void glr_destroy(glr *r)
 {
     int k;
     if (!r) return;
+    glr_set_visual_archive(r, NULL);
     for (k = 0; k < GLR_SLOTS * 4; k++) rb_tex_delete(r->tex[k]);
     for (k = 0; k < GLR_SLOTS; k++) rb_tex_delete(r->tex_a[k]);
     for (k = 0; k < 2; k++) rb_tex_delete(r->env_tex[k]);
@@ -437,6 +449,87 @@ static int scene_layer(const glr *r, const mech3d_part *part, int sky)
     return r->separate_terrain && terrain_part(part) ? GLR_TERRAIN : GLR_WORLD;
 }
 
+void glr_set_visual_archive(glr *r, prj_archive *archive)
+{
+    if (r->visual_archive == archive) return;
+    for (int i = 0; i < r->visual_count; i++) wtb_free(&r->visual_models[i]);
+    free(r->visual_models);
+    free(r->visual_loaded);
+    while (r->visual_scaled) {
+        glr_scaled_model *entry = r->visual_scaled;
+        r->visual_scaled = entry->next;
+        wtb_free(&entry->model);
+        free(entry);
+    }
+    r->visual_models = NULL;
+    r->visual_loaded = NULL;
+    r->visual_archive = NULL;
+    r->visual_count = 0;
+    if (!archive) return;
+    const int type = prj_find_type(archive, "POLY");
+    if (type < 0) return;
+    int count = 0;
+    for (int i = 0; i < prj_symbol_count(archive, type); i++) {
+        const int id = prj_symbol_id(archive, type, i);
+        if (id >= count) count = id + 1;
+    }
+    if (!count) return;
+    wtb_model *models = calloc((size_t)count, sizeof *models);
+    uint8_t *loaded = calloc((size_t)count, 1);
+    if (!models || !loaded) { free(models); free(loaded); return; }
+    r->visual_archive = archive;
+    r->visual_type = type;
+    r->visual_count = count;
+    r->visual_models = models;
+    r->visual_loaded = loaded;
+}
+
+static void load_visual_model(glr *r, int id, wtb_model *out)
+{
+    prj_record record;
+    if (prj_read(r->visual_archive, r->visual_type, id, &record) != PRJ_OK) return;
+    wtb_parse(record.data, record.size, out);
+    prj_record_free(&record);
+}
+
+const wtb_model *glr_visual_model(glr *r, const mech3d_part *part)
+{
+    const wtb_model *original = &part->model;
+    if (!r->visual_archive || !original->object_count || original->extended == !r->dos ||
+        !part->model_name[0] || part->ti)
+        return original;
+    const int id = prj_find_id(r->visual_archive, r->visual_type, part->model_name);
+    if (id <= 0 || id >= r->visual_count) return original;
+    if (!r->visual_loaded[id]) {
+        r->visual_loaded[id] = 1;
+        load_visual_model(r, id, &r->visual_models[id]);
+    }
+    const wtb_model *model = &r->visual_models[id];
+    if (!model->object_count || model->extended != !r->dos) return original;
+
+    int32_t scale[3];
+    for (int c = 0; c < 3; c++) scale[c] = part->model_scale[c] ? part->model_scale[c] : 1;
+    if (scale[0] == 1 && scale[1] == 1 && scale[2] == 1) return model;
+    for (glr_scaled_model *e = r->visual_scaled; e; e = e->next)
+        if (e->id == id && !memcmp(e->scale, scale, sizeof scale))
+            return e->model.object_count ? &e->model : original;
+    glr_scaled_model *e = calloc(1, sizeof *e);
+    if (!e) return original;
+    e->id = id;
+    memcpy(e->scale, scale, sizeof scale);
+    load_visual_model(r, id, &e->model);
+    for (int i = 0; i < e->model.object_count; i++) {
+        wtb_object *obj = &e->model.objects[i];
+        for (int j = 0; j < obj->vert_count; j++) {
+            wtb_vertex *v = &obj->verts[j];
+            v->x *= scale[0]; v->y *= scale[1]; v->z *= scale[2];
+        }
+    }
+    e->next = r->visual_scaled;
+    r->visual_scaled = e;
+    return e->model.object_count ? &e->model : original;
+}
+
 static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256][3],
                      texture *const slots[GLR_SLOTS], int camo, int clan, int bounds)
 {
@@ -458,7 +551,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
     r->kl_n[li] = 0;
     for (pi = 0; pi < m->part_count; pi++) {
         const mech3d_part *part = &m->parts[pi];
-        const wtb_model *pm = r->ti_slots && part->ti_model ? part->ti_model : &part->model;
+        const wtb_model *pm = r->ti_slots && part->ti_model ? part->ti_model : glr_visual_model(r, part);
         const wtb_object *o;
         const int sky = li != GLR_ACTORS && mech3d_part_in_tree(m, pi, r->sky_root);
         if (li != GLR_ACTORS && li != scene_layer(r, part, sky)) continue;
@@ -488,7 +581,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
         for (pi = 0; pi < m->part_count; pi++) {
             const mech3d_part *part = &m->parts[pi];
             /* TEXTURES TITANIUM: a world object's Titanium model in place of its own; a Titanium mech's parts (ti) */
-            const wtb_model *model = r->ti_slots && part->ti_model ? part->ti_model : &part->model;
+            const wtb_model *model = r->ti_slots && part->ti_model ? part->ti_model : glr_visual_model(r, part);
             const int ti = r->ti_slots && (part->ti || part->ti_model);
             const int interpolate_dos = r->dos_gouraud != GLR_DOS_GOURAUD_EXACT && !part->dos_pit;
             const int draw_object = r->dos && li != GLR_ACTORS && model == &part->model ? part->dos_draw_object : 0;
@@ -726,7 +819,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                 /* a bank-1 polygon with the alpha flag (types 8-11, 0x10026e80): at the batch's end (acount), drawn with
                  * the slot's ARGB4444 reading (tex_a) */
                 if (shield) batch = GLR_SHIELD;
-                apoly = batch < GLR_SLOTS && model->extended && !ti && ((q->color >> 12) & 15) >= 8 && ((q->color >> 12) & 15) <= 11;
+                apoly = batch < GLR_SLOTS && model->extended && !r->dos && !ti && ((q->color >> 12) & 15) >= 8 && ((q->color >> 12) & 15) <= 11;
                 if (pass == 0) { count[batch] += (size_t)(q->n - 2) * 3; if (apoly) acount[batch] += (size_t)(q->n - 2) * 3; continue; }
                 if (apoly) { size_t sw = pos[batch]; pos[batch] = apos[batch]; apos[batch] = sw; }   /* (swapped back below) */
                 v0 = &o->verts[q->idx[0]]; v1 = &o->verts[q->idx[1]]; v2 = &o->verts[q->idx[2]];
@@ -787,6 +880,9 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                                 : tk2 ? (((q->color >> 8) & 0xf) << 4) | ti_shade_level(r, o, q, k2c)
                                 : tk == 4 ? (((q->color >> 8) & 0xf) << 4) | 8 : (q->color >> 4) & 0xff)
                          : batch == GLR_SLOTS + 2 ? (q->color >> 4) & 0xff : model->extended && (q->color >> 12) == 1 ? (((q->color >> 8) & 0xf) << 4) | 0xf : q->color >> 8;
+                    if (r->visual_archive && !r->dos && !model->extended && !ti && !shield)
+                        pidx = tk == 0 || tk == 2 || tk == 3 ? (q->color >> 4) & 0xff :
+                               ((q->color >> 8) & 0xf) * 16 + 8;
                     for (c0 = 0; c0 < 3; c0++) pc[c0] = (float)palette[pidx][c0] / 255.0f;
                     if (batch < GLR_SLOTS && slots[batch] && slots[batch]->rgba && slots[batch]->w > 0 && slots[batch]->h > 0)
                     {   /* the textures off: the whole bitmap's average (0x1002d330), cached by texture */
@@ -828,6 +924,12 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                         poly_col[2] += (r->dsign ? 255.0f - poly_col[2] : -poly_col[2]) * fraction;
                     }
 #endif
+                } else if (r->dos && r->visual_archive) {
+                    /* A mesh unique to the starting archive keeps its shape.
+                     * Encode its material in the DOS shader's input format. */
+                    poly_col[0] = batch < GLR_SLOTS ? 2 : 0;
+                    poly_col[1] = (float)pidx;
+                    poly_col[2] = 255;
                 }
                 {   /* a polygon lying in the ground plane (a building's shadow or footing at y 0) flickered against the
                      * ground: raised 3 cm */
