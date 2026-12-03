@@ -1,13 +1,18 @@
 # Changelog
 
-## v2.36 (2026-12-02)
+## v2.37 (2026-12-02)
 
 - **DOS ejection.** Match the original climb, spin and mission-failure timing. A moving ’Mech coasts while the camera follows its eye. An airborne ’Mech cuts thrust, falls and plays its landing sound. Ejecting from external orbit preserves the previous camera heading until the ejection view takes over.
 - **DOS cockpit and external controls.** Restore the original keyboard throttle, zoom, torso and orbit steps, including the full torso tilt range. Match the cockpit jolts and positional sounds when a shot lands, the ’Mech touches down, or it contacts a wall or another unit. Extra display frames do not advance the DOS camera or movement updates.
 - **DOS terrain and scenery detail.** Use the authored detail thresholds at 320 × 200, 640 × 480 and 1024 × 768. Terrain can change its rendered detail while keeping the full collision mesh. The mission's DOS detail scale continues to apply when switching renderers during play.
 - **DOS rendering.** Restore the original fixed-point texture steps for perspective blocks and affine spans, the cockpit near-plane clipping and lighting, the sky band and haze dither, and the radar ring's shape and startup timing. Correct far-distance polygon rejection at the skyline. Paired Pyre Light and Umber Wall captures show closer agreement on both OpenGL and Vulkan.
 - **Sable Flame and Cold Crescent.** Restore the second DropShip's turret placement, PPC and laser convergence, and hit locations. Load each mission's authored effect pool so effects and positional sounds occur on the original updates. Cold Crescent retains its scripted nuclear effect. Bone Machine's Falcon turrets and reserve units still follow their scripted orders.
+- **Legacy Windows build.** Resolve the OpenGL renderer's compile error caused by the Windows headers' `near` and `far` macros.
 - **Release verification.** All 59 DOS mission objective sweeps completed with zero fallbacks, and all 77 simulation comparison tests passed. Both Windows packages build with development switches disabled and are checked for debug directories, debug sections and COFF symbol tables.
+
+## v2.36 (2026-12-02)
+
+- The legacy Windows build failed. The fixes from this tag ship in v2.37.
 
 ## v2.35 (2026-12-02)
 
