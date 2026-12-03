@@ -362,15 +362,195 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   the number of palette writes. In the Pyre Light ejection replay, the port and
   DOS use the same seven entries and match all 364 entry updates across 52 writes.
   The ground and green radio text fade while the gray message bar holds its color.
-  A separate hostile-atmosphere replay in the first Falcon Trial (CINDSCN1) exercises the port's red exit and
-  records mission failure and an aborted ejection in their respective results files.
+  In the first Falcon Trial (CINDSCN1), the original executable sets career status 4 in
+  the hostile-atmosphere death handler at 0x253b7 and chooses the red palette at 0x28980.
+  The DOS comparison uses a controlled cook-off with a Timber Wolf loadout, auto-eject
+  enabled with Ctrl+E, and a first ammo bin absent from the slot lists. The port replay
+  uses an ammo critical to trigger the same result. Both write mission status 3 and career
+  status 4, and the 66 palette entries present in both viewports match at all 63 fade
+  updates on OpenGL 1.2 and Vulkan. The scenes still differ in which entries are visible.
+  A separate replay uses Ctrl+Alt+E on the unmodified Falcon Trial. Manual ejection
+  in the hostile atmosphere leaves the player in the ordinary death state. DOS and
+  the port use the black exit palette and write mission status 3 with career status 0.
 - DOS checks the exit flag after the last scenery update (0x15de4). With that
   ordering, the Pyre Light cockpit abort shows the DropShip light at index 0x2d
   and uses 52 palette steps, matching DOS. The palette probe uses one sample
   per pixel because an MSAA resolve can mix markers into a spurious index.
-  Vulkan's viewport mask now includes all 52 native entries. The OpenGL 1.2
-  mask still lacks the cockpit's 0x4d shade. A native hostile-atmosphere ejection
-  still needs an end-to-end comparison.
+  The viewport mask includes all 52 native entries on both Vulkan and OpenGL
+  1.2. All 2,704 palette entry updates match on each backend.
+- OpenGL 1.2 now clips cockpit struts at the same 32 cm plane used to sort
+  them. It clips their original 16.16 colours before applying the polygon
+  shade level, then draws the original inclusive spans. It measures lighting
+  from the polygon's first corner and uses the DOS reduced-precision square
+  root (0x3e086). With native vertex and normal data, that calculation matches
+  all 165 sampled lighting scores. In the 640 × 480 Pyre Light cockpit-abort
+  replay, the matches for native pixels in the cockpit's 0x40–0x4f ramp rose
+  from 20,814 to 32,362 of 32,533. The missing 0x4d shade appears at 732 of its
+  737 original pixels.
+- The exact Vulkan renderer uses the same clip plane, colour order and lighting
+  calculation. The vertex stage bounds the spans after clipping to the viewport
+  and passes common cockpit faces' projected corners to the fragment stage.
+  The Pyre Light cockpit ramp matches rose from 27,802 to 32,362 of 32,533.
+  The remaining differences are at strut edges. Given the native projected
+  polygons, the span walk produces the same pixel endpoints on all 2,152
+  traced rows and the same fixed-point edge values on 2,151.
+- In the 320 × 200 Pyre Light capture, rendering directly at the VGA raster
+  restores its cockpit dither. DOS records focal multipliers 0xa00000 and
+  0x855520 after mode scaling. With those projection proportions, the Vulkan
+  replay matches 6,887 of 6,946 cockpit ramp pixels, up from 4,533 with the
+  640 × 480 picture sampled down. DOS culls back-facing unlit polygons at
+  0x3e1de. Applying the same check to the DropShip exhaust removes its stray
+  0x12 pixels and restores the 52-step exit fade. The DropShip's running light
+  is a single-vertex polygon. DOS writes one pixel at 0x53738, and both port
+  backends now put its 0x2d palette entry at (149, 68) in the VGA capture.
+  All 52 palette entries and all 2,704 fade updates match at 320 × 200 on
+  OpenGL 1.2 and Vulkan. The main view at the original raster sizes clips
+  terrain at the DOS plane (0x3f140, half the horizontal focal length plus one
+  cm). At 640 × 480, with the sky corrected, this raises OpenGL 1.2's indexed
+  frame matches from 244,847 to 294,916 out of 307,200, and Vulkan's from
+  291,346 to 294,937. The daytime palette gives the two terrain dither indices
+  0xd0 and 0xd1 the same visible colour.
+- DOS passes the entire sky band as a quadrilateral to 0x59e77 with a dither
+  amount of 0x8000 (0x3cc8b). In Pyre Light, the DOS camera puts the band at
+  rows 0–100 in VGA and 40–240 in SVGA. The port uses its integer row, the
+  truncated 16.16 shade step and the original checker phase. The horizon
+  calculation matches seven original camera samples during the cockpit's
+  opening tilt. The rule reproduces all 128,000 background pixels in two
+  captures from that tilt, including a band that starts above the viewport.
+  Both renderers match all 15,946 shared sky pixels in VGA and all 78,861 in SVGA. VGA matches
+  60,648 of 64,000 pixels in the full OpenGL frame and 60,646 on Vulkan. The
+  smooth shading option still interpolates the palette colours.
+- A remaining Pyre Light VGA texture difference is at (174, 10). DOS draws material
+  0x5b1e from a four-vertex span and reads texel 0xc7 at U = 139. The port's triangle
+  fan samples texel 0xc9 near U = 148. Both use shade level 11. The original shade maps
+  those two texels to 0xc5 and 0xc7 respectively.
+- The native texture trace for that face matches all four reciprocal depths, both
+  viewport clipping intersections at 0x7496c, 21 row spans and 72 texture blocks.
+  The perspective mapper at 0x65c30 walks the clipped polygon's edges in fixed
+  point and includes both span endpoints. It corrects perspective in 16-pixel
+  blocks, adds half a texel before sampling and carries the rounded UV step into
+  the next block. The last partial block uses the right edge's UV and the number
+  of pixels left. The traced pixel samples (139, 39).
+  An OpenGL prototype for textured quads raises pixel matches to 62,128 of
+  64,000 in VGA and 300,486 of 307,200 in SVGA. Both modes match all 2,704 fade
+  updates. Its hull exposed an existing running light placement error in SVGA.
+  The DropShip's DUMMY point is at the model origin in both archives. The port
+  applied the road clearance lift to that point, moving it 8 cm and projecting
+  it to (297, 163). The lift now applies to surface vertices. OpenGL and Vulkan
+  put the light at the original (297, 164) in SVGA and (149, 68) in VGA.
+  Extending the prototype to textured triangles and larger faces raises the
+  matching counts to 62,664 in VGA and 302,357 in SVGA, with all fade updates
+  still matching.
+  A Vulkan prototype gives 62,652 and 302,399 matching pixels in the same
+  captures and preserves all 2,704 fade updates at each resolution. A full
+  16-pixel block preserves the low four bits of its initial UV. Computing
+  a block's start from that invariant reproduces all 72 starts in the native
+  trace without walking the preceding blocks.
+  With the later lighting and radar fixes, the prototypes match over 99.5%
+  of the paired Pyre Light SVGA frame on both backends. At 1024 × 768 in
+  Rust Heart, they restore 856 OpenGL and 844 Vulkan matches. In Umber Wall,
+  the OpenGL prototype fixes 5,928 pixels and regresses 1,362. The Vulkan
+  version fixes 5,842 and regresses 1,464. It also roughly doubles Umber
+  Wall's runtime in the 640 × 480 lavapipe benchmark.
+  Two Umber Wall terrain faces trace through the type-7 affine mapper at
+  0x5b549. It adds half a texel to each edge accumulator and divides the
+  horizontal UV step by the distance between inclusive span endpoints.
+  It clips the resulting span to the viewport. An isolated OpenGL prototype
+  for that path restores 4,045 matches and regresses 843 compared with the
+  production frame. The largest changed patch includes a face of TLBMNTNG.
+  The native face uses vertex indices 34, 11 and 9 from the 54-face
+  `tl2mntng_25000` detail model. The port draws the 122-face
+  `tl1mntng_1` model, which splits that part of the slope across two faces.
+  Extending the existing detail selector to terrain for rendering selects
+  the original model in the paired scene. The prototype retains the
+  existing terrain collision mesh and restores 4,592 pixel matches while
+  regressing 2,002 with the current texture interpolation.
+  Combining terrain detail and affine spans in OpenGL restores 9,502
+  pixels and regresses 1,284 in Umber Wall. The paired Rust Heart frame
+  is unchanged by those two prototype changes.
+  The port now selects the terrain render mesh with the existing DOS detail
+  thresholds and samples type-7 materials with screen-linear coordinates
+  and the original half-texel bias. Umber Wall uses the 54-face mountain at
+  320 × 200 and 640 × 480 and the 122-face model at 1024 × 768. The production
+  changes add 1,385, 7,660, and 12,170 matching pixels in the OpenGL captures
+  at those sizes, and 1,383, 7,662, and 12,170 on Vulkan. Both backends
+  preserve the Rust Heart capture and all 2,704 sampled Pyre Light fade
+  updates at each of its two sizes. Terrain movement and projectile traces
+  continue to use the full mesh.
+  A Vulkan prototype computes each affine triangle's edge slopes at its
+  vertices and applies the fixed-point texture step inside its hardware
+  coverage. It adds another 164, 359, and 459 matches at the three Umber
+  Wall sizes. Two 640 × 480 lavapipe runs took 8.27–8.34 seconds, compared
+  with 8.07–8.18 seconds for the production draw. Expanding the triangle to
+  cover the complete DOS span raised the same runtime to 12.36–13.50
+  seconds. The coverage and texel changes remain under comparison.
+  Applying the same coverage rule to the perspective prototype adds 6,496
+  matches in the 640 × 480 Pyre Light frame and 7,198 in the 1024 × 768
+  Umber Wall frame. It retains all 2,704 Pyre Light fade updates in both
+  resolutions. The same shaders compile to SPIR-V and DXIL and generate
+  Metal source.
+  The production renderers now use those perspective steps at the three
+  original raster sizes. OpenGL builds one-pixel spans with precomputed
+  edge slopes. Vulkan retains its triangle depth and coverage and applies
+  the steps inside the DOS span. Relative to the previous affine-only
+  build, the paired Pyre Light captures gain 2,057 VGA and 7,494 SVGA
+  matches on OpenGL, and 1,570 VGA and 6,496 SVGA on Vulkan. All 2,704
+  palette updates still agree at each size. The VGA replay checks the
+  six-pixel texture block on the DropShip hull.
+  The type-6 dispatch uses mode 0x491 and the affine routine at 0x67342.
+  It sends unweighted UV through the viewport clipper and divides the
+  row's UV difference by the inclusive width before adding the half-texel
+  bias. A Pyre Light polygon forced through that path reproduced the
+  native left endpoint, UV and deltas on all 18 rows spanning 296 pixels.
+  Both production renderers use the type-6 span rules at the DOS presets.
+  In the 640 × 480 OpenGL replay benchmark, the production spans took
+  6.58–6.61 seconds on Pyre Light and 4.27–4.29 on Umber Wall. The previous
+  draw took 6.40–6.50 and 4.07 seconds respectively on the same software
+  renderer. For type 7, DOS calculates the texture step across the full
+  span before clipping it to the viewport. The Umber Wall trace at
+  0x5ba22 verifies the clipped start and UV steps on all 169 recorded
+  nonzero-width spans from two mountain faces. OpenGL now carries
+  unweighted UV through both affine paths, including near-plane clipping.
+  Both backends apply the type-7 step at the DOS presets. The Umber Wall
+  captures gain another 314, 586, and 1,200 matches on OpenGL and 164, 359,
+  and 459 on Vulkan at 320 × 200, 640 × 480, and 1024 × 768 respectively.
+  Rust Heart's paired 1024 × 768 frame and all 2,704 sampled Pyre Light
+  fade updates at each size are unchanged on both backends. The mountain
+  replay checks a seven-pixel scanline segment around a corrected texel
+  boundary. In a 640 × 480 Umber Wall replay, the type-7 step raised
+  total wall time from 4.27–4.47 to 4.86–4.92 seconds on llvmpipe and
+  from 8.50–8.74 to 9.14–9.16 seconds on lavapipe.
+- The largest terrain shade mismatch in the Pyre Light abort captures came
+  from the light calculation at 0x3e086. The triangle that reaches VGA
+  (304, 71) and (292, 92) has the same projected corners in both engines.
+  DOS lights it at level 6, yielding vertex shades 0xd38000, 0xd23000 and
+  0xd07000. The port's Euclidean light gave level 7. The native raster paths
+  now use the reduced integer length and the polygon's first world vertex
+  for Gouraud lighting. Against the paired frames this fixes 486 VGA and
+  2,416 SVGA pixels in OpenGL, and 490 VGA and 2,421 SVGA pixels in Vulkan.
+  No previously matching pixels changed, and all 2,704 fade updates still
+  match at each size on both backends.
+- During Pyre Light's startup, DOS draws the regular radar geometry once its
+  window has finished opening. It draws the range label later, when the other
+  instruments come online. The VGA ring uses radii 38 and 32 at (45, 36),
+  with cone endpoints at (17, 17) and (74, 17). Applying the vertical pixel
+  aspect to the ring and switching to the regular draw on time matches every
+  ring and cone pixel at 320 × 200 and 640 × 480 on OpenGL and Vulkan. These
+  changes restore another 343 VGA and 900 SVGA pixels in the paired frames.
+- Rust Heart's 1024 × 768 haze band is 481 rows tall and begins at row −97.
+  The band scaling at 0x14950 divides the authored height by 319 in 16.16,
+  multiplies by the full raster width minus one and rounds. The port's
+  previous 480-row result inverted the checker phase above the cockpit bar.
+  The camera insets use the full frame's band height, as DOS does.
+  OpenGL and Vulkan match all 310,348 pixels classified as sky in both the
+  renderer and the paired DOS capture.
+- The original renderer rejects polygons beyond the view distance even when
+  their object's bounding sphere overlaps the visible region. MW2.EXE
+  0x3e1de rejects a polygon when all its corners exceed the far depth set by
+  0x3f1f0. A polygon spanning that depth retains its full shape. Applying
+  the same rule on OpenGL and Vulkan restores 59 VGA and 220 SVGA sky pixels
+  at Pyre Light's horizon on each backend, with no regressions in either
+  paired frame.
 - The DOS loading fades at 0x153e7 and 0x3eb78 seed the same accumulator used by
   mission exit (0x58ecd). The port derives the seed from the backdrop and the
   final frame of the loading overlay. In Pyre Light with the mission's LWOCOLM
@@ -409,6 +589,13 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   the scale, rounded, and ranks nearby units before assigning representations. The port now rounds those
   thresholds and measures from the camera to each unit's centre as DOS does. The page 7 pose, mech and
   settings remain to be matched.
+- The DOS camera at 0x3f1c1 derives its detail scale from the raster's focal length. At 1× zoom and high detail,
+  the original traces give 65536, 131072 and 209715 at 320 × 200, 640 × 480 and 1024 × 768 respectively.
+  Explicit DOS render presets now feed that raster to the camera used for mech collision and scenery selection.
+  The Pyre Light Nova uses representation 3 at 299 m in VGA and representation 2 at the same distance in SVGA.
+  At 549 m it uses representation 3 at 640 × 480 and representation 2 at 1024 × 768. The VGA replay also
+  checks a larger window and a live switch to Enhanced and back while the DOS simulation stays active.
+  The repaired differential test harness matches 31,643 DOS mech collision and 4,725 scenery checks.
 
 ### Projectile flight
 
@@ -850,10 +1037,93 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   bounces through tick 4075. Slug impacts emit four fragments on structures and eight on terrain
   (0x512dc). The replay matches the four body allocations at tick 4075. The port now calculates
   pooled fragment spheres on the scaled geometry, matching both native models' centres and radii.
-- **Scenery detail changes in live play.** The Silver Staff replay covers scenery before its first
-  camera-range update. The selector has isolated executable comparisons. More live replays are
-  needed for switches between nearer scenery models. The renderer now uses the same selection
-  as the original executable comparison for visible scenery.
+- **Scenery detail changes in live play.** Starting south of the Chemical Plant and driving
+  north in Silver Staff reproduces all 903 model selections through tick 3304 at 640 × 480,
+  including seven switches from the second to the first model. A separate capture places the camera
+  at depths 17,000 and 16,999 cm from three
+  plant sections. DOS selects the second model at equality and the first one a centimetre closer.
+  The port had used the rounded world-space bounding box midpoint, which put all three sections a
+  centimetre farther away. The selector now transforms the original integer model centre into
+  world space. The regression checks the silhouette on both sides of the boundary.
+- **Cockpit displacement from hits and collisions.** The same drive exposed a separate camera gap.
+  At tick 2282 DOS passes the incoming projectile velocity to the jolt routine
+  (0x50ab7 → 0x28c70). At ticks 2296 and 2310 the camera moves 6 and then 10 cm
+  along X, and 8 and then 13 cm along Z. The posed eye itself agrees with the port
+  on those frames. The port now forwards incoming projectile directions and uses
+  the integer camera servos at 0x3fc00 and 0x49b80 for DOS jolts. In the paired Sable
+  Flame replay the first laser hits at tick 3444. The camera's centimetre offsets
+  and pitch rounded to hundredths of a degree match all 13 active frames. The camera
+  returns to its original position at tick 3640. The Silver Staff landing starts the camera
+  task before it counts the landing frame. Its first transition is one frame sooner than
+  a new hit's transition at the same cadence. A second Silver Staff drive reaches the plant
+  wall on tick 2254 in both engines. DOS invokes the jolt with the face normal (0, 664, −65748)
+  in 16.16 at 0x27313. The port now does the same in cockpit view on the first
+  non-walkable wall contact above the DOS speed threshold. The wall jolt starts from the
+  difference between the previous rendered camera and the current stride pose at the collision start. Camera
+  position and pitch match the next 13 native frames and reset on tick 2436 even while
+  the player is still pressing against the wall. Repeating the approach in external orbit
+  suppresses the jolt. On returning to the cockpit at tick 2338, the next sustained contact
+  starts it at tick 2352. The port uses the last camera mode and a separate DOS contact latch
+  so the orbit contact does not consume the cockpit response. The first Jade cadet exercise's
+  instructor slide straight along Z does not call the original jolt routine through tick 2663.
+  Approaching the same instructor along X from (13200, 9500) triggers three jolts at ticks
+  2044, 2240 and 2436. The unit collision test replaces the mover's attempted Z with the
+  contacted unit's value before testing the jolt threshold. Sharing the wall contact latch with
+  the unit path reproduces the three native impact positions. DOS seeds the jolt from the
+  attached eye after applying the current stride's rotation deltas to the previous controller
+  pose and before applying the rebound. The port now solves that intermediate pose, removing
+  the 11 cm vertical difference from translating the final pose back to the collision start.
+  All 28 sampled frames match the DOS camera position and pitch across the three contacts.
+  The side contacts request sample 240 at centred pan with volumes 138, 135 and 135 before
+  the mixer clamps them. The Silver Staff wall requests sample 200 at volume 101. The DOS
+  port now uses the same contact latch and attempted speed for the cue and the camera.
+- **External orbit camera.** DOS 0x39800 steps whole centimetres and 16.16-degree angles
+  using 91-tick horizontal, 127-tick vertical and 36-tick angular servos. It rounds each
+  horizontal projection to 19.13 before shifting to centimetres. These rules remove the
+  drift from the float camera interpolation. A separate Silver Staff replay enters orbit
+  on tick 2240 and zooms from 1,500 to 750 cm in the original five steps. Keypad 7 pans
+  the camera by 28.6° by tick 2660. The port uses the DOS key ramp and normalizes each
+  input against the 182 Hz clock before updating the track distance, height and bearing.
+  All 47 orbit frames through tick 2884 match camera position to the centimetre, yaw to
+  a tenth of a degree and pitch to a hundredth.
+- **Keyboard control sinks.** The original routine at 0x486e0 updates a held key's signed
+  16.16 velocity and value once per DOS game update. The DOS port now uses this step for
+  torso pan and tilt, throttle, zoom and orbit tilt. A direct comparison ran 1,000 cases
+  covering both keys, immediate reversal, clamps, and varying tick counts. The original torso
+  tilt reaches 60° in either direction, giving 30° of cockpit pitch. The port matches all 98
+  frames from a Jade training replay that holds tilt through both limits. All 13 camera samples
+  from the stock Nova's aimed landing in Bronze Anvil match the original position and pitch.
+  Free cockpit look uses elapsed display time.
+  With the paced DOS simulation, a separate instructor-contact replay at 600 Hz matched all
+  120 sampled 60 Hz game updates for the two mechs' movement and the player's health and combat counters.
+  Holding both tilt directions in a separate replay matched position and pitch on all 106 shared updates.
+- **Ejection camera.** DOS 0x39cc0 follows the posed eye horizontally and starts climbing
+  on the first ejection update. It integrates a 16.16 acceleration of 15,520, truncates each
+  height increment to whole centimetres and adds 300 times the ticks since ejection to the
+  fixed-point yaw on each update. The start tick carries through mission failure. With
+  ejection entry aligned on tick 1834, all 102 Yellow replay samples through tick 3096 match
+  camera position to the centimetre, yaw to a tenth of a degree and the straight-down pitch
+  on OpenGL and Vulkan. The latter part alternates 5-, 17-, 9- and 14-tick frames. The same
+  stationary ejection at 60 and 600 display frames per second matches all 210 shared game
+  updates, with constant camera values when multiple display frames share a game update.
+  In the moving replay the controller enters the ejection state after movement on tick 1806.
+  Drive demand clears for the next movement update, while the intact hull continues the
+  normal deceleration and gait passes. The original skips grounded movement for state 4
+  at 0x269c5. The camera dispatch at 0x2835c arms its deadline on the first visit and selects
+  mode 4 on the following visit, at tick 1834. From camera entry the eye travels another
+  130 cm on X and 384 cm on Z. The port matches all 26 sampled hull positions from
+  ticks 1778 through 2128 and all 102 moving ejection camera frames through tick 3096.
+  The moving replay also matches all 209 shared game updates at 60 and 600 display frames
+  per second. In Bronze Anvil, the stock Nova loses jet thrust on the ejection tick (0x26d11),
+  coasts upward, and lands as an intact hull. The ejection camera keeps climbing and the hull
+  requests its positional landing cue. On both backends all 87 body samples and 80 camera and
+  outcome samples agree. DOS sets the failure flag 910 ticks after arming the deadline, on
+  tick 2996 in the Nova replay. At Yellow's changing cadence the flag first appears on tick
+  2731, after a clear flag on tick 2717.
+  When ejection begins from external orbit, DOS 0x39294 waits for the mission end flag
+  before substituting automatic pan. The port had started panning on tick 1806, when the
+  hull entered the ejected state. Waiting for the end flag matches all 12 orbit and all
+  12 ejection samples in the paired replay through tick 1988 on both backends.
 - **Mission-wide random ordering.** Startup, AI, damage, missile offsets and positional sounds
   use the DOS table. The original sets an absolute firing deadline when it assigns a target
   (`0x22c56`) and compares it with the current tick in `0x2e860`. The port used to shorten
@@ -896,8 +1166,8 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   and avoidance. This restores the recorded avoidance turn at tick 5280. DOS uses the last
   object in the projectile's POLY record, so the machine-gun tracer launches at the muzzle
   and reaches the player on tick 6325. The DOS sphere test's carry check restores both left-arm
-  impacts at ticks 6420 and 6432. The longer variable-cadence Aquiline Fire replay matches its
-  first 825 draws, with a sound pitch draw at tick 6804 still to resolve. In Silver Staff, the patroller starts
+  impacts at ticks 6420 and 6432. The simultaneous pulse impacts at tick 6804 are covered by
+  the longer Aquiline Fire replay below. In Silver Staff, the patroller starts
   sweeping to the native side (0x24779) and holds the recorded aim when switching from patrol to
   attack. Its replay matches 327 draws.
 - **Opening replay coverage.** At 640 by 480, the port matches the tick, table index, raw draw
@@ -1110,9 +1380,23 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   when an AI changes targets and starts a second LRM volley while its first is still active.
   Each release retains its slot's original homing reference, and the second warning uses the
   new target. The stock mission captures still lack a natural warning handoff during an active volley.
-- **Dropship aim and projectile convergence.** Golden Spade has a paired turret servo capture,
-  and Sable Flame has a port regression from aim through player impact. Paired DOS captures of
-  the full firing path across other missions still need coverage.
+- **Dropship aim and projectile convergence.** A paired Sable Flame replay places a stationary
+  Mad Dog south of the second DropShip before tick 1512. DOS places the non-animated
+  TURRETD rig at its controller centre. Its first articulated node has zero local translation
+  in the capture. Applying the same placement in the port moves the sight and mounts
+  1,700 cm along the world Z axis. The controller aims from its centre as in Golden Spade,
+  and the convergence ray starts 80 cm below it at the posed sight.
+  At 0x53366 and 0x527e1 the original fires a PPC on tick 3234 and lasers on ticks 3360
+  and 3416. The port now matches the three sight origins and projectile starting positions
+  to the centimetre. Applying the original sphere carry check to the turret's shots matches
+  the left-arm hitbox and contact heights of the first two laser impacts at ticks 3444 and 3500.
+  Sable Flame includes the compact `MW2_SHT2` pool. The first PPC strikes the floor on
+  tick 3682, but the original has no slots for that ground effect and consumes no sound-pitch
+  draw. The port now loads the mission's pool and its matching animation record, so the next
+  laser volley starts at tick 3780. All 644 recorded draws through tick 6986 agree on table
+  index, value, and modulus. The deployment landing sound is logged against the preceding
+  tick in the port because movement calls it before advancing the simulation clock.
+  Cold Crescent includes `MW2_SHT1`, which supplies its scripted nuclear effect.
 
 ### Projected collision faces and DOS effects
 

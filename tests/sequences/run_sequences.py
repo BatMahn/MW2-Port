@@ -11,6 +11,7 @@ Prints PASS / FAIL per sequence; exits 1 if any failed (2 if the setup is missin
 """
 import argparse
 import concurrent.futures as cf
+from itertools import cycle
 import math
 import os
 import re
@@ -1275,6 +1276,104 @@ def eject_camera(c):
     c(car is not None and car[0x1d] == 2, 'MW2CAR.CFG end status 2 (ejected)', '%s' % (car and car[0x1d]))
     if car:
         c(car[0x36] == 1 and car[0x34] == 0, 'the player counted ejected (+0x36), not lost (+0x34)', '%d / %d' % (car[0x36], car[0x34]))
+
+
+@sequence
+def dos_native_ejection_camera(c):
+    """The native Yellow replay follows the posed eye and keeps climbing through mission failure."""
+    ticks = list(range(168, 2507, 14))
+    for step in cycle((5, 17, 9, 14)):
+        tick = ticks[-1] + step
+        if tick > 3100:
+            break
+        ticks.append(tick)
+    run = c.run(secs=ticks[-1] / 182 + 0.01, throttle=0, twist=0, mission='YELLSCN1', dos_look=True,
+                mech='maddog/mdg00std', size='640x480', dump='/0.001', keys=[(1785 / 182, 'ctrl+alt+e')],
+                env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, ticks)), 'SDL_AUDIODRIVER': 'none'})
+    frames = {round(s['now'] * 182 / 1000): s for s in run.states}
+    expected = {
+        1834: (954, 158.0), 1848: (1023, 158.1), 1890: (1509, 158.6), 2030: (6146, 164.7),
+        2240: (21804, -174.1), 2506: (56630, -126.6), 2511: (57445, -123.5), 2736: (100249, -50.4),
+        2753: (103970, -46.2), 2871: (131686, 3.4), 2978: (159668, 48.6), 3096: (193670, 109.5),
+    }
+    fields = ('camode', 'cam_x', 'cam_y', 'cam_z', 'cam_yaw', 'campitch')
+    diffs = {}
+    for tick, (height, yaw) in expected.items():
+        native = (4, 359997, height, 347352, yaw, -90.0)
+        actual = tuple(frames.get(tick, {}).get(k) for k in fields)
+        if actual != native:
+            diffs[tick] = (native, actual)
+    c(not diffs, 'the view matches DOS position, pitch and yaw across the changing cadence', str(diffs))
+    before, entry = frames.get(1820, {}), frames.get(1834, {})
+    c(before.get('camode') == 0 and before.get('ejected') == 1 and entry.get('camode') == 4,
+      'the camera switches after the controller enters the ejected state')
+    c(frames.get(2717, {}).get('ending') == 0 and frames.get(2731, {}).get('ending') == 1,
+      'the same trajectory continues after mission failure')
+
+    run = c.run('_moving', secs=ticks[-1] / 182 + 0.01, twist=0, mission='YELLSCN1', dos_look=True,
+                mech='maddog/mdg00std', size='640x480', dump='/0.001', keys=[(1785 / 182, 'ctrl+alt+e')],
+                hold=[(1407 / 182, 1715 / 182, 'equal')],
+                env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, ticks)), 'SDL_AUDIODRIVER': 'none'})
+    frames = {round(s['now'] * 182 / 1000): s for s in run.states}
+    expected_body = {
+        1806: (360786, 3, 345349), 1820: (360830, 10, 345239), 1834: (360867, 15, 345145),
+        1848: (360897, 20, 345069), 1890: (360952, 28, 344928), 1946: (360983, 33, 344845),
+        2030: (360998, 36, 344797), 2128: (361001, 37, 344777),
+    }
+    snapped = {tick: tuple(frames.get(tick, {}).get(k) for k in ('x', 'y', 'z')) for tick in expected_body}
+    c(snapped == expected_body, 'the intact mech coasts with the original drive and terrain updates', str(snapped))
+    expected_eye = {
+        1834: (360801, 1071, 345309), 1848: (360833, 1140, 345228), 1890: (360884, 1626, 345097),
+        2030: (360933, 6263, 344959), 2240: (360931, 21921, 344943), 2506: (360931, 56747, 344925),
+        3096: (360931, 193787, 344925),
+    }
+    placed = {tick: tuple(frames.get(tick, {}).get(k) for k in ('cam_x', 'cam_y', 'cam_z')) for tick in expected_eye}
+    c(placed == expected_eye, 'the rising camera follows the eye while the abandoned mech moves', str(placed))
+
+
+@sequence
+def dos_native_orbit_ejection(c):
+    """Pyre Light keeps the external track steady until the ejection camera takes over."""
+    ticks = range(168, 1989, 14)
+    run = c.run(secs=ticks[-1] / 182 + 0.01, throttle=0, twist=0, mission='YELLSCN1', dos_look=True,
+                mech='maddog/mdg00std', size='640x480', dump='/0.001',
+                keys=[(1645 / 182, 'c'), (1785 / 182, 'ctrl+alt+e')],
+                env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, ticks)), 'SDL_AUDIODRIVER': 'none'})
+    frames = {round(s['now'] * 182 / 1000): s for s in run.states}
+    expected = {
+        1680: (1, 359911, 972, 347565, 114.1, 17.50),
+        1806: (1, 359543, 1186, 348478, 157.5, -11.10),
+        1820: (1, 359527, 1199, 348518, 157.7, -11.40),
+        1834: (4, 359997, 1222, 347352, 157.7, -90.00),
+        1848: (4, 359997, 1291, 347352, 157.8, -90.00),
+        1988: (4, 359997, 4535, 347352, 161.9, -90.00),
+    }
+    fields = ('camode', 'cam_x', 'cam_y', 'cam_z', 'cam_yaw', 'campitch')
+    actual = {tick: tuple(frames.get(tick, {}).get(k) for k in fields) for tick in expected}
+    c(actual == expected, 'the orbit bearing, ejection handoff and climb match DOS', str(actual))
+
+
+@sequence
+def dos_native_airborne_ejection(c):
+    """In Bronze Anvil the stock Nova cuts thrust on ejection and lands under gravity."""
+    ticks = range(168, 3207, 14)
+    run = c.run(secs=ticks[-1] / 182 + 0.01, throttle=0, twist=0, mission='BRONSCN1', dos_look=True,
+                mech='nova/nva00std', size='640x480', dump='/0.001', keys=[(2051 / 182, 'ctrl+alt+e')],
+                hold=[(1869 / 182, 2093 / 182, 'j')],
+                env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, ticks)), 'MW2_SFX_LOG': '1', 'MW2_SFX_SIMCLOCK': '1'})
+    frames = {round(s['now'] * 182 / 1000): s for s in run.states}
+    expected_body = {2058: 627, 2072: 694, 2086: 756, 2100: 812, 2226: 1052, 2492: 15, 2506: 0, 2520: 0}
+    heights = {tick: frames.get(tick, {}).get('y') for tick in expected_body}
+    c(heights == expected_body, 'the Nova coasts without thrust from the ejection tick and lands on tick 2506', str(heights))
+    expected_eye = {2100: 1463, 2226: 3756, 2506: 22313, 2996: 99463, 3206: 149933}
+    placed = {tick: tuple(frames.get(tick, {}).get(k) for k in ('cam_x', 'cam_y', 'cam_z')) for tick in expected_eye}
+    c(placed == {tick: (-104182, height, -23165) for tick, height in expected_eye.items()},
+      'the camera starts from the airborne eye and keeps rising after the hull lands', str(placed))
+    c(frames.get(2982, {}).get('ending') == 0 and frames.get(2996, {}).get('ending') == 1,
+      'DOS declares mission failure exactly 0x38e ticks after the controller arms the timer')
+    cues = re.findall(r'^SFXLOG ([\d.]+) snd (223|230) ', run.out, re.M)
+    c(len([s for s in cues if s[1] == '223']) == 13 and cues[-2:] == [('11.231', '223'), ('13.693', '230')],
+      'the jet cues stop on ejection and the intact hull plays its landing cue', str(cues))
 
 
 @sequence
@@ -2790,15 +2889,66 @@ def dos_exit_vga_palette(c):
 
 @sequence
 def dos_cockpit_exit_vga_palette(c):
-    """Multisampling must not add palette entries to the hidden DOS exit frame."""
+    """Check the native canopy dither, running light and exit palette at 640 x 480."""
+    from PIL import Image
+
     run = c.run('', secs=6, throttle=0, mission='YELLSCN1', dos_look=True, size='640x480',
-                keys=[(791 / 182, 'ctrl+q')], files=voice_off_cfg(),
+                keys=[(791 / 182, 'ctrl+q')], shots=[(784 / 182, 'strut'), (798 / 182, 'light')], files=voice_off_cfg(),
                 env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, range(168, 1555, 14))),
                      'SDL_AUDIODRIVER': 'none'})
+    with Image.open(run.shots['strut']) as image:
+        strut = [image.getpixel((x, 20)) for x in range(136, 144)]
+    c(strut == [(44, 52, 60), (40, 48, 56)] * 4,
+      'the near-clipped Timber Wolf strut alternates the original 0x4d and 0x4c shades', str(strut))
+    with Image.open(run.shots['light']) as image:
+        light = {(x, y) for y in range(160, 168) for x in range(294, 301)
+                 if image.getpixel((x, y)) == (125, 0, 0)}
+    c(light == {(297, 164)}, 'the running light occupies its original SVGA pixel', str(sorted(light)))
     end = run.tag('over') or {}
     c(end.get('now', -1) * 182 // 1000 == 812 and end.get('camode') == 0,
       'the cockpit frame is held at DOS tick 812')
     c(end.get('exitsteps') == 52, 'the fade uses the original 52 palette steps', str(end.get('exitsteps')))
+
+
+@sequence
+def dos_vga_cockpit_raster(c):
+    """The 320 x 200 preset keeps the DOS cockpit, textures, sky dither and DropShip light."""
+    from PIL import Image
+
+    run = c.run('', secs=6, throttle=0, mission='YELLSCN1', dos_look=True, size='640x480',
+                keys=[(791 / 182, 'ctrl+q')], shots=[(784 / 182, 'strut'), (798 / 182, 'light')], files=voice_off_cfg(),
+                env={'MW2_RENDER': '320x200', 'SDL_AUDIODRIVER': 'none',
+                     'MW2_TEST_FRAME_TICKS': ' '.join(map(str, range(168, 1555, 14)))})
+    with Image.open(run.shots['strut']) as image:
+        strut = [image.getpixel((2 * x + 1, 22)) for x in range(67, 73)]
+        sky = [[image.getpixel((2 * x + 1, y)) for x in range(295, 299)] for y in (1, 3, 18, 20)]
+    c(strut == [(44, 52, 60), (40, 48, 56)] * 3,
+      'native VGA strut pixels keep their alternating shades when stretched to 4:3', str(strut))
+    lo, mid, hi = (36, 56, 85), (44, 60, 85), (48, 65, 85)
+    c(sky == [[lo, mid] * 2, [mid, lo] * 2, [mid] * 4, [mid, hi] * 2],
+      'the native sky keeps the checker phase and shade change at VGA rows 0, 1, 7 and 8', str(sky))
+    with Image.open(run.shots['light']) as image:
+        light = {(x, y) for y in range(158, 170) for x in range(293, 305)
+                 if image.getpixel((x, y)) == (125, 0, 0)}
+        terrain = [image.getpixel((2 * x + 1, 171)) for x in range(304, 308)]
+        hull = [image.getpixel((2 * x + 1, 25)) for x in range(172, 178)]
+        radar = {(x, y): image.getpixel((2 * x + 1, int((y + 0.5) * 2.4)))
+                 for y in range(4, 69) for x in range(6, 84)}
+    c(light == {(x, y) for y in range(163, 166) for x in (298, 299)},
+      'the DropShip light at VGA pixel (149, 68) survives the display stretch', str(sorted(light)))
+    c(terrain == [(121, 105, 69), (117, 101, 69)] * 2,
+      'the hillside alternates the original 0xd2 and 0xd3 shades', str(terrain))
+    c(hull == [(44, 44, 44)] * 5 + [(36, 36, 36)],
+      'the DropShip hull matches the original perspective texture block', str(hull))
+    ring = {point for point, rgb in radar.items() if rgb == (186, 142, 0)}
+    cone = {point for point, rgb in radar.items() if rgb == (117, 97, 0)}
+    c(len(ring) == 200 and {(45, 4), (45, 68), (7, 36), (83, 36)} <= ring,
+      'the native VGA radar puts its 200 rim pixels around the 38 by 32 ellipse', str(len(ring)))
+    c(len(cone) == 55 and {(17, 17), (74, 17), (44, 35), (46, 35)} <= cone,
+      'the power-up radar draws the original VGA cone', str(len(cone)))
+    end = run.tag('over') or {}
+    c(end.get('exitsteps') == 52, 'back-facing DropShip exhaust does not extend the VGA exit fade',
+      str(end.get('exitsteps')))
 
 
 @sequence
@@ -5111,6 +5261,36 @@ def dos_jenner_lod_at_450m(c):
 
 
 @sequence
+def dos_detail_uses_render_preset(c):
+    """DOS uses the preset's focal length for model and collision detail."""
+    cases = (
+        ('vga', '320x200', '640x480', 30000, '3'),
+        ('vga_switch', '320x200', '1024x768', 30000, '3'),
+        ('svga', '640x480', '640x480', 30000, '2'),
+        ('svga_far', '640x480', '640x480', 55000, '3'),
+        ('svga_large', '1024x768', '640x480', 55000, '2'),
+    )
+    for name, preset, window, distance, expected in cases:
+        env = {'MW2_RENDER': preset, 'MW2_TEST_AIM': f'0,{distance},0',
+               'MW2_LOD_TRACE': '1', 'SDL_AUDIODRIVER': 'none'}
+        switching = name == 'vga_switch'
+        if switching:
+            env['MW2_TEST_VIDEO'] = '1:enhanced,2:dos'
+        r = c.run('_' + name, secs=3 if switching else 1.5, throttle=0, nostart=True,
+                  mission='YELLSCN1', dos_look=True, size=window, env=env)
+        phases = [r.out]
+        if switching:
+            before, first, rest = r.out.partition('video mode: enhanced, textures original')
+            enhanced, second, after = rest.partition('video mode: dos, textures original')
+            if not c(first and second, 'switch from DOS to Enhanced and back in the same mission'):
+                continue
+            phases = [before, enhanced, after]
+        for phase in phases:
+            reprs = set(re.findall(r'^lod actor 0 NOVA \d+ m -> repr (\d)', phase, re.M))
+            c(reprs == {expected}, f'{name} uses representation {expected}', str(reprs))
+
+
+@sequence
 def dos_player_lod_in_ordnance_camera(c):
     """The cockpit uses its own hull. The DOS ordnance camera ranks the player's exterior by distance."""
     select = [(0.15 + 0.25 * i, 0.25 + 0.25 * i, 'enter') for i in range(7)]
@@ -6389,21 +6569,38 @@ def sable_flame_dropship_broadside(c):
 
 @sequence
 def sable_flame_dropship_volley(c):
-    """Both Falcon dropships converge their live energy fire on a stationary player."""
-    for actor in (8, 9):
-        # Hold the escort at its spawn so it cannot intercept the PPC.
-        run = c.run('_%d' % actor, secs=42, throttle=0, mission='SABLSCN1', nostart=True, dos_look=True,
-                    env={'MW2_TEST_AIM': '%d,17000,0' % actor, 'MW2_TEST_PASSIVE': '1', 'MW2_AI_AIM_TRACE': '1',
-                         'MW2_TEST_HOLD_ACTOR': '5'})
-        rays = re.findall(r'^aiaim [\d.]+ actor %d w (\d+) hit 1 dist (\d+) range \d+ conv (\d+) '
-                          r'eye \S+ (\d+) .*? pitch ([-\d.]+)$' % actor, run.out, re.M)
-        c(any(w == '21' and 14000 <= int(d) <= 16000 and d == conv and y == '2300' and -6.65 < float(p) < -6.35
-              for w, d, conv, y, p in rays), 'dropship %d converges PPC fire from its raised eye' % actor,
-          str(rays[:4]))
-        hits = re.findall(r'^plhit [\d.]+ from %d w (\d+) group \d+ right \S+ up (\d+)' % actor, run.out, re.M)
-        c(any(w == '21' and 575 <= int(y) <= 725 for w, y in hits) and
-          sum(w == '25' and 600 <= int(y) <= 800 for w, y in hits) >= 3,
-          'dropship %d lands PPC and laser hits near cockpit height' % actor, str(hits[:8]))
+    """Replay the original DOS turret's PPC launch and first two laser hits."""
+    frames = ' '.join(map(str, range(168, 3949, 14)))
+    place = (1498 - 21) / 182
+    run = c.run(secs=21.6, throttle=0, mission='SABLSCN1', dos_look=True,
+                mech='maddog/mdg00std', size='640x480', dump='/0.001',
+                env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_TEST_PLACE_PLAYER': f'{place:.5f}:22621:150099',
+                     'SDL_AUDIODRIVER': 'none', 'MW2_AI_AIM_TRACE': '1'})
+    rays = re.findall(r'^aiaim ([\d.]+) actor 9 w (\d+) hit (\d+) dist \d+ range \d+ conv (\d+) '
+                      r'eye (-?\d+ -?\d+ -?\d+) yaw ([-\d.]+) body [-\d.]+ pitch ([-\d.]+)$', run.out, re.M)
+    c(rays[:3] == [
+        ('17.77', '21', '0', '50000', '25844 2300 174510', '-169.47', '-4.15'),
+        ('18.46', '25', '1', '23778', '25844 2300 174510', '-171.25', '-4.19'),
+        ('18.77', '25', '1', '23783', '25844 2300 174510', '-171.65', '-4.20'),
+    ], 'PPC and laser launches use the original eye, servo angles and range', str(rays[:3]))
+    hits = re.findall(r'^plhit ([\d.]+) from 9 w 25 group (\d+) right -?\d+ up (\d+)', run.out, re.M)
+    c(hits[:2] == [('18.92', '6', '451'), ('19.23', '6', '446')],
+      'the first lasers hit the original left-arm hitbox at ticks 3444 and 3500', str(hits[:2]))
+    c([time for time, *_ in rays[3:5]] == ['20.77', '21.08'],
+      'the next volley keeps the DOS timing after the PPC strikes the ground', str(rays[3:5]))
+    cameras = {round(s['now'] * 182 / 1000): (s['cam_x'], s['cam_y'], s['cam_z'], s['jolt']) for s in run.states}
+    expected = {
+        3444: (22765, 931, 149978, 0.0),
+        3458: (22766, 931, 149987, 1.70),
+        3472: (22766, 931, 149992, 2.74),
+        3486: (22766, 931, 149992, 2.74),
+        3500: (22766, 931, 149988, 1.98),
+        3570: (22766, 931, 149977, -0.40),
+        3626: (22766, 931, 149977, -0.09),
+        3640: (22765, 931, 149978, 0.0),
+    }
+    actual = {tick: cameras.get(tick) for tick in expected}
+    c(actual == expected, 'the cockpit reproduces the first laser hit’s DOS camera motion', str(actual))
 
 
 @sequence
@@ -9136,16 +9333,51 @@ def dos_native_chase_clipping(c):
 
 @sequence
 def dos_scenery_draws_selected_detail(c):
-    """Silver Staff's Chemical Plant draws its second model beyond the 170 m detail boundary."""
+    """Silver Staff's Chemical Plant switches to its first model just inside 170 m."""
     r = c.run(secs=0.37, nostart=True, size='640x480', dos_look=True, mission='SILVSCN1',
               throttle=0, twist=0, env={'MW2_START': '-1315,-19500', 'MW2_START_HEADING': 0,
                                         'MW2_TEST_SKY_STILL': '1', 'MW2_NO_FAR_CULL': '1'})
     path = r.shots['final']
-    box = (265 / 640, 297 / 480, 577 / 640, 338 / 480)
+    # Measure the ground exposed along the plant's silhouette. The lighting
+    # ramp can give either model the same shade on some faces.
+    box = (265 / 640, 297 / 480, 378 / 640, 338 / 480)
     ground = count_px(path, lambda red, green, blue: (red == 28) & (green == 28) & (blue == 4), box)
-    detail = count_px(path, lambda red, green, blue: (red == 40) & (green == 28) & (blue == 20), box)
-    c(ground > 8000 and 0 <= detail < 150, 'camera sees the plant with its reduced silhouette',
-      '%d ground pixels and %d pixels with the near-model shade' % (ground, detail))
+    c(2350 < ground < 2600, 'camera sees the plant with its reduced silhouette', '%d ground pixels' % ground)
+
+    # The DOS sight sits 188 cm behind the Mad Dog. The three matching plant
+    # parts have centre Z=2401, so these starts put them at 17000 and 16999 cm.
+    import numpy as np
+    images = []
+    for z in (-14411, -14410):
+        edge = c.run(f'_{z}', secs=0.37, nostart=True, size='640x480', dos_look=True, mission='SILVSCN1',
+                     mech='maddog/mdg00std', throttle=0, twist=0,
+                     env={'MW2_START': f'-1315,{z},0', 'MW2_START_HEADING': 0,
+                          'MW2_TEST_SKY_STILL': '1', 'MW2_RENDER': '640x480'})
+        w, h, pixels = ppm(edge.shots['final'])
+        images.append(np.frombuffer(pixels, dtype=np.uint8).reshape(h, w, 3)[233:259, 248:360])
+    changed = np.count_nonzero((images[0] != images[1]).any(axis=2))
+    c(changed > 700, 'the full plant silhouette returns one centimetre inside the DOS threshold',
+      f'{changed} changed pixels')
+
+
+@sequence
+def dos_umber_wall_mountain_detail(c):
+    """Umber Wall's opening view uses the 54-face mountain mesh from the DOS capture."""
+    tick = 812
+    frames = ' '.join(map(str, range(168, tick + 43, 14)))
+    run = c.run(secs=5, throttle=0, mission='UMBESCN1', dos_look=True, size='640x480',
+                shots=[((tick - 21) / 182, 'mountain')], env={'MW2_TEST_FRAME_TICKS': frames})
+    box = (16 / 640, 240 / 480, 32 / 640, 256 / 480)
+    # Count both adjacent shades so texture sampling at the edge does not
+    # change the result when the correct mesh fills the patch.
+    shade = count_px(run.shots['mountain'], lambda r, g, b:
+                     (((r == 117) & (g == 32)) | ((r == 125) & (g == 36))) & (b >= 24) & (b <= 26), box)
+    c(shade > 190, 'the mountain slope fills the original raster patch', '%d matching shade pixels' % shade)
+    w, _, pixels = ppm(run.shots['mountain'])
+    start = (200 * w + 99) * 3
+    # Sample the texel boundary on a scanline clipped at the viewport edge.
+    c(pixels[start:start + 21] == bytes((138, 40, 28)) + bytes((125, 36, 24)) * 6,
+      'the mountain texel boundary matches the DOS scanline')
 
 
 @sequence
@@ -9782,8 +10014,11 @@ def external_orbit_tracks_the_rendered_gait(c):
         return
     eyes = [s['orbit_eye_y'] for s in running]
     c(max(eyes) - min(eyes) > 80, 'the running gait still bobs', str((min(eyes), max(eyes))))
-    offset = max(abs(s['cam_y'] - s['orbit_eye_y'] - float(s['orb'].split(',')[1])) for s in running)
-    c(offset <= 3, 'the camera follows the rendered gait with a steady relative height', str(offset))
+    offsets = {s['cam_y'] - s['orbit_eye_y'] for s in running}
+    height = float(running[-1]['orb'].split(',')[1])
+    # DOS truncates each 127-tick servo step. At 24 Hz an 8-tick step can leave a 15 cm remainder.
+    c(len(offsets) == 1 and abs(next(iter(offsets)) - height) <= 15,
+      'the camera follows the rendered gait with a steady relative height', str(offsets))
 
 
 @sequence
@@ -10067,6 +10302,128 @@ def silver_staff_native_wall_and_formation(c):
     aim = samples.get(16921, {})
     c((aim.get('w_goal_x'), aim.get('w_goal_z'), aim.get('w_hd')) == (124711, -23215, 145.0),
       'the new waypoint brings its legs into the DOS firing cone', str(aim))
+
+
+@sequence
+def silver_staff_native_player_wall_jolt(c):
+    """The cockpit holds its last position on contact, then settles as the mech keeps pushing."""
+    ticks = ' '.join(map(str, range(168, 2521, 14)))
+    setup = dict(secs=13.8, mission='SILVSCN1', dos_look=True, mech='maddog/mdg00std',
+                 size='640x480', dump='/0.001',
+                 env={'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'none',
+                      'MW2_START': '-1315,-7000', 'MW2_START_HEADING': 0, 'MW2_RENDER': '640x480'})
+    run = c.run(keys=[(1771 / 182, '0')], **setup)
+    frames = {round(s['now'] * 182 / 1000): s for s in run.states}
+    expected = [
+        (1170, -2935, 0.0), (1170, -2934, 0.0), (1085, -2886, 1.96),
+        (1041, -2895, 1.96), (1077, -2890, 1.26), (1113, -2910, 0.67),
+        (1151, -2906, 0.18), (1170, -2922, -0.24), (1191, -2912, -0.60),
+        (1214, -2923, -0.90), (1240, -2912, -0.90), (1242, -2922, -0.55),
+        (1161, -2904, -0.33), (1081, -2908, -0.20), (997, -2889, 0.0),
+    ]
+    actual = [tuple(frames.get(t, {}).get(k) for k in ('cam_x', 'cam_y', 'cam_z', 'jolt'))
+              for t in range(2240, 2437, 14)]
+    c(actual == [(-1315, *frame) for frame in expected],
+      'the wall jolt matches the native camera through all three phases and clears on tick 2436', str(actual))
+    run = c.run('_orbit', keys=[(1771 / 182, '0'), (2107 / 182, 'c'), (2317 / 182, 'c')], **setup)
+    frames = {round(s['now'] * 182 / 1000): s for s in run.states}
+    orbit_contact = frames.get(2254, {})
+    c((orbit_contact.get('camode'), orbit_contact.get('z'), orbit_contact.get('jolt')) == (1, -2751, 0.0),
+      'the wall contact in orbit leaves the cockpit jolt inactive')
+    orbit = [(999, -4384, 0.00), (1088, -4434, 2.85), (1174, -4453, 1.83),
+             (1255, -4445, 0.00), (1291, -4408, -2.81), (1344, -4350, -4.35),
+             (1395, -4275, -5.52), (1443, -4187, -6.46), (1399, -4082, -8.73),
+             (1354, -4130, -10.83), (1306, -4139, -12.03), (1274, -4186, -12.70),
+             (1326, -4212, -11.69), (1377, -4258, -11.23), (1428, -4275, -10.94)]
+    sampled = [frames.get(t, {}) for t in range(2128, 2325, 14)]
+    differences = [
+        (abs(s.get('cam_x', math.inf) + 1315), abs(s.get('cam_y', math.inf) - y),
+         abs(s.get('cam_z', math.inf) - z), abs(s.get('campitch', math.inf) - pitch))
+        for s, (y, z, pitch) in zip(sampled, orbit)
+    ]
+    c(all(dx <= 1 and dy == 0 and dz <= 1 and dp <= 0.05 for dx, dy, dz, dp in differences),
+      'the orbit camera follows the native integer position and pitch servos', str(differences))
+    expected = [(1149, -2921, 0.0), (1149, -2910, 0.0), (1183, -2911, 1.96),
+                (1209, -2900, 1.96), (1219, -2914, 1.26), (1143, -2898, 0.67),
+                (1066, -2904, 0.18), (988, -2889, -0.24), (983, -2900, -0.60),
+                (1038, -2898, -0.90), (1093, -2917, -0.90), (1142, -2912, -0.55), (1166, -2923, -0.33)]
+    actual = [tuple(frames.get(t, {}).get(k) for k in ('camode', 'cam_y', 'cam_z', 'jolt'))
+              for t in range(2338, 2507, 14)]
+    c(actual == [(0, *frame) for frame in expected],
+      'the first sustained contact after returning to the cockpit starts the jolt on tick 2352', str(actual))
+
+
+@sequence
+def silver_staff_native_orbit_controls(c):
+    """The orbit closes to its native limit and pans around the running mech."""
+    ticks = ' '.join(map(str, range(168, 2941, 14)))
+    run = c.run(secs=16.1, keys=[(1771 / 182, '0'), (2219 / 182, 'c')], mission='SILVSCN1',
+                dos_look=True, mech='maddog/mdg00std', size='640x480', dump='/0.001',
+                hold=[(2450 / 182, 2520 / 182, 'z'), (2534 / 182, 2660 / 182, 'kp7')],
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'none',
+                     'MW2_START': '-1315,-7000', 'MW2_START_HEADING': 0, 'MW2_RENDER': '640x480'})
+    frames = {round(s['now'] * 182 / 1000): s for s in run.states}
+    expected = {
+        2240: (-1315, 1232, -3104, 0.0, 0.00, '1500,375,0.0'),
+        2254: (-1315, 1205, -3302, 0.0, -13.65, '1500,375,0.0'),
+        2464: (-1315, 1368, -4298, 0.0, -12.77, '1477,375,0.0'),
+        2478: (-1315, 1428, -4317, 0.0, -12.07, '1408,375,0.0'),
+        2492: (-1315, 1480, -4289, 0.0, -11.77, '1248,375,0.0'),
+        2506: (-1315, 1507, -4238, 0.0, -12.16, '971,375,0.0'),
+        2520: (-1315, 1534, -4139, 0.0, -12.60, '750,375,0.0'),
+        2548: (-1315, 1579, -4004, 0.0, -14.29, '750,375,-0.1'),
+        2576: (-1317, 1451, -3895, 0.0, -18.62, '750,375,-1.2'),
+        2604: (-1334, 1359, -3816, 0.2, -20.74, '750,375,-6.5'),
+        2618: (-1355, 1406, -3805, 0.6, -20.01, '750,375,-12.0'),
+        2660: (-1456, 1510, -3726, 4.2, -20.73, '750,375,-28.6'),
+        2730: (-1578, 1471, -3638, 15.2, -26.19, '750,375,-28.6'),
+        2884: (-1657, 1526, -3575, 25.9, -26.61, '750,375,-28.6'),
+    }
+    keys = ('cam_x', 'cam_y', 'cam_z', 'cam_yaw', 'campitch', 'orb')
+    diffs = {}
+    for tick, native in expected.items():
+        actual = tuple(frames.get(tick, {}).get(k) for k in keys)
+        if actual != native:
+            diffs[tick] = (native, actual)
+    c(not diffs, 'orbit controls and camera match the capture through zoom, pan and release', str(diffs))
+
+
+@sequence
+def tnj1_native_side_contact_jolt(c):
+    """A side-on hit triggers a DOS jolt each time the mech rebounds and closes again."""
+    ticks = ' '.join(map(str, range(168, 2451, 14)))
+    run = c.run(secs=13.5, keys=[(1771 / 182, '0')], mission='TNJ1SCN1', dos_look=True,
+                size='640x480', dump='/0.001',
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'dummy',
+                     'MW2_SFX_LOG': '1', 'MW2_SFX_SIMCLOCK': '1',
+                     'MW2_START': '13200,9500', 'MW2_START_HEADING': 90, 'MW2_RENDER': '640x480'})
+    frames = {round(s['now'] * 182 / 1000): s for s in run.states}
+    positions = {2044: 15921, 2058: 15812, 2240: 16498, 2254: 16393, 2436: 17055, 2450: 16950}
+    actual = {t: frames.get(t, {}).get('x') for t in positions}
+    c(actual == positions, 'the three side contacts use the native movement schedule', str(actual))
+    expected_camera = {
+        2044: (16085, 821, 0.00), 2058: (15987, 834, 0.21), 2072: (15879, 838, 0.21),
+        2086: (15770, 794, 0.13), 2100: (15659, 774, 0.07), 2114: (15539, 818, 0.02),
+        2128: (15478, 832, -0.03), 2142: (15515, 839, -0.06), 2156: (15608, 842, -0.10),
+        2170: (15745, 793, -0.10), 2184: (15909, 780, -0.06), 2198: (16085, 821, -0.04),
+        2212: (16280, 834, -0.02), 2240: (16664, 835, 0.00), 2254: (16570, 801, 0.21),
+        2268: (16466, 792, 0.21), 2282: (16349, 835, 0.14), 2296: (16239, 839, 0.07),
+        2310: (16139, 841, 0.02), 2324: (16085, 843, -0.03), 2338: (16120, 794, -0.07),
+        2352: (16216, 780, -0.10), 2366: (16346, 820, -0.10), 2380: (16509, 833, -0.06),
+        2394: (16698, 833, -0.04), 2408: (16897, 834, -0.02), 2436: (17216, 816, 0.00),
+        2450: (17114, 860, 0.23),
+    }
+    diffs = {}
+    for tick, (x, y, pitch) in expected_camera.items():
+        native = (x, y, 9492, pitch)
+        actual = tuple(frames.get(tick, {}).get(k) for k in ('cam_x', 'cam_y', 'cam_z', 'jolt'))
+        if actual != native:
+            diffs[tick] = (native, actual)
+    c(not diffs, 'all three contact jolts match the native camera position and pitch', str(diffs))
+    c(all(frames.get(t, {}).get('jolt') == 0.0 for t in (2226, 2422)),
+      'the camera resets between side contacts')
+    cues = re.findall(r'^SFXLOG (\d+\.\d+) snd 240 ', run.out, re.M)
+    c(cues == ['11.154', '12.231', '13.308'], 'each rebound plays the native collision cue once', str(cues))
 
 
 @sequence
@@ -10414,6 +10771,15 @@ def dos_native_opening_landings(c):
     c(touch.get('y') == 0 and touch.get('vy', 0) < -15 and touch.get('lvy') == 0 and impact.get('lvy', 0) < -15,
       'reaching ground height keeps downward velocity until the recorded impact update',
       str((touch.get('y'), touch.get('vy'), touch.get('lvy'), impact.get('lvy'))))
+    run = c.run('_silver_staff', secs=5.1, throttle=0, twist=0, mission='SILVSCN1', dos_look=True,
+                mech='maddog/mdg00std', size='640x480', dump='/0.001', env=env)
+    cameras = {round(s['now'] * 182 / 1000): (s['cam_y'], s['jolt']) for s in run.states}
+    expected = {
+        728: (931, 0.0), 742: (922, 11.67), 756: (922, 11.67),
+        826: (933, -3.55), 854: (934, -5.33), 896: (933, -1.22), 910: (931, 0.0),
+    }
+    actual = {tick: cameras.get(tick) for tick in expected}
+    c(actual == expected, 'the Silver Staff landing jolt counts the original landing frame', str(actual))
 
 
 @sequence
@@ -10628,6 +10994,27 @@ def nova_native_player_jet_cadence(c):
     expected = {1876: 0, 1890: 6, 1904: 25, 2100: 843, 2240: 1282, 2800: 0}
     actual = {tick: state['y'] for state in run.states if (tick := state['now'] * 182 // 1000) in expected}
     c(actual == expected, 'the rise, coast and landing match the original height checkpoints', str(actual))
+
+    run = c.run('_aim', secs=2800 / 182 + 0.01, throttle=0, twist=0, mission='BRONSCN1', dos_look=True,
+                mech='nova/nva00std', size='640x480', dump='/0.001',
+                hold=[(1869 / 182, 2093 / 182, 'j'), (2464 / 182, 2618 / 182, 'up')],
+                env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, ticks)), 'SDL_AUDIODRIVER': 'none'})
+    frames = {round(s['now'] * 182 / 1000): s for s in run.states}
+    expected_camera = {
+        2576: (-104183, 647, -23166, -7.95), 2590: (-104184, 628, -23166, -21.91),
+        2604: (-104186, 616, -23167, -24.51), 2618: (-104188, 606, -23169, -23.26),
+        2632: (-104190, 600, -23170, -21.53), 2646: (-104192, 597, -23170, -19.66),
+        2660: (-104192, 596, -23171, -17.82), 2674: (-104193, 596, -23171, -16.12),
+        2688: (-104193, 596, -23171, -14.58), 2702: (-104193, 596, -23171, -14.73),
+        2716: (-104193, 594, -23171, -16.90), 2730: (-104193, 594, -23172, -18.22),
+        2744: (-104193, 594, -23172, -19.03),
+    }
+    diffs = {}
+    for tick, native in expected_camera.items():
+        actual = tuple(frames.get(tick, {}).get(k) for k in ('cam_x', 'cam_y', 'cam_z', 'campitch'))
+        if actual != native:
+            diffs[tick] = (native, actual)
+    c(not diffs, 'the Nova combines torso tilt and landing jolt at the native camera positions', str(diffs))
 
 
 @sequence

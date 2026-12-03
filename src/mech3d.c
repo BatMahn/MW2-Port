@@ -1032,13 +1032,15 @@ void mech3d_dos_anim_step(const mech3d *m, const anim_set *anim, anim_player *pl
 
 static void solve_nodes(const mech3d *m, const anim_set *anim, float t,
                         float wrot[MECH3D_MAX_NODES][9], float wpos[MECH3D_MAX_NODES][3],
-                        int done[MECH3D_MAX_NODES], dos_matrix *fixed_out)
+                        int done[MECH3D_MAX_NODES], dos_matrix *fixed_out, int before_controller)
 {
     float hr[9];
     dos_matrix scratch[MECH3D_MAX_NODES], root;
     dos_matrix *world = fixed_out ? fixed_out : scratch;
     const int fixed = mech3d_dos_hips;
-    const int dos_hips = fixed && m->bind_count > 0 && m->centre_h > 0;
+    /* DOS places the first articulated node at the controller centre. Turret
+     * rigs use this placement even when they have no animation bindings. */
+    const int dos_hips = fixed && (m->bind_count > 0 || m->unit_class == 3) && m->centre_h > 0;
     static const float I[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     if (fixed) {
         root = dos_matrix_rotation(0, dos_pose_angle(m->heading), 0);
@@ -1116,6 +1118,20 @@ static void solve_nodes(const mech3d *m, const anim_set *anim, float t,
                         mat3_mul(lrot, lrot, tmp);
                     }
                 }
+                if (fixed && before_controller && (torso || weapon) && m->pose_dos && m->pose_dos->dos_applied) {
+                    /* The animation tasks rotate the last controller pose before movement.
+                     * The controller overwrites those rotations later in the frame. */
+                    for (int k = m->bind_count - 1; k >= 0; k--) {
+                        int tr = m->bind_track[k];
+                        if (m->bind_node[k] != m->skel_index[i] || tr < 0 || tr >= anim->track_count) continue;
+                        int type = anim->tracks[tr].type;
+                        if (type <= 2) continue;
+                        int32_t step = m->pose_dos->dos_step[tr];
+                        dos_matrix axis = dos_matrix_rotation(type == 3 ? step : 0, type == 4 ? step : 0,
+                                                              type >= 5 ? step : 0);
+                        local = dos_matrix_compose(&local, &axis);
+                    }
+                }
             }
             if (fixed) {
                 for (int k = 0; k < 3; k++) local.p[k] = (int32_t)floorf(lpos[k] + 0.5f);
@@ -1147,7 +1163,7 @@ static void mounts_local(mech3d *m)
     int done[MECH3D_MAX_NODES], k, q;
     tmp.origin[0] = tmp.origin[1] = tmp.origin[2] = 0;
     tmp.heading = 0; tmp.twist = 0;
-    solve_nodes(&tmp, NULL, 0, wrot, wpos, done, NULL);
+    solve_nodes(&tmp, NULL, 0, wrot, wpos, done, NULL, 0);
     m->mount_local_ok = 0;
     for (k = 0; k < m->skel_count; k++)
         for (q = 0; q < 8; q++)
@@ -1181,7 +1197,7 @@ int mech3d_group_point(const mech3d *m, int group, const float origin[3], float 
     }
     tmp.origin[0] = tmp.origin[1] = tmp.origin[2] = 0;
     tmp.heading = 0;
-    solve_nodes(&tmp, (const anim_set *)m->pose_anim, m->pose_t, wrot, wpos, done, NULL);
+    solve_nodes(&tmp, (const anim_set *)m->pose_anim, m->pose_t, wrot, wpos, done, NULL, 0);
     for (k = 0; k < m->skel_count; k++) {
         const float *l = lw, *R = wrot[k];
         if (m->skel_index[k] != node || !done[k]) continue;
@@ -1237,7 +1253,7 @@ void mech3d_pose(mech3d *m, const anim_set *anim, float t)
     float wrot[MECH3D_MAX_NODES][9], wpos[MECH3D_MAX_NODES][3];
     int done[MECH3D_MAX_NODES], i, k;
     dos_matrix fixed[MECH3D_MAX_NODES];
-    solve_nodes(m, anim, t, wrot, wpos, done, fixed);
+    solve_nodes(m, anim, t, wrot, wpos, done, fixed, 0);
     m->pose_anim = anim; m->pose_t = t;
     m->eye_ok = 0;
     m->mount_ok = 0;
@@ -1274,6 +1290,27 @@ void mech3d_pose(mech3d *m, const anim_set *anim, float t)
     }
 }
 
+int mech3d_dos_pre_move_eye(const mech3d *m, const int32_t origin[3],
+                           float heading, float twist, float tilt, float pitch, float eye[3])
+{
+    mech3d pose = *m;
+    float wrot[MECH3D_MAX_NODES][9], wpos[MECH3D_MAX_NODES][3];
+    int done[MECH3D_MAX_NODES];
+    if (m->eye_node < 0) return -1;
+    memcpy(pose.origin, origin, sizeof pose.origin);
+    pose.heading = heading;
+    pose.twist = twist;
+    pose.tilt = tilt;
+    pose.pitch = pitch;
+    solve_nodes(&pose, (const anim_set *)m->pose_anim, m->pose_t, wrot, wpos, done, NULL, 1);
+    for (int i = 0; i < m->skel_count; i++) {
+        if (m->skel_index[i] != m->eye_node || !done[i]) continue;
+        memcpy(eye, wpos[i], sizeof wpos[i]);
+        return 0;
+    }
+    return -1;
+}
+
 void mech3d_pose_like(mech3d *m, const mech3d *base)
 {
     memcpy(m->origin, base->origin, sizeof m->origin);
@@ -1298,8 +1335,8 @@ float mech3d_stride(const mech3d *m, const anim_set *anim, int first, int count)
     tmp.pose_off = NULL;
     for (k = first; k < first + count; k++) {
         int low = -1;
-        solve_nodes(&tmp, anim, (float)k, wrot, a, da, NULL);
-        solve_nodes(&tmp, anim, (float)k + 1.0f, wrot, b, db, NULL);
+        solve_nodes(&tmp, anim, (float)k, wrot, a, da, NULL, 0);
+        solve_nodes(&tmp, anim, (float)k + 1.0f, wrot, b, db, NULL, 0);
         for (i = 0; i < tmp.skel_count; i++) {
             int bound = 0, j;
             for (j = 0; j < tmp.bind_count; j++) if (tmp.bind_node[j] == tmp.skel_index[i]) bound = 1;
@@ -1892,16 +1929,17 @@ static void wp_place_parts(world3d_paths *P, mech3d *world, int only_rec, int on
  * show: Wolf 3's cars carry their headlight beam (colour 0x1170) and underside at height 0, in the road, and their
  * yellow headlamps (0x0030) about a centimetre in front of the nose. In a depth buffer the road hid the beam and the
  * nose fought the lamps, a lamp sinking into the car from some angles (user report, 1.1.37). Here (once per model):
- * the vertices at height 0 or below go 8 cm up (over the roads' 4), and a polygon lying within 3 cm of another face of the model, over it,
+ * surface vertices at height 0 or below go 8 cm up (over the roads' 4). A polygon lying within 3 cm of another face of the model, over it,
  * comes 3 cm out along that face's outward normal. */
 static void vehicle_decals(wtb_object *o)
 {
+    enum { DECAL_OFFSET = 1, SURFACE_VERTEX = 2 };
     static const wtb_object *done[256];
     static int nd;
     float ctr[3] = {0, 0, 0};
     unsigned char *mv;
     int i, k, j, e, c;
-    if (!o || o->vert_count <= 0) return;
+    if (!o || o->vert_count < 3) return;
     for (i = 0; i < nd; i++) if (done[i] == o) return;
     if (nd < 256) done[nd++] = o;
     if (!(mv = calloc((size_t)o->vert_count, 1))) return;
@@ -1911,7 +1949,13 @@ static void vehicle_decals(wtb_object *o)
         const wtb_poly *P = &o->polys[i];
         float pc[3] = {0, 0, 0};
         if (P->n < 3) continue;
-        for (e = 0; e < P->n; e++) { pc[0] += (float)o->verts[P->idx[e]].x; pc[1] += (float)o->verts[P->idx[e]].y; pc[2] += (float)o->verts[P->idx[e]].z; }
+        for (e = 0; e < P->n; e++) {
+            const int ix = P->idx[e];
+            mv[ix] |= SURFACE_VERTEX;
+            pc[0] += (float)o->verts[ix].x;
+            pc[1] += (float)o->verts[ix].y;
+            pc[2] += (float)o->verts[ix].z;
+        }
         for (c = 0; c < 3; c++) pc[c] /= (float)P->n;
         for (k = 0; k < o->poly_count; k++) {
             const wtb_poly *Q = &o->polys[k];
@@ -1944,16 +1988,17 @@ static void vehicle_decals(wtb_object *o)
             off = (qc[0] - ctr[0]) * nq[0] + (qc[1] - ctr[1]) * nq[1] + (qc[2] - ctr[2]) * nq[2] < 0 ? -3.0f : 3.0f;
             for (e = 0; e < P->n; e++) {
                 wtb_vertex *w = &o->verts[P->idx[e]];
-                if (mv[P->idx[e]] & 1) continue;
-                mv[P->idx[e]] |= 1;
+                if (mv[P->idx[e]] & DECAL_OFFSET) continue;
+                mv[P->idx[e]] |= DECAL_OFFSET;
                 w->x += (int32_t)lrintf(nq[0] * off); w->y += (int32_t)lrintf(nq[1] * off); w->z += (int32_t)lrintf(nq[2] * off);
             }
             break;
         }
     }
-    /* 8 cm: above the roads (S_BSTRTE ...), which the ground-plane rule lifts 4 cm - level with them, the beam fought the
-     * road (user report, 1.1.42: the headlight beam dithered into the road) */
-    for (j = 0; j < o->vert_count; j++) if (o->verts[j].y <= 0) o->verts[j].y += 8;
+    /* Lift only surfaces above the roads, which the ground-plane rule lifts 4 cm.
+     * Standalone point polygons such as DropShip running lights keep their authored positions. */
+    for (j = 0; j < o->vert_count; j++)
+        if ((mv[j] & SURFACE_VERTEX) && o->verts[j].y <= 0) o->verts[j].y += 8;
     free(mv);
 }
 

@@ -52,9 +52,14 @@ recorded.
   per pixel pair, the dither's 0x7fff on the pixels with k + r even - each row's runs of one index pair go out as
   quads textured with a 2 x 256 "palette pair" texture (row n: colours n and n + 1) whose s coordinate is window
   x + y + phase, so the checkerboard comes from the texture (no stipple, no state change: the flat colours share the
-  batch). A polygon crossing the near plane (and the smooth option) is cut along the shade's iso-lines in screen space
-  instead, its checkerboard through complementary `glPolygonStipple` patterns in row bands of one phase. The horizon
-  band (0x3c000) the same way.
+  batch). The cockpit clips at the DOS 32 cm plane and applies the polygon's shade level to the clipped vertex colours.
+  The exact renderer measures light from the first polygon corner using the DOS reduced-precision length.
+  At the original raster sizes, textured polygons also use one-pixel spans. Type 5 advances perspective UV in
+  16-pixel blocks. Type 6 steps unweighted UV after clipping the polygon. Type 7 steps across the original row
+  before clipping it to the viewport, preserving texel placement where terrain extends off screen.
+  The smooth option and polygons that fall back to GL clipping use shade iso-lines in screen space and complementary
+  `glPolygonStipple` patterns. The banded horizon (0x3c000) uses the original
+  fixed-point shade step and batches runs of equal rows through the palette-pair texture.
 - **Wireframe** (image enhancement): the insides black (pushed back with a polygon offset), each edge as the shader has
   it - the band of the triangle within |n.x| + |n.y| pixels of the edge (`bary / fwidth(bary) <= 1`), cut in screen
   space; `GL_LINES` (2 px) for a triangle that crosses the near plane.

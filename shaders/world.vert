@@ -21,8 +21,117 @@ layout(location = 6) in vec4 a_sphere;
 layout(location = 7) in vec4 a_tic;
 #define VARY out
 V_LOCATIONS
+#if DOS_LOOK
+VLOC(13) flat out ivec4 v_dos_corners[3];
+#endif
 
 #if DOS_LOOK
+#define DOS_TEXTURE_VERTEX
+#include "dos_texture.glsl"
+
+uvec2 dos_light_product(int x, int y) {
+  uvec2 product = dos_product(uint(abs(x)), uint(abs(y)));
+  if ((x < 0) != (y < 0)) {
+    product.y = ~product.y + uint(product.x == 0u);
+    product.x = 0u - product.x;
+  }
+  return product;
+}
+
+// MW2.EXE 0x3e086. Keep the dot product in two 32-bit words so this also
+// works on backends without 64-bit shader integers.
+float dos_polygon_light(vec3 position, vec3 normal) {
+  float normal_length = length(normal);
+  if (normal_length == 0.0) return 127.0;
+  vec3 point = u_dos_dir != 0 ? vec3(0.0) : position;
+  ivec3 delta = ivec3(sign(u_dos_lpos) * floor(abs(u_dos_lpos) + 0.5)) -
+                ivec3(sign(point) * floor(abs(point) + 0.5));
+  uvec3 magnitude = uvec3(abs(delta));
+  uint bits = magnitude.x | magnitude.y | magnitude.z;
+  if (bits == 0u) return 127.0;
+  int shift = findMSB(bits) - 7;
+  uvec3 scaled = shift < 0 ? magnitude << -shift : magnitude >> shift;
+  uvec3 squared = scaled * scaled;
+  int divisor = int(sqrt(float((squared.x + squared.y + squared.z) >> 8)) * 1024.0);
+  vec3 unit_fixed = normal / normal_length * -536870912.0;
+  ivec3 fixed_normal = ivec3(sign(unit_fixed) * floor(abs(unit_fixed) + 0.5));
+  uint low = 0u;
+  uint high = 0u;
+  for (int axis = 0; axis < 3; axis++) {
+    uvec2 product = dos_light_product(delta[axis], fixed_normal[axis]);
+    uint next_low = low + product.x;
+    high += product.y + uint(next_low < low);
+    low = next_low;
+  }
+  int scale = 16 + shift;
+  int numerator = scale < 32 ? int((high << (32 - scale)) | (low >> scale)) : int(high) >> (scale - 32);
+  return float(numerator / divisor);
+}
+
+vec4 dos_cockpit_span_position(vec2 screen[20], int n, bool quad, int triangle, int vertex) {
+  // Clip the projected polygon to the viewport before bounding the spans.
+  // Without this, a strut crossing the near plane can cover half the screen.
+  vec2 half_view = 0.5 * u_vp;
+  vec2 poly[24], clipped[24];
+  for (int i = 0; i < n; i++) poly[i] = screen[i];
+  for (int side = 0; side < 4; side++) {
+    if (n < 2) return vec4(2.0, 2.0, 2.0, 1.0);
+    int axis = side >> 1;
+    float sign = (side & 1) == 0 ? 1.0 : -1.0;
+    float boundary = half_view[axis] + 2.0;
+    int count = 0;
+    vec2 a = poly[n - 1];
+    float da = boundary - sign * a[axis];
+    for (int i = 0; i < n; i++) {
+      if (count > 22) {
+        // Preserve coverage if a nonconvex face exceeds the clip workspace.
+        vec2 p = vec2(-1.0);
+        if (vertex == 1) p.x = 3.0;
+        if (vertex == 2) p.y = 3.0;
+        return vec4(p, 0.0, 1.0);
+      }
+      vec2 b = poly[i];
+      float db = boundary - sign * b[axis];
+      if ((da >= 0.0) != (db >= 0.0)) clipped[count++] = mix(a, b, da / (da - db));
+      if (db >= 0.0) clipped[count++] = b;
+      a = b;
+      da = db;
+    }
+    n = count;
+    for (int i = 0; i < n; i++) poly[i] = clipped[i];
+  }
+  if (n < 2) return vec4(2.0, 2.0, 2.0, 1.0);
+
+  // Align the bounds with the long edge to keep thin diagonal struts cheap.
+  vec2 axis = vec2(1.0, 0.0);
+  float length2 = 0.0;
+  for (int i = 1; i < n; i++) {
+    vec2 d = poly[i] - poly[0];
+    float d2 = dot(d, d);
+    if (d2 > length2) { length2 = d2; axis = d; }
+  }
+  if (length2 > 0.0) axis *= inversesqrt(length2);
+  vec2 across = vec2(-axis.y, axis.x);
+  vec2 low = vec2(dot(poly[0], axis), dot(poly[0], across)), high = low;
+  for (int i = 1; i < n; i++) {
+    vec2 q = vec2(dot(poly[i], axis), dot(poly[i], across));
+    low = min(low, q);
+    high = max(high, q);
+  }
+  low -= 2.0;
+  high += 2.0;
+  vec2 p = low;
+  if (quad) {
+    int corner = vertex == 0 ? 0 : vertex + triangle;
+    p.x = corner == 1 || corner == 2 ? high.x : low.x;
+    p.y = corner >= 2 ? high.y : low.y;
+  } else {
+    if (vertex == 1) p.x += 2.0 * (high.x - low.x);
+    if (vertex == 2) p.y += 2.0 * (high.y - low.y);
+  }
+  return vec4((axis * p.x + across * p.y) / half_view, 0.0, 1.0);
+}
+
 vec4 dos_inset_span_position(vec2 screen[20], float depth[20], int n, int vertex) {
   vec2 low = screen[0], high = screen[0];
   int farthest = 0, third = 0;
@@ -103,13 +212,18 @@ void main() {
   // 2 px larger on screen - each vertex pushed out along its two edges' outward normals (miter, at most 8 px) - and the
   // fragment keeps exactly the DOS span's pixels (dos_gouraud).
 #if DOS_LOOK
+  v_cockpit = pit;
+  v_cockpit_count = 0;
+  for (int i = 0; i < 3; i++) v_dos_corners[i] = ivec4(0);
   bool native_pit = u_dos == 2 && pit > 0 && int(a_color.r + 0.5) == 3;
-  int inset_near = u_dos != 0 && u_dos_smooth == 0 ? u_dos_near : 0;
-  float span_selector = inset_near > 0 ? abs(a_texsel) : a_texsel;
+  bool exact_pit = u_dos == 1 && pit > 0 && u_dos_smooth == 0;
+  int near_plane = exact_pit ? DOS_COCKPIT_NEAR : (u_dos != 0 && u_dos_smooth == 0 ? u_dos_near : 0);
+  float span_selector = near_plane > 0 ? abs(a_texsel) : a_texsel;
   if (u_dos != 0 && !native_pit && int(a_color.r + 0.5) == 3 && span_selector > 0.5 && e < 256) {
     int s = int(span_selector + 0.5) - 1, rel = vertex_id - s, t = rel / 3, cn = rel - 3 * t;
     vec2 Q[18]; int n = 0; bool ok = true; vec2 h = 0.5 * u_vp;
     ivec3 cam[18];
+    int raw_colour[18];
     for (int k = 0; k < 16; k++) {
       int b = s + 3 * k;
       for (int c = (k == 0 ? 0 : 1); c < 3; c++) {
@@ -117,8 +231,9 @@ void main() {
         vec4 wp = vec4(dos_vpos(b + c), 1.0);
         ivec3 pcam = dos_camera_point(wp.xyz);
         cam[n] = pcam;
+        if (exact_pit) raw_colour[n] = int((dos_vf(b + c, 6) + dos_vf(b + c, 7)) * 65536.0 + 0.5);
         vec4 q = u_mvp * wp;
-        bool behind = inset_near > 0 ? pcam.z < inset_near : q.z + q.w < 0.0 || q.w <= 0.0;
+        bool behind = near_plane > 0 ? pcam.z < near_plane : q.z + q.w < 0.0 || q.w <= 0.0;
         if (behind) ok = false;
         else { ivec2 sp = dos_screen_point(pcam); Q[n] = vec2(float(sp.x) + 0.5, u_vp.y - float(sp.y) - 0.5) - h; }
         n++;
@@ -126,25 +241,52 @@ void main() {
       if (((int(dos_vf(b, 12) + 0.5) % 32 / 3) & 2) != 0) break;
     }
     int j = cn == 0 ? 0 : t + cn;
-    if (!ok && inset_near > 0) {
-      // One covering triangle lets the fragment stage paint inclusive DOS spans
+    if (exact_pit || (!ok && near_plane > 0)) {
+      // Draw conservative bounds for the fragment stage's inclusive DOS spans,
       // even when the clipped polygon projects to a line.
       vec2 screen[20]; float depth[20]; int m = 0;
-      if (t == 0) for (int i = 0; i <= n && m < 19; i++) {
-        ivec3 a = cam[(i + n - 1) % n], b = cam[i % n];
-        bool a_behind = a.z < inset_near, b_behind = b.z < inset_near;
+      ivec2 corners[20]; int shade[20];
+      if (t == 0 || (exact_pit && t == 1)) for (int i = 0; i <= n && m < 19; i++) {
+        int previous = (i + n - 1) % n, current = i % n;
+        ivec3 a = cam[previous], b = cam[current];
+        bool a_behind = a.z < near_plane, b_behind = b.z < near_plane;
         if (i > 0 && a_behind != b_behind) {
-          ivec2 sp = dos_screen_point(dos_clip_point(a, b, inset_near));
+          ivec2 sp = dos_screen_point(dos_clip_point(a, b, near_plane));
+          if (exact_pit) {
+            int lo = a_behind ? previous : current, hi = a_behind ? current : previous;
+            corners[m] = sp;
+            shade[m] = dos_plane_lerp(raw_colour[lo], raw_colour[hi], near_plane - cam[lo].z, cam[hi].z - cam[lo].z);
+          }
           screen[m] = vec2(float(sp.x) + 0.5, u_vp.y - float(sp.y) - 0.5) - h;
           depth[m++] = -1.0;
         }
         if (i < n && !b_behind) {
           ivec2 sp = dos_screen_point(b);
+          if (exact_pit) {
+            corners[m] = sp;
+            shade[m] = raw_colour[current];
+          }
           screen[m] = vec2(float(sp.x) + 0.5, u_vp.y - float(sp.y) - 0.5) - h;
-          depth[m++] = 1.0 - 2.0 * float(inset_near) / float(b.z);
+          depth[m++] = 1.0 - 2.0 * float(near_plane) / float(b.z);
         }
       }
-      if (m >= 3) gl_Position = dos_inset_span_position(screen, depth, m, cn);
+      // Pass the common case directly to the fragment shader. Larger faces
+      // or coordinates keep the storage-buffer projection path.
+      if (exact_pit && m >= 3 && m <= 6) {
+        v_cockpit_count = m;
+        for (int i = 0; i < m; i++) {
+          ivec2 point = corners[i];
+          if (any(lessThan(point, ivec2(-32768))) || any(greaterThan(point, ivec2(32767)))) {
+            v_cockpit_count = 0;
+            break;
+          }
+          int packed_xy = int((uint(point.x) & 0xffffu) | (uint(point.y) << 16));
+          v_dos_corners[i >> 1][(i & 1) * 2] = packed_xy;
+          v_dos_corners[i >> 1][(i & 1) * 2 + 1] = shade[i];
+        }
+      }
+      if (m >= 3) gl_Position = exact_pit ? dos_cockpit_span_position(screen, m, n > 3, t, cn)
+                                         : dos_inset_span_position(screen, depth, m, cn);
       else gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     } else if (ok && n >= 3 && j < n && gl_Position.w > 0.0) {
       float area = 0.0;
@@ -179,17 +321,26 @@ void main() {
   // starts it (edge bit 4) and on to the one that closes it (bit 2); -1 (the pixel depth) for a vertex not found there
   v_dkey = -1.0;
 #if DOS_LOOK
-  if (u_dos != 0 && u_dos_fogdist > 0.0) {
+  float far_depth = 4.0 * u_far;
+  bool check_far = u_dos != 0 && far_depth > 0.0 && pit == 0 && v_bb == 0 && u_unlit == 0 &&
+                   dos_camz(a_pos) > far_depth;
+  if (u_dos != 0 && (check_far || u_dos_fogdist > 0.0)) {
     int vid = vertex_id, t = vid / 3, k, c;
     if (abs(dos_vf(vid, 0) - a_pos.x) + abs(dos_vf(vid, 2) - a_pos.z) < 0.01) {
       for (k = 0; k < 16 && t > 0; k++) { if (((int(dos_vf(3 * t, 12) + 0.5) % 32 / 3) & 4) != 0) break; t--; }
-      float km = -1e9;
+      float km = -1e9, nearest = 1e9;
       for (k = 0; k < 16; k++) {
         int b = 3 * (t + k);
-        for (c = 0; c < 3; c++) km = max(km, dos_camz(dos_vpos(b + c)));
+        for (c = 0; c < 3; c++) {
+          float z = dos_camz(dos_vpos(b + c));
+          nearest = min(nearest, z);
+          km = max(km, z);
+        }
         if (((int(dos_vf(b, 12) + 0.5) % 32 / 3) & 2) != 0) break;
       }
       v_dkey = km;
+      // MW2.EXE 0x3e1de rejects a polygon only when all its corners exceed the far depth.
+      if (check_far && nearest > far_depth) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     }
   }
 #endif
@@ -197,13 +348,19 @@ void main() {
   // the Titanium vertex fog worked out at the vertex (u_tifog.z = 1: the RENDITION renderer - zredline.dll sends each
   // vertex's fog byte, 0x100056d8, and the Verite iterates it across the polygon, screen-linear INFERRED)
   { float vz = max(-v_viewpos.z, 1.0); v_tivf = 1.0 - (u_tifog.y > 0.0 ? 1.0 - min(1.0, vz / u_tifog.y) : 1.0) * u_tifog.w; }
-  v_normal = nrm; v_uv = a_uv; v_color = a_color; v_texsel = int(floor(a_texsel + 0.5)); v_sph = a_sphere;
+  v_normal = nrm; v_uv = a_uv; v_color = a_color; v_texsel = int(floor(a_texsel + 0.5)); v_sphere_bits = floatBitsToInt(a_sphere);
 #if DOS_LOOK
+  if (u_dos == 1 && pit == 0 && u_dos_smooth == 0 && u_dos_near > 0 && int(a_color.r + 0.5) == 3) {
+    // DOS Gouraud ignores the sphere in the fragment stage. Reuse its flat
+    // varying for the light evaluated at the source polygon's first corner.
+    int first = abs(v_texsel) - 1;
+    v_sphere_bits.w = floatBitsToInt(dos_polygon_light(first >= 0 ? dos_vpos(first) : p, nrm));
+  }
   if (native_pit) {
     // The cockpit can straddle the near plane. Use perspective interpolation
     // so the shades at the new clipped corners stay inside the polygon's ramp.
     v_texsel = 0;
-  } else if (inset_near > 0 && int(a_color.r + 0.5) == 3) {
+  } else if (near_plane > 0 && int(a_color.r + 0.5) == 3) {
     v_texsel = abs(v_texsel);
   } else if (u_dos != 0 && int(a_color.r + 0.5) == 3 && v_texsel < 0) {
     // Clipping can extrapolate screen-linear shades outside the palette.
@@ -219,9 +376,22 @@ void main() {
     }
   }
 #endif
+#if !DOS_LOOK
+  v_cockpit = 0;
+  v_cockpit_count = 0;
+#endif
   v_tic = a_tic.rgb; v_ticm = int(a_tic.a + 0.5); v_gs = a_uv; v_uvl = a_uv;
   int hi = e / 32; e -= hi * 32; int corner = e - 3 * (e / 3);
   v_bary = vec3(corner == 0 ? 1.0 : 0.0, corner == 1 ? 1.0 : 0.0, corner == 2 ? 1.0 : 0.0); v_emask = (e / 3) | (hi << 3);
+#if DOS_LOOK
+  bool affine = v_texsel < 0 && ((-v_texsel) & 4) != 0;
+  bool clipped_affine = v_texsel < 0 && ((-v_texsel) & 8) != 0;
+  if (u_dos == 1 && (affine ? u_dos_near > 0 : u_dos_near >= 321) && pit == 0 && v_bb == 0 && u_unlit == 0 &&
+      u_shadow == 0 && u_wire.a == 0.0 && int(a_color.r + 0.5) == 2 && v_texsel < 0 &&
+      (u_vp == vec2(320, 200) || u_vp == vec2(640, 480) || u_vp == vec2(1024, 768))) {
+    dos_texture_corners(vertex_id, affine ? (clipped_affine ? 6 : 7) : 5);
+  }
+#endif
   // the depth: GL's window z (z / w x 0.5 + 0.5, its viewport transform for the depth range 0..1) times w - SDL_GPU's
   // clip z runs 0..w and its rasterizer divides by w again, giving GL's depth back to within the last bit
   gl_Position.z = (gl_Position.z * (1.0 / gl_Position.w) * 0.5 + 0.5) * gl_Position.w;

@@ -930,7 +930,7 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
     s->player_cockpit = 1;
     {   /* each effect type's card radius (its geometry's +0x40: the farthest vertex, 0x100291fd) for the area damage */
         fx_defs *fd = calloc(1, sizeof *fd);
-        if (fd && fx_load(a, fd) == 0)
+        if (fd && fx_load(a, msim_dos_int ? scene : NULL, fd) == 0)
             for (i = 0; i < 32; i++) s->fx_radius[i] = sqrtf(fd->half_w[i] * fd->half_w[i] + fd->half_h[i] * fd->half_h[i]);
         free(fd);
     }
@@ -2650,11 +2650,18 @@ static void mission_status_step(msim *s, const mtbl_world *w)
             if (s->dos_end) car_inc(s, 0x22);   /* DOS counts the removed player in the allied mech total. */
             car_inc(s, s->player_unit.ejected == 1 ? 0x36 : 0x34);
         }
-        if (s->player_unit.intact_out && !s->eject_at) s->eject_at = s->now > 0 ? s->now : 1;
+        if (s->eject_at < 0) s->eject_at = s->now;
+        else if (s->player_unit.intact_out && !s->eject_at) {
+            /* DOS 0x2835c arms the 0x38e-tick deadline on the next controller visit. */
+            s->eject_at = msim_dos_int ? -1 : s->now > 0 ? s->now : 1;
+        }
+        const int ejecting = s->eject_at < 0 || (s->eject_at > 0 && (msim_dos_int
+            ? msim_dos_frame_ticks(s->eject_at, s->now - s->eject_at) < 0x38e
+            : s->now - s->eject_at < 0x389 * 1000 / 182));
         /* engine 0x1000a9b0: the mission's end waits until the radio queue is empty (DAT_1024f6bc), so the last lines
          * play out first; a destroyed player ends at once (0x10019131); an ejected one (state 5) 0x389 ticks later
          * (0x1001adf0 - DOSBox: "Press CTRL-Q to exit..." 5-6 s after Ctrl+Alt+e) */
-        if (s->eject_at && s->now - s->eject_at < 0x389 * 1000 / 182) { /* the ejection camera runs */ }
+        if (ejecting) { /* the ejection camera runs */ }
         else if ((s->logic.result[0] && !s->radio_busy && !s->hang_around) || s->player_unit.destroyed) {
             char line[96];
             /* DOS MW2.EXE 0x16e80 (the star results): with the end flag set (DAT_0009620c: the player destroyed, state 4,
@@ -3363,7 +3370,7 @@ void msim_step(msim *s, int32_t dt_ms)
          * Newly entered keys are already available to both passes. */
         actors_animate(s, dt, dos_ticks);
         s->dos_player_anim_event = 0;
-        if (s->dos_player_anim && !s->player_unit.destroyed) {
+        if (s->dos_player_anim && (!s->player_unit.destroyed || s->player_unit.intact_out)) {
             anim_player *player = s->dos_player_anim;
             if (s->dos_player_anim_held) anim_player_hold(player);
             s->dos_player_anim_event = anim_player_step(s->dos_player_anim_set, player, s->dos_player_anim_seq,
@@ -3794,7 +3801,6 @@ void msim_step(msim *s, int32_t dt_ms)
         {
             float eye_up = 0.0f, aim_up = 0.0f, hd = v.enemy_dist;
             int starmate = ac->friendly && ac->table == 0;
-            int eye_aim = msim_dos_int && v.has_enemy && ac->mech.eye_ok && s->units[i].dropship;
             if (starmate || (!msim_dos_int && (ac->unit_class == 3 || ac->unit_class == 8) && ac->mech.eye_ok)) {
                 /* The firing ray starts at the eye. Aim at the target's body even when both units are on level ground. */
                 float dx_eye = v.enemy_x - (float)ac->mech.origin[0];
@@ -3812,16 +3818,8 @@ void msim_step(msim *s, int32_t dt_ms)
                 hd = hypotf(dx_eye, dz_eye);
                 if (starmate && v.has_enemy) v.enemy_bearing = atan2f(dx_eye, dz_eye) * 180.0f / 3.14159265f;
             }
-            if (eye_aim) {
-                /* The convergence ray starts at the posed sight. The large offset on a
-                 * dropship put an otherwise steady aim beside a nearby target. */
-                int32_t x = (int32_t)lroundf(v.enemy_x - ac->mech.eye_pos[0]);
-                int32_t z = (int32_t)lroundf(v.enemy_z - ac->mech.eye_pos[2]);
-                int32_t y = (int32_t)lroundf(v.target_world_height - ac->mech.eye_pos[1]);
-                v.enemy_bearing = (float)dos_atan2(x, z) / 65536.0f;
-                v.enemy_elev = (float)dos_atan2(y, dos_level_distance(x, z)) / 65536.0f;
-            } else if (msim_dos_int && !starmate && (ac->unit_class == 1 || ac->unit_class == 3 ||
-                                                    ac->unit_class == 4 || ac->unit_class == 5 || ac->unit_class == 8)) {
+            if (msim_dos_int && !starmate && (ac->unit_class == 1 || ac->unit_class == 3 ||
+                                             ac->unit_class == 4 || ac->unit_class == 5 || ac->unit_class == 8)) {
                 /* 0x2a210 / 0x229a0 use object centres for the controller's aim.
                  * The projectile convergence ray still starts at the eye. */
                 int32_t target_y = (int32_t)lroundf(v.target_world_height);
@@ -4457,7 +4455,7 @@ static int aim_ray(msim *s, int self, const float from[3], const float dir[3], f
 }
 
 /* DOS 0x3fa50: use the octagonal length, rounded down, then divide toward zero into 16.16. */
-static int32_t dos_normalize(int32_t v[3])
+int32_t msim_dos_normalize(int32_t v[3])
 {
     int64_t x = llabs(v[0]), y = llabs(v[1]), z = llabs(v[2]);
     int64_t max = x > y ? x : y;
@@ -4488,7 +4486,7 @@ static int32_t dos_gravity(float gravity_g)
 static void dos_missile_offset(msim_shot *sh, const int32_t d[3], int32_t off)
 {
     int32_t p[3] = {-d[2], 0, d[0]};
-    dos_normalize(p);
+    msim_dos_normalize(p);
     sh->x += (float)(dos_projectile_mul(off, p[0]) +
                     dos_projectile_mul(off, dos_projectile_mul(d[1], p[2])));
     sh->y += (float)dos_projectile_mul(off, dos_projectile_mul(d[2], p[0]) + dos_projectile_mul(d[0], p[2]));
@@ -4540,7 +4538,7 @@ static msim_shot *spawn_shot_h(msim *s, int weapon, int owner, const float from[
     if (!sh) return NULL;
     if (msim_dos_int) {
         for (int i = 0; i < 3; i++) dos_dir[i] = (int32_t)to[i] - (int32_t)from[i];
-        dos_normalize(dos_dir);   /* 0x527dc, after subtracting the mount position from the convergence point */
+        msim_dos_normalize(dos_dir);   /* 0x527dc, after subtracting the mount position from the convergence point */
         dos_projectile_pose(sh, dos_dir);   /* 0x53410 */
         for (int i = 0; i < 3; i++) sh->dos_vel[i] = dos_dir[i] * (int32_t)sp;
         sh->vx = (float)sh->dos_vel[0] / 65536.0f;
@@ -5139,8 +5137,8 @@ static int32_t dos_projectile_axis(int32_t velocity, int32_t acceleration, int t
 static void dos_projectile_guide(msim_shot *sh, int32_t delta[3])
 {
     int32_t velocity[3] = {sh->dos_vel[0], sh->dos_vel[1], sh->dos_vel[2]};
-    sh->prox = dos_normalize(delta) <= 100;
-    dos_normalize(velocity);
+    sh->prox = msim_dos_normalize(delta) <= 100;
+    msim_dos_normalize(velocity);
     dos_projectile_pose(sh, velocity);   /* 0x50eea uses the velocity before acceleration. */
     sh->ax = (float)(delta[0] - velocity[0]) / 65536.0f;
     sh->ay = (float)(delta[1] - velocity[1]) / 65536.0f;
@@ -5787,6 +5785,12 @@ static void projectile_step(msim *s, float ticks, int dos_ticks)
                         hx * cosf(fh) - hz * sinf(fh), hp[1] - s->player_unit.y, hx * sinf(fh) + hz * cosf(fh), sh->age, sh->id);
             }
             dealt = combat_hit(tu, sh->weapon, hit_group, th - dir, &s->rng);
+            if (msim_dos_int && hit_unit == -1 && s->on_player_impact) {
+                int32_t direction[3];
+                memcpy(direction, sh->dos_vel, sizeof direction);
+                msim_dos_normalize(direction);
+                s->on_player_impact(s->shot_user, direction);
+            }
             /* DOS 0x25740 detaches destroyed locations in the damage call,
              * before the impact effect can reserve its own body slots. */
             if (msim_dos_int) {
@@ -6076,7 +6080,10 @@ typedef struct cobj {
 } cobj_t;
 
 typedef struct scenery_faces { int first, count, distance; } scenery_faces;
-typedef struct scenery_state { int model; int in_range; } scenery_state;
+typedef struct scenery_state {
+    int32_t centre[3], radius;
+    int model, in_range;
+} scenery_state;
 
 /* the engine's face normal through three model vertices (0x10030410): -((P2 - P1) x (P3 - P2)), normalised; returns the
  * cross product's length as an int (ftol: the x87's 0x80000000 from 2^31 up), *ok 0 when it is 0 (left unchanged) */
@@ -6361,7 +6368,7 @@ static int clist_append_faces(terrain_t *t, const mech3d_part *part)
     return t->ncp - first;
 }
 
-static void clist_scenery_faces(terrain_t *t, const mech3d *w, cobj_t *c, const mech3d_part *part)
+static void clist_scenery_lods(terrain_t *t, const mech3d *w, cobj_t *c, const mech3d_part *part)
 {
     const int count = part->model.object_count;
     for (int i = 0; i < count; i++)
@@ -6381,13 +6388,28 @@ static void clist_scenery_faces(terrain_t *t, const mech3d *w, cobj_t *c, const 
     c->lod_first = t->scenery_count;
     c->lod_count = count;
     mech3d_part pose = *part;
+    /* DOS transforms the model's integer bounding centre into world space
+     * before the camera projects it. */
+    int32_t sphere[4];
+    float centre[3];
+    mech3d_dos_model_sphere(part->model.objects, sphere);
+    dos_part_point(part, sphere, centre);
+    scenery_state *state = &t->dos_scenery[c->part];
+    for (int axis = 0; axis < 3; axis++) state->centre[axis] = (int32_t)centre[axis];
+    state->centre[1] -= part->ground_draw_lift;
+    state->radius = sphere[3];
     for (int i = 0; i < count; i++) {
         pose.model.objects = &part->model.objects[i];
         scenery_faces *faces = &t->scenery_faces[t->scenery_count++];
-        faces->distance = wtb_dos_lod_distance(pose.model.objects);
-        faces->first = i == 0 ? c->p0 : t->ncp;
-        faces->count = i == 0 ? c->np : clist_append_faces(t, &pose);
+        *faces = (scenery_faces){c->p0, c->np, wtb_dos_lod_distance(pose.model.objects)};
+        if (c->type == 7 && i > 0) {
+            faces->first = t->ncp;
+            faces->count = clist_append_faces(t, &pose);
+        }
     }
+
+    /* Terrain detail affects rendering. The collision quadtree uses the full mesh. */
+    if (c->type != 7) return;
 
     /* 0x383bb leaves the last loaded model selected until 0x3cda0 poses it. */
     memset(pose.pos, 0, sizeof pose.pos);
@@ -6444,8 +6466,8 @@ static void clist_build(terrain_t *t, const mech3d *w, const int *seq, int nseq)
         if (!c->moving && (c->type == 2 || c->type == 5 || c->type == 7)) {
             c->p0 = t->ncp;
             c->np = clist_append_faces(t, p);
-            if (msim_dos_int && c->type == 7 && !p->model.extended && p->model.object_count > 1)
-                clist_scenery_faces(t, w, c, p);
+            if (msim_dos_int && (c->type == 5 || c->type == 7) && !p->model.extended && p->model.object_count > 1)
+                clist_scenery_lods(t, w, c, p);
         }
         t->nco++;
     }
@@ -6538,16 +6560,16 @@ static void dos_prepare_scenery(msim *s, const msim_camera *camera)
     for (int i = 0; i < t->nco; i++) {
         const cobj_t *c = &t->co[i];
         if (!c->lod_count) continue;
+        scenery_state *state = &t->dos_scenery[c->part];
         int32_t delta[3], point[3];
-        int32_t radius = (int32_t)lrintf(c->sph[3]);
+        const int32_t radius = state->radius;
         int64_t distance2 = 0;
         for (int axis = 0; axis < 3; axis++) {
-            delta[axis] = (int32_t)lrintf(c->sph[axis]) - eye[axis];
+            delta[axis] = state->centre[axis] - eye[axis];
             distance2 += (int64_t)delta[axis] * delta[axis];
         }
         const int64_t limit = (int64_t)far + radius;
         if (far > 0 && distance2 > limit * limit) continue;
-        scenery_state *state = &t->dos_scenery[c->part];
         state->in_range = 1;
         for (int axis = 0; axis < 3; axis++) {
             int64_t dot = 0;
@@ -6580,7 +6602,7 @@ int msim_scenery_draw_lods(const msim *s, mech3d *world)
 
 static scenery_faces clist_faces(const msim *s, const terrain_t *t, const cobj_t *c, int movement)
 {
-    if (s->cam_ok && c->lod_count) {
+    if (s->cam_ok && c->type == 7 && c->lod_count) {
         const scenery_state *state = &t->dos_scenery[c->part];
         /* Nearby walls must keep their movement collision even when behind the camera. */
         const int lod = movement ? state->in_range : state->model;
@@ -6933,7 +6955,7 @@ static int clist_seg(const msim *s, const float p0[3], const float p1[3], clist_
                     tt->dos_query_normal[axis] = n[axis];
                     clipped_dir[axis] = (int32_t)contact[axis] - segment->start[axis];
                 }
-                dos_normalize(clipped_dir);
+                msim_dos_normalize(clipped_dir);
             }
             continue;
         }
@@ -6959,7 +6981,7 @@ static dos_shot_segment dos_shot_segment_make(const float o[3], const float dv[3
         g.start[i] = (int32_t)o[i];
         g.dir[i] = g.delta[i] = (int32_t)(o[i] + dv[i]) - g.start[i];
     }
-    g.length = dos_normalize(g.dir);
+    g.length = msim_dos_normalize(g.dir);
     g.long_step = use_long_steps && g.length > 3000;
     if (g.long_step) {   /* 0x5088f: 0x1d9f0 for a long step, 0x1d960 otherwise */
         const int32_t *d = g.delta;
@@ -7093,7 +7115,7 @@ static int32_t dos_shot_face(const dos_shot_segment *g, const cpoly_t *p, float 
     /* 0x1dbd0 measures again from the rounded point in the segment's original normalization mode. */
     int32_t d[3];
     for (int i = 0; i < 3; i++) d[i] = (int32_t)out[i] - g->start[i];
-    if (!g->long_step) return dos_normalize(d);
+    if (!g->long_step) return msim_dos_normalize(d);
     return (int32_t)(sqrt((double)d[0] * d[0] + (double)d[1] * d[1] + (double)d[2] * d[2]) + 0.5);
 }
 
@@ -7169,13 +7191,10 @@ static int32_t dos_scan_segment(const msim *s, int owner, const dos_shot_segment
             if (!h->repr || h->unit == owner) continue;
             unsigned gone = mech3d_fly_mask(h->unit < 0 ? s->player_unit.loc_gone : s->units[h->unit].loc_gone);
             const int cls = h->unit < 0 ? (int)s->player_class : s->actors[h->unit].unit_class;
-            /* Offset turret and DropShip mounts keep the signed projection used
-             * for their broadside fixes. Other projectiles use the DOS carry check. */
+            /* Player shots into a turret or DropShip hull retain the signed
+             * projection used for their broadside collision. */
             const int target_offset = owner == -1 && !probe && (cls == 3 || cls == 8);
-            const int shooter_class = projectile && owner >= 0 && owner < s->actor_count ? s->actors[owner].unit_class : 0;
-            const int shooter_offset = shooter_class == 3 || shooter_class == 8;
-            const int reject_carry = !target_offset && !shooter_offset;
-            if (dos_shot_hull(g, h->repr, gone, reject_carry, &best, group, contact,
+            if (dos_shot_hull(g, h->repr, gone, !target_offset, &best, group, contact,
                               probe ? probe->centre : NULL)) {
                 if (probe) probe->climbable = 0;
                 *unit = h->unit;
@@ -8016,7 +8035,7 @@ static int world_impact3(const msim *s, float x0, float z0, float *x, float *z, 
         for (k = 0; k < 3; k++) vel[k] = n[k] * m * kk;
     } else if (msim_dos_int) {
         int32_t dir[3] = {(int32_t)lrintf(dx), (int32_t)lrintf(*dy), (int32_t)lrintf(dz)};
-        int32_t length = dos_normalize(dir);
+        int32_t length = msim_dos_normalize(dir);
         int32_t normal[3], rebound[3];
         /* 0x1dbd0 re-normalizes the ray at the integer contact before
          * 0x1fee6 uses its direction and 0x1daa0 subtracts the reach. */
@@ -8130,7 +8149,7 @@ static int can_move(const msim *s, float x0, float z0, float x, float z, float y
     if (!(dl > 0.0f)) return 1;
     if (msim_dos_int) {
         int32_t dir[3] = {(int32_t)lrintf(dx), (int32_t)lrintf(dy), (int32_t)lrintf(dz)};
-        int32_t length = dos_normalize(dir);
+        int32_t length = msim_dos_normalize(dir);
         if (!length) return 1;
         int32_t tilt = abs(dir[1]);
         int32_t reach = dos_projectile_mul((int32_t)lrintf(H), tilt) +

@@ -113,7 +113,7 @@ typedef struct {
     int alpha_func; float alpha_ref;   /* GL_GEQUAL / GL_GREATER / 0 (off) */
     int fog;                      /* GF_* */
     int stipple;                  /* 0 none, 1 the pixels (x + y) even, 2 odd */
-    int lines;                    /* GL_LINES */
+    int line_width;               /* GL_LINES at this width, or zero for triangles */
     int offset_fill;              /* glPolygonOffset(1, 1) on the fill (the wireframe's insides) */
     int depth_func;               /* 0: the current state's, else a GL enum (GL_LEQUAL / GL_EQUAL) */
     int no_depth_write;

@@ -1,7 +1,41 @@
 #ifndef MW2_DOS_RASTER_H
 #define MW2_DOS_RASTER_H
 
+#include <math.h>
 #include <stdint.h>
+
+enum { DOS_COCKPIT_NEAR = 32 };
+
+/* MW2.EXE 0x3e086 measures the light from the polygon's first corner. The
+ * squared length uses the leading eight bits of each component and a square
+ * root table, so dividing by the full Euclidean length can change the shade. */
+static inline int dos_polygon_light(const float position[3], const float normal[3],
+                                     const float light[3], int directional)
+{
+    uint64_t magnitude[3], bits = 0;
+    int64_t dot = 0;
+
+    for (int axis = 0; axis < 3; axis++) {
+        const int64_t delta = llroundf(light[axis]) -
+                              (directional ? 0 : llroundf(position[axis]));
+        magnitude[axis] = delta < 0 ? (uint64_t)-delta : (uint64_t)delta;
+        bits |= magnitude[axis];
+        dot += delta * llroundf(normal[axis] * 536870912.0f);
+    }
+    if (bits == 0) return 127;
+
+    int shift = 0;
+    while (bits > 255) { bits >>= 1; shift++; }
+    while (bits < 128) { bits <<= 1; shift--; }
+
+    unsigned sum = 0;
+    for (int axis = 0; axis < 3; axis++) {
+        const unsigned scaled = (unsigned)(shift < 0 ? magnitude[axis] << -shift : magnitude[axis] >> shift);
+        sum += scaled * scaled;
+    }
+    const int length = (int)(sqrt((double)(sum >> 8)) * 1024.0);
+    return (int)((dot >> (16 + shift)) / length);
+}
 
 typedef struct {
     int x, width;

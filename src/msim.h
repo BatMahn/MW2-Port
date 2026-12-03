@@ -182,6 +182,7 @@ typedef struct {
      * 0x1002df20, camera mode 1) runs before the unit updates in each frame (0x1000908e / 0x10009093) - unless the
      * death came inside the player's own update (combat_unit.down_in_update), whose case 4 runs at once */
     void       (*on_player_down)(void *user);
+    void       (*on_player_impact)(void *user, const int32_t direction[3]); /* DOS projectile direction in 16.16 */
     anim_player *anim_pl;         /* per actor: the walk animation's key player (engine 0x1000dec0 / 0x1000b3a0) */
     int         *bump_with;       /* per actor: the mech it is in contact with (+2; 1 = the player), 0 none */
     float      (*contact_frac)[2];   /* per actor: the sub-cm part (x, z) of the last contact projection, added to the next move
@@ -213,7 +214,7 @@ typedef struct {
     int32_t      end_at, ended_at;   /* ms */
     /* ejection (player_unit.ejected / intact_out, combat.h): state 5 holds the end back 0x389 ticks - the controller
      * (0x1001adf0) sets the end flag DAT_1024c568 only then, the end sequence (0x100374e0) follows */
-    int32_t      eject_at;       /* sim ms the player went out in state 5 (0 none) */
+    int32_t      eject_at;       /* sim ms the state 5 deadline was armed (0 none, -1 waiting for the DOS controller) */
     int          player_counted; /* the player's own loss is in the career counters (0x10016280: +0x34 / +0x36) */
     unsigned     shot_serial;    /* the last msim_shot id given */
     unsigned     player_last_shot;   /* id of the player's newest projectile (engine DAT_1025a69c when a missile) */
@@ -515,6 +516,7 @@ int  msim_aim_target(const msim *s, float aim_yaw, float cone, float *distance);
 extern int msim_dos_int;
 float msim_servo(float cur, float tgt, float T, float ticks);
 float msim_dos_len(float x, float y, float z);
+int32_t msim_dos_normalize(int32_t v[3]);
 float msim_leg_demand(float input, float spd, int player, float gain, int airborne, int autopilot, float prev);   /* DOS 0x27cd4 */
 /* Update an airborne wreck with no drive or thrust. Horizontal velocities are cm/s. */
 void msim_wreck_step(msim *s, int actor, int32_t origin[3], float vx, float vz, float dt, int dos_ticks);

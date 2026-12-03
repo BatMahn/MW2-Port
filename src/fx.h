@@ -3,7 +3,7 @@
  * builds them.
  *
  * Game data:
- *   MW2_SHT1 (BWD)  OBJ + XPLO pairs, one per pool slot: the OBJ's model is a flat card
+ *   MW2_SHT1/2 (BWD) OBJ + XPLO pairs, one per pool slot: the OBJ's model is a flat card
  *                   (LAS0_0, XPL0_0, PPC0_0, MZL0_0, DEATH0_0...); XPLO payload
  *                   { i16 slot index, i16 texture slot, i16 effect type, i16 0 }.
  *   mw2_xpl1 (BWD)  texture slots: a run of BMPJ { u16 cel id, name } lists the frames, then
@@ -68,8 +68,8 @@ typedef struct {
     fx_live e[FX_LIVE];
 } fx_world;
 
-/* Load MW2_SHT1 and mw2_xpl1 from the models archive. 0 on success. */
-int  fx_load(prj_archive *models, fx_defs *d);
+/* Load the DOS scene's effect pool, or the default pool when dos_scene is NULL. */
+int  fx_load(prj_archive *models, const char *dos_scene, fx_defs *d);
 
 /* engine 0x10045d00: effect type for a projectile of weapon visual `visual` ending with `flags`;
  * -1 for none. */

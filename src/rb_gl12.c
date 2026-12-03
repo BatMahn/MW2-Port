@@ -1166,11 +1166,11 @@ void gl12_flush(void)
     dfunc = k->depth_func ? k->depth_func : G.dfunc == RB_LEQUAL ? GL_LEQUAL : GL_LESS;
     set_depth(k->depth_func == GL_ALWAYS ? 0 : G.dtest && t->depth, G.dwrite && !k->no_depth_write && t->depth, dfunc);
     set_offset(k->offset_fill ? 1 : G.bias, k->offset_fill ? 1.0f : G.slope, k->offset_fill ? 1.0f : G.units);
-    if (k->lines) set_offset(0, 0, 0);
+    if (k->line_width) set_offset(0, 0, 0);
     set_alpha(k->alpha_func, k->alpha_ref);
     set_stipple(k->stipple);
-    prim = k->lines ? GL_LINES : GL_TRIANGLES;
-    if (k->lines) { static int lw; if (!lw) { glLineWidth(2.0f); lw = 1; } }   /* (an edge both its polygons draw: 2 px) */
+    prim = k->line_width ? GL_LINES : GL_TRIANGLES;
+    if (k->line_width) glLineWidth((float)k->line_width);
     fog = k->fog && !g12_nofog ? k->fog : GF_NONE;
     if (fog && g12_units == 1 && !k->tex && !k->tile_tex) {   /* one unit, no texel: the fog on unit 0, one pass */
         tex_enable(0, 0, 1);
