@@ -387,7 +387,7 @@ void shim_dos_lods(const int32_t *actors_in, int count, const int32_t camera[3],
         out[i * 4 + 1] = dos_slant_distance(h, p[1] - camera[1]);
         ordered[count - 1 - i] = (struct msim_dos_hull){.repr = previous, .unit = unit, .sequence = i + 1};
     }
-    collision_lods(s);
+    collision_lods(s, s->cam_eye, s->cam_a0);
     s->col_lod = models;
     s->col_lod_ok = states;
     s->dos_hulls = ordered;

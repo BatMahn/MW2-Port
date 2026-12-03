@@ -2,6 +2,7 @@
 #include "development.h"
 #include "glr.h"
 #include "dos_matrix.h"
+#include "dos_raster.h"
 #include "rb.h"
 #include "rb_shaders.h"
 
@@ -119,6 +120,9 @@ struct glr {
 #define GLR_PIT_MAX 128
     int    pit_n, pit_nv[GLR_PIT_MAX];
     float  pit_v[GLR_PIT_MAX][WTB_MAX_POLY_VERTS][3];
+#if !defined(MW2_RB_GL12)
+    float  pit_normal[GLR_PIT_MAX][3];
+#endif
     /* the palette fade of the 3D editions (0x1002ad50): textured polygons in a flat colour, untextured ones toward a
      * target palette by their palette index (glr_set_world_fade) */
     rb_tex ptab_tex;
@@ -1025,6 +1029,13 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                         /* Titanium: the model's own normal, unturned (mercsw 0x1002ecaa reads the vertex's +0x40 as made at
                          * load, 0x10003df0; 0x10004934 turns only positions and polygon normals), its length kept */
                         if (ti && !ti_world_normals) { f[3] = nx; f[4] = ny; f[5] = -nz; }
+#if !defined(MW2_RB_GL12)
+                        if (pit_o >= 0 && j == 1 && a == 0) {
+                            float length = sqrtf(f[3] * f[3] + f[4] * f[4] + f[5] * f[5]);
+                            for (int axis = 0; axis < 3; axis++)
+                                r->pit_normal[pit_o][axis] = length > 0.0f ? -f[3 + axis] / length : 0.0f;
+                        }
+#endif
                         f[6] = (float)v->a;
                         f[7] = (float)v->b;
                         if (batch >= GLR_TI && batch < GLR_TB) {   /* Titanium (mercsw 0x10001081, every textured kind via 0x10053280): a texture of
@@ -1050,6 +1061,13 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                         /* a palette-coloured polygon (untextured, 3D editions): its index + 1 for the palette fades; a
                          * textured one: minus its texture switch class (notex_class) */
                         f[11] = batch >= GLR_SLOTS && !part->tint && !(r->dos && !model->extended) ? (float)((ti_flat && tk4 ? v->a & 0xff : pidx) + 1) : batch < GLR_SLOTS ? (float)-notex_cls : 0.0f;
+                        if (r->dos && !model->extended && batch < GLR_SLOTS) {
+                            const int material = (q->color >> 12) & 7;
+                            /* Bit 4 marks affine UV. Type 6 also uses the perspective path's
+                             * viewport clipping and span width (MW2.EXE 0x3be28 and 0x67342). */
+                            if (material == 6) f[11] = (float)-(notex_cls | 4 | 8);
+                            if (material == 7) f[11] = (float)-(notex_cls | 4);
+                        }
                         if (tk2) f[11] = (float)-k2cls;   /* (v_ticm 3: drawn only with its class's textures off) */
                         /* Positive selectors use exact DOS spans. A negative selector uses native interpolation
                          * and gives the GPU the same fan for triangles that cross clip planes. */
@@ -1644,15 +1662,20 @@ static float fog_k(float d)
     return x > 0 ? (float)(2560.0 / x) : 0;
 }
 
+static void perspective_depth(float *m, float zn, float zf)
+{
+    m[10] = (zf + zn) / (zn - zf);
+    m[14] = 2.0f * zf * zn / (zn - zf);
+}
+
 static void perspective(float *m, float vfov_deg, float aspect, float zn, float zf)
 {
     float f = 1.0f / tanf(vfov_deg * 3.14159265f / 360.0f);
     memset(m, 0, 16 * sizeof *m);
     m[0] = f / aspect;
     m[5] = f;
-    m[10] = (zf + zn) / (zn - zf);
     m[11] = -1;
-    m[14] = 2 * zf * zn / (zn - zf);
+    perspective_depth(m, zn, zf);
 }
 
 static void look_at(float *m, const float eye[3], const float at[3], float vertical_yaw)
@@ -1772,12 +1795,17 @@ static void dos_cam_rows(float yaw_deg, float pitch_deg, int64_t rows[3][3])
 }
 static int64_t dos_round16(int64_t v) { return (v >> 16) + ((v >> 15) & 1); }
 
+static uint32_t dos_zoom16(float focal_x)
+{
+    return (uint32_t)(fminf(16.0f, fmaxf(0.5f, focal_x)) * 65536.0f + 0.5f);
+}
+
 static int64_t dos_rdiv(int64_t n, int64_t d) { int64_t q = (n < 0 ? -n : n) / (d < 0 ? -d : d); return (n < 0) != (d < 0) ? -q : q; }
 static int dos_pq64(int64_t c, int s, int64_t z) { return (int)((dos_rdiv(c * ((int64_t)1 << s), z) + 2) >> 2); }
 
-static void dos_scale_rows(int64_t rows[3][3], uint32_t zoom, uint32_t half_width, int shifts[2])
+static void dos_scale_rows(int64_t rows[3][3], uint32_t zoom, uint32_t half_width, uint32_t aspect, int shifts[2])
 {
-    uint32_t scale[2] = {zoom, (uint32_t)dos_round16((int64_t)zoom * 0xffff)};
+    uint32_t scale[2] = {zoom, (uint32_t)dos_round16((int64_t)zoom * aspect)};
     for (int i = 0; i < 2; i++) {
         uint64_t value = (uint64_t)scale[i] * half_width;
         uint32_t mantissa = (uint32_t)value;
@@ -1798,7 +1826,7 @@ void glr_dos_target_setup(glr_dos_target_camera *c, const float eye[3], float ya
     c->cy = h >> 1;
     for (int i = 0; i < 3; i++) c->eye[i] = (int64_t)floor((double)eye[i] + 0.5);
     dos_cam_rows(yaw, 0.0f, c->rows);
-    dos_scale_rows(c->rows, 0x20000, (uint32_t)(c->cx > 0 ? c->cx : 1), c->shift);
+    dos_scale_rows(c->rows, 0x20000, (uint32_t)(c->cx > 0 ? c->cx : 1), 0xffff, c->shift);
 }
 
 int glr_dos_target_project(const glr_dos_target_camera *c, const float p[3], int *x, int *y, int *depth)
@@ -1870,7 +1898,6 @@ void glr_dos_depth_sort(int *id, int *key, int lo, int hi)   /* 0x3cea0, element
 static void dos_pit_ranks(const glr *r, const int64_t R[3][3], const float eye_gl[3], int w, int h, const int ps[2], int *ranks)
 {
     int id[GLR_PIT_MAX], key[GLR_PIT_MAX], nl = 0, o, k, c;
-    const int PIT_NEAR = 32;
     double E[3] = {floor(eye_gl[0] + 0.5), floor(eye_gl[1] + 0.5), floor(-eye_gl[2] + 0.5)};
     for (o = 0; o < r->pit_n; o++) {
         int nv = r->pit_nv[o], cam[WTB_MAX_POLY_VERTS][3], beh[WTB_MAX_POLY_VERTS], all_beh = 1, cnt = 0, kmax = INT_MIN, oand = 15;
@@ -1880,7 +1907,7 @@ static void dos_pit_ranks(const glr *r, const int64_t R[3][3], const float eye_g
             int64_t d[3];
             for (c = 0; c < 3; c++) d[c] = (int64_t)(floor(W[c] + 0.5) - E[c]);
             for (c = 0; c < 3; c++) { int64_t t = R[c][0] * d[0] + R[c][1] * d[1] + R[c][2] * d[2]; cam[k][c] = (int)((t >> 27) + ((t >> 26) & 1)); }   /* >> 27 rounded */
-            beh[k] = cam[k][2] < PIT_NEAR;
+            beh[k] = cam[k][2] < DOS_COCKPIT_NEAR;
             if (!beh[k]) all_beh = 0;
         }
         if (all_beh) continue;
@@ -1893,13 +1920,13 @@ static void dos_pit_ranks(const glr *r, const int64_t R[3][3], const float eye_g
                     const int *A = cam[prv], *B = cam[cur];
                     int64_t ex = A[0], ey = A[1];
                     if (B[2] <= A[2]) {
-                        int64_t dz = A[2] - B[2], e2 = PIT_NEAR - B[2];
+                        int64_t dz = A[2] - B[2], e2 = DOS_COCKPIT_NEAR - B[2];
                         if (dz) { ex = dos_rdiv((int64_t)(A[0] - B[0]) * e2, dz) + B[0]; ey = dos_rdiv((int64_t)(A[1] - B[1]) * e2, dz) + B[1]; }
                     } else {
-                        int64_t dz = B[2] - A[2], e2 = PIT_NEAR - A[2];
+                        int64_t dz = B[2] - A[2], e2 = DOS_COCKPIT_NEAR - A[2];
                         ex = dos_rdiv((int64_t)(B[0] - A[0]) * e2, dz) + A[0]; ey = dos_rdiv((int64_t)(B[1] - A[1]) * e2, dz) + A[1];
                     }
-                    px[np2] = (int)ex; py[np2] = (int)ey; pz[np2] = PIT_NEAR; np2++;
+                    px[np2] = (int)ex; py[np2] = (int)ey; pz[np2] = DOS_COCKPIT_NEAR; np2++;
                 }
                 if (k < nv && !beh[cur]) { px[np2] = cam[cur][0]; py[np2] = cam[cur][1]; pz[np2] = cam[cur][2]; np2++; }
             }
@@ -2163,10 +2190,19 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
         r->center[2] = eye[2] - flat * cosf(ly) * 1000.0f;
         dist = 1200.0f; /* near plane = dist * 0.05 = 60 cm: the cockpit shell right at the eye isn't drawn (ASSUMED) */
     }
+    const int dos_original_raster = r->dos && primary && w <= 1024 && h <= 768;
+    const int dos_vga = dos_original_raster && w == 320 && h == 200;
+    const float far_plane = r->env_has[0] ? 2.0e6f : dist * 4.0f + r->radius * 2.0f;
+    int dos_near = v->dos_near;
     near_plane = dist * (v->use_target ? 0.01f : 0.05f);
-    if (r->dos && v->dos_near > 0) near_plane = (float)v->dos_near * 0.25f;
-    perspective(proj, v->vfov, (float)w / (float)(h > 0 ? h : 1), near_plane,
-                (r->env_has[0] ? 2.0e6f : dist * 4.0f + r->radius * 2));
+    if (r->dos && dos_near > 0) near_plane = (float)dos_near * 0.25f;
+    perspective(proj, v->vfov, (float)w / (float)(h > 0 ? h : 1), near_plane, far_plane);
+    if (dos_vga) proj[0] *= 1.2f;   /* preserve horizontal focal length with VGA's 5:6 vertical samples */
+    if (dos_original_raster && v->ortho_w <= 0 && dos_near <= 0) {
+        /* At 0x3f140, the near plane is half the horizontal focal length plus one cm. */
+        dos_near = 4 * (int)((((uint64_t)dos_zoom16(proj[0]) * (uint32_t)(w / 2)) >> 17) + 1);
+        perspective_depth(proj, (float)dos_near * 0.25f, far_plane);
+    }
     if (v->ortho_w > 0) {   /* x, y scaled to the width, depth over 0..2e6 */
         float hw = v->ortho_w * 0.5f, hh = hw * (float)h / (float)(w > 0 ? w : 1), zn = 1.0f, zf = 2.0e6f;
         memset(proj, 0, sizeof proj);
@@ -2302,10 +2338,36 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
             UV(r->F.u_view, ident, 16);
             UV(r->F.u_hz_r, Rv, 3); UV(r->F.u_hz_u, Uv, 3); UV(r->F.u_hz_f, Fv, 3);
             U4(r->F.u_hz_c, (float)x0 + (float)w * 0.5f, (float)y0 + (float)h * 0.5f, fy, fy);
-            r->F.u_hz_band = v->dos_band * (float)w / 320.0f;   /* 0x14950: the height in 320-wide pixels */
+            const int sky_width = v->dos_screen_width > 0 ? v->dos_screen_width : w;
+            r->F.u_hz_band = v->dos_band * (float)sky_width / 320.0f;
             U2(r->F.u_hz_x, (float)x0, (float)(x0 + w));
             r->F.u_hz_smooth = v->dos_sky_smooth;
             r->D.u_horizon = 1;
+            if (!v->dos_sky_smooth && v->ortho_w <= 0) {
+                /* 0x14950 converts the authored height to a 16.16 fraction of 319.
+                 * The raster uses that fraction of the full screen's last column, rounded. */
+                const int64_t band_fraction = llround((double)v->dos_band * 65536.0) / 319;
+                const int bands = (int)dos_round16(band_fraction * (sky_width - 1));
+                const uint32_t aspect = dos_vga ? 0xd555 : 0xffff;
+                const uint32_t focal = (uint32_t)dos_round16((int64_t)dos_zoom16(proj[0]) * aspect) * (uint32_t)(w / 2);
+                int pitch_sin = (int)llrint((double)Fv[1] * 536870912.0);
+                int pitch_cos = (int)llrint((double)Uv[1] * 536870912.0);
+                if (v->free_cam) {
+                    int64_t rows[3][3];
+                    dos_cam_rows(v->look_yaw, v->look_pitch, rows);
+                    pitch_sin = (int)rows[2][1];
+                    pitch_cos = (int)rows[1][1];
+                }
+                /* With roll zero, 0x3a0bd finds one horizon row for the whole viewport.
+                 * Keep the entire band for the shade and checker phase when it extends off screen. */
+                const int64_t delta = pitch_cos > 0 ? (int64_t)(pitch_sin >> 16) * focal / pitch_cos
+                                                   : pitch_sin < 0 ? -h : h + bands;
+                const int64_t line = (h >> 1) + delta;
+                const int horizon = line < -1 ? -1 : line >= h + bands ? h + bands : (int)line;
+                U4(r->F.u_hz_c, (float)x0, (float)(y0 + h - 1), (float)horizon, (float)bands);
+                r->F.u_hz_band = bands > 0 ? (float)((14 << 16) / bands) : 0.0f;
+                r->D.u_horizon = 2;
+            }
             rb_depth_test(0); rb_depth_write(0);
             glr_draw_arrays(r, 42, 6);
             rb_depth_write(1); rb_depth_test(1);
@@ -2442,8 +2504,8 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
     r->F.u_far = v->ortho_w > 0 ? 0.0f : v->far_cull;   /* the world and actor layers carry their spheres */
     U2(r->F.u_vp, (float)w, (float)h);                     /* the billboards' screen squares */
     U2(r->F.u_vpo, (float)x0, (float)y0);                  /* (and the DOS Gouraud fill's polygon) */
-    /* Hardware interpolation uses the projection's near plane for insets. */
-    r->F.u_dos_near = r->dos_gouraud == GLR_DOS_GOURAUD_INTERPOLATED ? 0 : v->dos_near;
+    /* Hardware interpolation uses the projection's near plane. */
+    r->F.u_dos_near = r->dos_gouraud == GLR_DOS_GOURAUD_INTERPOLATED ? 0 : dos_near;
     r->F.u_pfade = r->dos ? 0.0f : r->pfade;
     r->F.u_notex = (v->notex_actors ? 1 : 0) | (v->notex_world ? 2 : 0);
     if (r->pfade > 0 && !r->dos) rb_texture(2, r->ptab_tex);
@@ -2466,13 +2528,11 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
         r->F.u_dos_dir = v->point_light ? 0 : v->dos_dir;
         r->F.u_dos_smooth = v->dos_sky_smooth;   /* the port's dos_shading=smooth */
         {   /* the projection's integers (MW2.EXE 0x3ef30): zoom 16.16 (from the x focal; clamped 0x8000..0x100000) x the
-             * half width, normalised to a 16-bit mantissa (top bit 15) and a shift (top bit - 13); y the same from
-             * round16(zoom x 0xffff) (the view's +0x44 - DOSBox 1024 x 768: DAT_0014fe44 = 0xffff, shifts 12 / 11) */
-            uint32_t hw = (uint32_t)w >> 1, zoom = (uint32_t)(proj[0] * 65536.0f + 0.5f);
+             * half width, normalised to a 16-bit mantissa (top bit 15) and a shift (top bit - 13). The vertical scale
+             * also applies the pixel aspect, 0xffff in SVGA and 0xd555 in the 320 x 200 VGA mode. */
+            uint32_t hw = (uint32_t)w >> 1, zoom = dos_zoom16(proj[0]);
             int sh2[2], k3, c3;
             int64_t R[3][3];
-            if (zoom > 0x100000u) zoom = 0x100000u;
-            if (zoom < 0x8000u) zoom = 0x8000u;
             if (hw < 1) hw = 1;
             if (v->free_cam) dos_cam_rows(v->look_yaw, v->look_pitch, R);
             else for (c3 = 0; c3 < 3; c3++) {   /* (other cameras: the view's rows, game coordinates) */
@@ -2480,7 +2540,7 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
                 R[1][c3] = (int64_t)llrint((c3 == 2 ? -view[9] : view[c3 * 4 + 1]) * 536870912.0);
                 R[2][c3] = (int64_t)llrint((c3 == 2 ? view[10] : -view[c3 * 4 + 2]) * 536870912.0);
             }
-            dos_scale_rows(R, zoom, hw, sh2);
+            dos_scale_rows(R, zoom, hw, dos_vga ? 0xd555 : 0xffff, sh2);
             U3(r->F.u_dos_eye, eye[0], eye[1], eye[2]);
             U3(r->F.u_dos_rx, (float)((double)R[0][0] / 134217728.0), (float)((double)R[0][1] / 134217728.0), (float)((double)R[0][2] / 134217728.0));
             U3(r->F.u_dos_ry, (float)((double)R[1][0] / 134217728.0), (float)((double)R[1][1] / 134217728.0), (float)((double)R[1][2] / 134217728.0));
@@ -2495,7 +2555,17 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
             if (r->pit_n > 0) {   /* the cockpit set's draw order */
                 int rk[GLR_PIT_MAX];
                 dos_pit_ranks(r, (const int64_t (*)[3])R, eye, w, h, sh2, rk);
-                for (k3 = 0; k3 < r->pit_n; k3++) r->F.u_pit_rank4[k3 >> 2][k3 & 3] = rk[k3];
+                for (k3 = 0; k3 < r->pit_n; k3++) {
+                    r->F.u_pit_rank4[k3 >> 2][k3 & 3] = rk[k3];
+#if !defined(MW2_RB_GL12)
+                    if (r->F.u_dos == 1 && rk[k3] >= 0) {
+                        const float *corner = r->pit_v[k3][0];
+                        const float position[3] = {corner[0], corner[1], -corner[2]};
+                        r->F.u_pit_light4[k3 >> 2][k3 & 3] = dos_polygon_light(position, r->pit_normal[k3],
+                                                                            r->F.u_dos_lpos, r->F.u_dos_dir);
+                    }
+#endif
+                }
             }
         }
         r->F.u_fog_density = 0;
@@ -2763,6 +2833,9 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
     }
     if (r->spr_n > 0 && !v->solo) {   /* weapon effects: camera-facing cards, unlit, alpha-tested, fogged */
         static float buf[GLR_MAX_SPRITES * 6 * FLOATS_PER_VERTEX];
+        static const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        const int dos_points = dos_original_raster && !v->wire && v->ortho_w <= 0;
+        unsigned char visible[GLR_MAX_SPRITES];
         float right[3] = {view[0], view[4], view[8]}, up[3] = {view[1], view[5], view[9]};
         float *f = buf;
         int k;
@@ -2771,6 +2844,27 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
             float c[3] = {sp->pos[0], sp->pos[1], -sp->pos[2]}, q[4][3];
             float tw = (float)sp->tex->w, th = (float)sp->tex->h;
             int j;
+            visible[k] = 1;
+            if (dos_points && sp->dos_point) {
+                int x, y, depth;
+                const int projected = glr_dos_project(r, c, &x, &y, &depth);
+                if (projected < 0 || depth < r->F.u_dos_near || depth <= 0 ||
+                    x < 0 || x >= w || y < -1 || y >= h - 1) {
+                    visible[k] = 0;
+                    memset(f, 0, 6 * FLOATS_PER_VERTEX * sizeof *f);
+                    f += 6 * FLOATS_PER_VERTEX;
+                    continue;
+                }
+                /* 0x3cd23 writes one pixel at the projected vertex. The HUD's
+                 * projection is one row above the geometry's (0x3dfb7). */
+                const float z = -proj[10] + proj[14] / ((float)depth * 0.25f);
+                const float left = 2.0f * (float)x / (float)w - 1.0f, dx = 2.0f / (float)w;
+                const float top = 1.0f - 2.0f * (float)(y + 1) / (float)h, dy = 2.0f / (float)h;
+                static const int corner[6][2] = {{0, 1}, {1, 1}, {1, 0}, {0, 1}, {1, 0}, {0, 0}};
+                for (j = 0; j < 6; j++)
+                    f = env_vertex(f, left + corner[j][0] * dx, top - corner[j][1] * dy, z, 0, 0, 0, 0, 0);
+                continue;
+            }
             if (v->wire) {   /* image enhancement: the card's outline in its type's colour, its inside black (hidden lines) */
                 int wc = sp->wire_code ? sp->wire_code : 4;
                 if (sp->quad) {   /* the card's own quad */
@@ -2853,6 +2947,8 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
         UV(effect_tint, r->D.u_tint, 3);
         for (k = 0; k < r->spr_n; k++) {
             const glr_sprite *sp = &r->spr[k];
+            if (!visible[k]) continue;
+            const int pixel = dos_points && sp->dos_point;
             glr_bind(sprite_texture(r, sp->tex), minf, magf);
             U2(r->D.u_texsize, (float)sp->tex->w, (float)sp->tex->h);
             if (sp->colour) {
@@ -2863,7 +2959,9 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
             } else if (sp->ti) {   /* mercsw 0x1004f33a: diffuse 0xc8 */
                 U3(r->D.u_tint, 200.0f / 255.0f, 200.0f / 255.0f, 200.0f / 255.0f);
             }
+            if (pixel) UV(r->F.u_mvp, identity, 16);
             glr_draw_arrays(r, k * 6, 6);
+            if (pixel) UV(r->F.u_mvp, mvp, 16);
             if (sp->colour || sp->ti) UV(r->D.u_tint, effect_tint, 3);
         }
         if (v->fx_blend) { r->D.u_blend = 0; rb_blend(RB_BLEND_OFF); rb_depth_write(1); }

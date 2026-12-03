@@ -8,6 +8,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 /* engine 0x1025b168: { duration ticks, ?, sound, ?, light, needs object, ? } per type */
 static const int TABLE[FX_TYPES][3] = {   /* duration, sound, light */
@@ -94,17 +95,43 @@ static void card_polys(fx_defs *d, int type, int si, const wtb_object *o, const 
     }
 }
 
-int fx_load(prj_archive *a, fx_defs *d)
+static int fx_scene_uses_second_pool(prj_archive *a, const char *scene)
 {
-    prj_record r;
+    prj_record record;
+    if (!scene || prj_read_named(a, "BWD", scene, &record) != PRJ_OK) return 0;
+    const int count = bwd_chunks(record.data, record.size, NULL, 0);
+    bwd_chunk *chunks = count > 0 ? calloc((size_t)count, sizeof *chunks) : NULL;
+    int second = 0;
+    if (chunks) {
+        bwd_chunks(record.data, record.size, chunks, count);
+        for (int i = 0; i < count; i++) {
+            uint16_t id;
+            char name[11];
+            if (bwd_incl(&chunks[i], &id, name) == 0 && strcasecmp(name, "MW2_SHT2") == 0) {
+                second = 1;
+                break;
+            }
+        }
+        free(chunks);
+    }
+    prj_record_free(&record);
+    return second;
+}
+
+int fx_load(prj_archive *a, const char *dos_scene, fx_defs *d)
+{
+    prj_record r, pool;
     bwd_chunk *c;
     int n, k, model = -1, scale = 1, run[FX_FRAMES], nrun = 0, run_closed = 0;
     float sc3[3] = {1, 1, 1};
     memset(d, 0, sizeof *d);
     for (k = 0; k < FX_TYPES; k++) d->anim[k] = -1;
 
-    /* frames: mw2_xpl1 */
-    if (prj_read_named(a, "BWD", "MW2_XPL1", &r) == 0) {
+    const int second = fx_scene_uses_second_pool(a, dos_scene) &&
+                       prj_read_named(a, "BWD", "MW2_SHT2", &pool) == PRJ_OK;
+    if (!second && prj_read_named(a, "BWD", "MW2_SHT1", &pool) != PRJ_OK) return -1;
+
+    if (prj_read_named(a, "BWD", second ? "MW2_XPL2" : "MW2_XPL1", &r) == 0) {
         n = bwd_chunks(r.data, r.size, NULL, 0);
         c = n > 0 ? calloc((size_t)n, sizeof *c) : NULL;
         if (c) {
@@ -129,8 +156,8 @@ int fx_load(prj_archive *a, fx_defs *d)
         prj_record_free(&r);
     }
 
-    /* pool objects: MW2_SHT1 (OBJ then XPLO) */
-    if (prj_read_named(a, "BWD", "MW2_SHT1", &r) != 0) return -1;
+    /* Pool objects are stored as OBJ and XPLO pairs. */
+    r = pool;
     n = bwd_chunks(r.data, r.size, NULL, 0);
     c = n > 0 ? calloc((size_t)n, sizeof *c) : NULL;
     if (!c) { prj_record_free(&r); return -1; }

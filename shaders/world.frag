@@ -14,8 +14,12 @@ layout(set = 2, binding = 1) uniform sampler2D u_dos_tab;
 layout(set = 2, binding = 2) uniform sampler2D u_ptab;
 #define VARY in
 V_LOCATIONS
+#if DOS_LOOK
+VLOC(13) flat in ivec4 v_dos_corners[3];
+#endif
 layout(location = 0) out vec4 o_color;
 
+#define v_sph intBitsToFloat(v_sphere_bits)
 vec4 glFragCoord;   // gl_FragCoord with GL's origin (set first thing in main)
 
 // the Titanium lights (mercsw 0x1002ecaa): u_tilit 1 objects, 2 the ground (one colour, 0x1005527e); the ambient, two
@@ -54,7 +58,8 @@ vec3 ti_light(vec3 nn) {
 // texel's alpha out
 // the DOS horizon fill (MW2.EXE 0x3c000): a pixel is sky when its view ray's world y >= 0 - ray = R (sx - cx) / fx +
 // U (cy - sy) / fy + F; above the line a haze band of u_hz_band pixels fades from 0xEE (on the line) to 0xE0;
-// u_hz_x: the window's left and right x; u_hz_smooth: the port's dos_sky=smooth (the band's colours blended)
+// u_hz_x: the window's left and right x; u_hz_smooth: the port's dos_sky=smooth (the band's colours blended).
+// In mode 2, u_hz_c holds the pixel origin, horizon row and band height. u_hz_band is the 16.16 shade step.
 // the DOS edition (MW2.EXE 0x38ae3 / 0x3e086 / 0x38ee0): v_color = (kind, base index, intensity C); kind 0 unlit
 // (base is the index), 1 flat lit (base = ramp x 16), 2 textured (the texel's index through LUMA). The shade level =
 // ((C >> 1) x ((f x (128 - amb) >> 7) + amb)) / 0x440, f = 127 x cos(light, normal), less one per fog distance of
@@ -84,6 +89,8 @@ vec3 dos_colour(float idx) { return texelFetch(u_dos_tab, ivec2(int(clamp(idx, 0
 // the DOS span take its end. dos_shading=smooth (not the original): the colours blended at c + 0.25 - the
 // dither's mean - within the polygon's own shades
 #if DOS_LOOK
+#include "dos_texture.glsl"
+
 vec4 dos_gclip(int i) { return u_mvp * vec4(dos_vpos(i), 1.0); }
 float dos_gshade(int i, float g) { return dos_vf(i, 7) + dos_vf(i, 6) * g; }
 int dos_q(float p) { return (int(trunc(p * 4.0)) + 2) >> 2; }   // 0x3dfb7: quarter pixels, + 2 >> 2
@@ -113,45 +120,62 @@ vec3 dos_gouraud(float lev) {
   int k = int(px), r = int(py);
   uint val = 0u; bool exact = false;
   if (v_texsel > 0) {
-    vec4 P[18]; float C[18]; int I[18]; ivec2 V[20]; int CF[20]; int n = 0, m = 0, s = v_texsel - 1;
-    int near = u_dos_smooth == 0 ? u_dos_near : 0;
-    for (int t = 0; t < 16; t++) {
-      int b = s + 3 * t;
-      if (t == 0) { P[0] = dos_gclip(b); C[0] = dos_gshade(b, g); I[0] = b; n = 1; }
-      P[n] = dos_gclip(b + 1); C[n] = dos_gshade(b + 1, g); I[n] = b + 1; n++;
-      if (((int(dos_vf(b, 12) + 0.5) % 32 / 3) & 2) != 0) { P[n] = dos_gclip(b + 2); C[n] = dos_gshade(b + 2, g); I[n] = b + 2; n++; break; }
-    }
+    ivec2 V[20]; int CF[20]; int m = 0;
+    bool exact_pit = u_dos == 1 && u_dos_smooth == 0 && v_cockpit > 0;
     cmin = 1e9; cmax = -1e9; bool nclip = false;
-    if (near > 0) {
-      ivec3 cam[18];
-      for (int i = 0; i < n; i++) cam[i] = dos_camera_point(dos_vpos(I[i]));
-      for (int i = 0; i <= n && m < 19; i++) {
-        int curr = i % n, prev = (i + n - 1) % n;
-        ivec3 a = cam[prev], b = cam[curr];
-        bool a_behind = a.z < near, b_behind = b.z < near;
-        if (i > 0 && a_behind != b_behind) {
-          int lo = a_behind ? prev : curr, hi = a_behind ? curr : prev;
-          V[m] = dos_screen_point(dos_clip_point(a, b, near));
-          CF[m++] = dos_plane_lerp(int(floor(C[lo] * 65536.0 + 0.5)), int(floor(C[hi] * 65536.0 + 0.5)),
-                                   near - cam[lo].z, cam[hi].z - cam[lo].z);
-        }
-        if (i < n && !b_behind) {
-          V[m] = dos_screen_point(b);
-          CF[m++] = int(floor(C[curr] * 65536.0 + 0.5));
-        }
+    if (v_cockpit_count > 0) {
+      m = v_cockpit_count;
+      for (int i = 0; i < m; i++) {
+        int xy = v_dos_corners[i >> 1][(i & 1) * 2];
+        V[i] = ivec2(bitfieldExtract(xy, 0, 16), xy >> 16);
+        CF[i] = v_dos_corners[i >> 1][(i & 1) * 2 + 1];
       }
-      if (m < 3) discard;
     } else {
-      for (int i = 0; i < n; i++) {   // the near plane (z + w >= 0), the shade carried
-        int next = i + 1 < n ? i + 1 : 0;
-        vec4 a = P[i], b = P[next]; float da = a.z + a.w, db = b.z + b.w;
-        cmin = min(cmin, C[i]); cmax = max(cmax, C[i]);
-        if (da < 0.0) nclip = true;   // (a clipped quad can keep its corner count: m == n is no test)
-        if (da >= 0.0) { V[m] = dos_scr(dos_vpos(I[i])); CF[m] = int(floor(C[i] * 65536.0 + 0.5)); m++; }
-        if ((da >= 0.0) != (db >= 0.0)) { float t = da / (da - db); V[m] = dos_gvtx(mix(a, b, t)); CF[m] = int(floor(mix(C[i], C[next], t) * 65536.0 + 0.5)); m++; }
+      vec4 P[18]; float C[18]; int I[18]; int n = 0, s = v_texsel - 1;
+      int near = exact_pit ? DOS_COCKPIT_NEAR : (u_dos_smooth == 0 ? u_dos_near : 0);
+      float corner_scale = exact_pit ? 1.0 : g;
+      for (int t = 0; t < 16; t++) {
+        int b = s + 3 * t;
+        if (t == 0) { P[0] = dos_gclip(b); C[0] = dos_gshade(b, corner_scale); I[0] = b; n = 1; }
+        P[n] = dos_gclip(b + 1); C[n] = dos_gshade(b + 1, corner_scale); I[n] = b + 1; n++;
+        if (((int(dos_vf(b, 12) + 0.5) % 32 / 3) & 2) != 0) { P[n] = dos_gclip(b + 2); C[n] = dos_gshade(b + 2, corner_scale); I[n] = b + 2; n++; break; }
+      }
+      if (near > 0) {
+        ivec3 cam[18];
+        for (int i = 0; i < n; i++) cam[i] = dos_camera_point(dos_vpos(I[i]));
+        for (int i = 0; i <= n && m < 19; i++) {
+          int curr = i % n, prev = (i + n - 1) % n;
+          ivec3 a = cam[prev], b = cam[curr];
+          bool a_behind = a.z < near, b_behind = b.z < near;
+          if (i > 0 && a_behind != b_behind) {
+            int lo = a_behind ? prev : curr, hi = a_behind ? curr : prev;
+            V[m] = dos_screen_point(dos_clip_point(a, b, near));
+            CF[m++] = dos_plane_lerp(int(floor(C[lo] * 65536.0 + 0.5)), int(floor(C[hi] * 65536.0 + 0.5)),
+                                     near - cam[lo].z, cam[hi].z - cam[lo].z);
+          }
+          if (i < n && !b_behind) {
+            V[m] = dos_screen_point(b);
+            CF[m++] = int(floor(C[curr] * 65536.0 + 0.5));
+          }
+        }
+        if (m < 3) discard;
+      } else {
+        for (int i = 0; i < n; i++) {   // the near plane (z + w >= 0), the shade carried
+          int next = i + 1 < n ? i + 1 : 0;
+          vec4 a = P[i], b = P[next]; float da = a.z + a.w, db = b.z + b.w;
+          cmin = min(cmin, C[i]); cmax = max(cmax, C[i]);
+          if (da < 0.0) nclip = true;   // (a clipped quad can keep its corner count: m == n is no test)
+          if (da >= 0.0) { V[m] = dos_scr(dos_vpos(I[i])); CF[m] = int(floor(C[i] * 65536.0 + 0.5)); m++; }
+          if ((da >= 0.0) != (db >= 0.0)) { float t = da / (da - db); V[m] = dos_gvtx(mix(a, b, t)); CF[m] = int(floor(mix(C[i], C[next], t) * 65536.0 + 0.5)); m++; }
+        }
       }
     }
     if (m >= 3) {
+      if (exact_pit) for (int i = 0; i < m; i++) {
+        int colour = CF[i];
+        if (colour >= 0x300000)
+          CF[i] = (colour & ~0xfffff) + ((colour & 0xf0000) >> 4) * (int(lev) + 1);
+      }
       int top = 0, ytop = V[0].y, ybot = ytop;
       // Track the row as a scalar so DXC emits no loop-carried pointer for the top vertex.
       for (int i = 1; i < m; i++) {
@@ -199,6 +223,21 @@ void main() {
   if (u_shadow != 0) { o_color = vec4(0.0, 0.0, 0.0, 0.45); return; }
   if (u_horizon != 0) {
     float sx = glFragCoord.x, sy = glFragCoord.y;   // GL y up: sy grows upward
+    if (u_horizon == 2) {
+      // 0x3c000 submits the full band to 0x59e77 with a dither of 0x8000.
+      int row = int(u_hz_c.y) - int(floor(sy));
+      int line = int(u_hz_c.z), band = int(u_hz_c.w);
+      int idx = row > line ? 0xef : 0xe0;
+      int dy = row - (line - band);
+      if (band > 0 && dy >= 0 && dy <= band) {
+        int col = int(floor(sx)) - int(u_hz_c.x);
+        int shade = (0xe0 << 16) + 0x8000 + dy * int(u_hz_band);
+        if (((col + dy) & 1) == 0) shade += 0x8000;
+        idx = shade >> 16;
+      }
+      o_color = vec4(dos_colour(float(idx)), 1.0);
+      return;
+    }
     vec3 ray = u_hz_r * (sx - u_hz_c.x) / u_hz_c.z + u_hz_u * (sy - u_hz_c.y) / u_hz_c.w + u_hz_f;
     if (ray.y < 0.0) { o_color = vec4(dos_colour(239.0), 1.0); return; }   // 0xEF ground
     float idx = 224.0;   // 0xE0 sky
@@ -230,18 +269,29 @@ void main() {
 #if DOS_LOOK
   if (u_dos != 0) {
     int kind = int(v_color.r + 0.5); float base = floor(v_color.g + 0.5), C = floor(v_color.b + 0.5);
-    if (kind == 0) { o_color = vec4(dos_colour(base), 1.0); return; }
     // DOS index textures use nearest sampling at level zero. The material branches can diverge within a pixel quad.
     // kind 4: a type 3 billboard - its texel indices as they are (0x38ae3 returns a 0x3000 word unshaded)
     if (kind == 4) { vec4 tb = textureLod(u_tex, v_uv / u_texsize, 0.0); if (tb.a < 0.5) discard; o_color = vec4(dos_colour(floor(tb.r * 255.0 + 0.5)), 1.0); return; }
-    float nl = length(v_normal); vec3 Ld = u_dos_dir != 0 ? normalize(u_dos_lpos) : normalize(u_dos_lpos - v_world);
+    float nl = length(v_normal);
     // one-sided (0x3e1de): a polygon is drawn only when its normal faces the eye - (v0 - eye) . n < 0 - and lit by the
     // same normal, signed (0x3e086: 127 cos; behind the light below the ambient). The DOS normal (0x380a0 -> 0x3a4b9)
     // is the winding's: here -cross(v1 - v0, v2 - v0) of the file's vertices (the 3D editions' stored normals, which
     // the engine negates at load, 0x10042140, agree)
     vec3 nf = nl > 0.0 ? -v_normal / nl : vec3(0.0);
     if (nl > 0.0 && dot(v_viewpos, mat3(u_view) * nf) >= 0.0) discard;
-    float f = nl > 0.0 ? trunc(127.0 * dot(nf, Ld)) : 127.0;
+    if (kind == 0) { o_color = vec4(dos_colour(base), 1.0); return; }
+    float f = 127.0;
+    if (nl > 0.0) {
+      if (u_dos == 1 && v_cockpit > 0) {
+        int pit = min(v_cockpit - 1, 127);
+        f = float(u_pit_light4[pit >> 2][pit & 3]);
+      } else if (u_dos == 1 && u_dos_smooth == 0 && u_dos_near > 0 && kind == 3) {
+        f = v_sph.w;
+      } else {
+        vec3 light = normalize(u_dos_lpos - (u_dos_dir != 0 ? vec3(0.0) : v_world));
+        f = trunc(127.0 * dot(nf, light));
+      }
+    }
     float lev = floor(floor(C / 2.0) * (floor(f * (128.0 - u_dos_amb) / 128.0) + u_dos_amb) / 1088.0);
     if (u_dos_fogdist > 0.0) lev -= v_dkey >= 0.0 ? float((int(v_dkey) * 16 / int(u_dos_fogdist)) >> 4) : floor(max(-v_viewpos.z, 0.0) / u_dos_fogdist);
     lev = clamp(lev, 0.0, 15.0);
@@ -251,7 +301,12 @@ void main() {
     // part in its u (i, or 0); filled and dithered as 0x59e77 does (dos_gouraud). Flat-lit (types 1 / 2, 0x59180) and
     // textured (5-7: 0x5b549 affine, 0x3fb20 perspective) polygons have no dither in DOS
     if (kind == 3) { o_color = vec4(dos_gouraud(lev), 1.0); return; }
-    vec4 tx = textureLod(u_tex, v_uv / u_texsize, 0.0); if (tx.a < 0.5) discard;
+    bool affine = v_cockpit_count < 0 ? v_cockpit_count <= -8 :
+                  v_texsel < 0 && ((-v_texsel) & 4) != 0;
+    vec2 uv = affine ? v_uvl + vec2(0.5) : v_uv;
+    vec2 span_uv;
+    if (v_cockpit_count < 0 && dos_texture_uv(span_uv)) uv = span_uv;
+    vec4 tx = textureLod(u_tex, uv / u_texsize, 0.0); if (tx.a < 0.5) discard;
     float ti = floor(tx.r * 255.0 + 0.5);
     // DOS MW2.EXE 0x38e38: damage remaps shaded levels, with full light bypassing LUMA.
     int shade = int(lev);

@@ -36,6 +36,7 @@ layout(std140, set = UBO_SET, binding = 0) uniform WorldFrame {
     vec4  u_tilc[2];
     vec4  u_tidp[8];
     vec4  u_tidc[8];   // xyz (was vec3[8])
+    ivec4 u_pit_light4[32];
     ivec4 u_pit_rank4[32];   // u_pit_rank[128] (GLR_PIT_MAX), four to an ivec4
 };
 
@@ -51,6 +52,17 @@ layout(std140, set = UBO_SET, binding = 1) uniform WorldDraw {
 #define u_pit_rank(i) u_pit_rank4[(i) >> 2][(i) & 3]
 
 #if DOS_LOOK
+const int DOS_COCKPIT_NEAR = 32;
+
+// Unsigned product as low and high words on the 32-bit shader targets.
+uvec2 dos_product(uint a, uint b) {
+  uint low = (a & 0xffffu) * (b & 0xffffu);
+  uint cross_a = (a >> 16) * (b & 0xffffu) + (low >> 16);
+  uint cross_b = (a & 0xffffu) * (b >> 16) + (cross_a & 0xffffu);
+  uint high = (a >> 16) * (b >> 16) + (cross_a >> 16) + (cross_b >> 16);
+  return uvec2((cross_b << 16) | (low & 0xffffu), high);
+}
+
 // the layer's vertex buffer read as floats (13 a vertex) - the OpenGL program's samplerBuffer u_dos_vtx (R32F)
 layout(std430, set = SSBO_SET, binding = SSBO_BINDING) readonly buffer DosVtx { float u_dos_vtx[]; };
 #endif
@@ -96,7 +108,7 @@ float dos_vf(int k, int f) { return u_dos_vtx[k * 13 + f]; }
 vec3 dos_vpos(int k) { return vec3(u_dos_vtx[k * 13], u_dos_vtx[k * 13 + 1], u_dos_vtx[k * 13 + 2]); }
 #endif
 
-// the varyings, packed by interpolation (13 locations: within every backend's minimum of 16 vec4 outputs)
+// Varyings use 13 locations here. The DOS stages use the remaining three for clipped cockpit corners.
 #define V_LOCATIONS \
     VLOC(0) VARY vec3 v_normal; \
     VLOC(1) VARY vec2 v_uv; \
@@ -106,8 +118,8 @@ vec3 dos_vpos(int k) { return vec3(u_dos_vtx[k * 13], u_dos_vtx[k * 13 + 1], u_d
     VLOC(5) VARY vec3 v_bary; \
     VLOC(6) VARY vec3 v_tic; \
     VLOC(7) flat VARY ivec4 v_i0; \
-    VLOC(8) flat VARY ivec2 v_i1; \
-    VLOC(9) flat VARY vec4 v_sph; \
+    VLOC(8) flat VARY ivec4 v_i1; \
+    VLOC(9) flat VARY ivec4 v_sphere_bits; \
     VLOC(10) flat VARY float v_dkey; \
     VLOC(11) noperspective VARY vec4 v_np; \
     VLOC(12) noperspective VARY float v_tivf;
@@ -118,5 +130,7 @@ vec3 dos_vpos(int k) { return vec3(u_dos_vtx[k * 13], u_dos_vtx[k * 13 + 1], u_d
 #define v_tif    v_i0.w
 #define v_dnib   v_i1.x
 #define v_ticm   v_i1.y
+#define v_cockpit v_i1.z
+#define v_cockpit_count v_i1.w
 #define v_gs     v_np.xy   // the DOS Gouraud shade (a_uv), screen-linear as MW2.EXE 0x59e77 steps it
 #define v_uvl    v_np.zw   // the texel uv screen-linear: the ATi Rage edition's affine polygons (u_ati)

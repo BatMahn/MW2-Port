@@ -23,6 +23,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -33,8 +34,15 @@ typedef struct {
     float clip[4];
     float normal[3], uv[2], color[3], viewpos[3], world[3], tic[3], sph[4];
     float dkey, tivf;
-    int texsel, emask, bb, tif, dnib, ticm;
+    int texsel, emask, bb, tif, dnib, ticm, cockpit_rank, dos_far, sphere_culled;
 } wv;
+
+enum { NOT_COCKPIT = -2 };
+
+static float dos_cockpit_depth(int rank)
+{
+    return -1.0f + 0.01f * (1.0f - (float)(rank + 1) / 256.0f);
+}
 
 static const float *g_v0, *g_v1, *g_v2, *g_sb;   /* the bound buffers (vertex 0 at index 0), the storage buffer */
 static size_t g_n0, g_n1, g_n2, g_nsb;           /* their sizes in vertices (floats for the storage buffer) */
@@ -90,9 +98,10 @@ static int dos_ebits(int b) { return ((int)(dos_vf(b, 12) + 0.5f) % 32) / 3; }
 typedef struct {
     int first_tri, end_tri;
     float key;
-} dos_fog_cache;
+    float nearest;
+} dos_polygon_depth_cache;
 
-static void vertex_stage(int vid, int i, wv *o, dos_fog_cache *fog)
+static void vertex_stage(int vid, int i, wv *o, dos_polygon_depth_cache *depth)
 {
     const float *a = g_v0 && (size_t)i < g_n0 ? g_v0 + (size_t)i * FPV : NULL;
     static const float Z[FPV];
@@ -137,35 +146,54 @@ static void vertex_stage(int vid, int i, wv *o, dos_fog_cache *fog)
         }
     }
     /* (the DOS Gouraud fill's coverage push-out is not done: GL's coverage rule - docs/RENDERER_GL12.md) */
+    o->cockpit_rank = NOT_COCKPIT;
     if (pit > 0 && F->u_dos != 0) {   /* the DOS cockpit set's draw order */
         int ix = pit - 1 < 127 ? pit - 1 : 127, rk = F->u_pit_rank4[ix >> 2][ix & 3];
+        o->cockpit_rank = rk;
         if (rk < 0) { o->clip[0] = o->clip[1] = o->clip[2] = 2.0f; o->clip[3] = 1.0f; }
-        else o->clip[2] = (-1.0f + 0.01f * (1.0f - (float)(rk + 1) / 256.0f)) * o->clip[3];
+        else o->clip[2] = dos_cockpit_depth(rk) * o->clip[3];
     }
+    o->sphere_culled = 0;
     if (F->u_far > 0.0f && sph[3] > 0.0f) {   /* the view distance */
         float sc4[4] = {sph[0], sph[1], sph[2], 1.0f}, sc[4], rr = F->u_far + sph[3];
         mat4v(F->u_view, sc4, sc);
-        if (sc[0] * sc[0] + sc[1] * sc[1] + sc[2] * sc[2] > rr * rr || -sc[2] - sph[3] > F->u_far) { o->clip[0] = o->clip[1] = o->clip[2] = 2.0f; o->clip[3] = 1.0f; }
+        if (sc[0] * sc[0] + sc[1] * sc[1] + sc[2] * sc[2] > rr * rr || -sc[2] - sph[3] > F->u_far) {
+            o->clip[0] = o->clip[1] = o->clip[2] = 2.0f; o->clip[3] = 1.0f;
+            o->sphere_culled = 1;
+        }
     }
     o->dkey = -1.0f;
-    if (F->u_dos != 0 && F->u_dos_fogdist > 0.0f && G.prog == RB_PROG_WORLD_DOS && g_sb &&
-        fabsf(dos_vf(vid, 0) - a[0]) + fabsf(dos_vf(vid, 2) - a[2]) < 0.01f) {
-        /* Every triangle in a fan uses the same farthest corner. */
-        int tri = vid / 3;
-        if (tri < fog->first_tri || tri >= fog->end_tri) {
-            int t = tri, k, c;
-            float km = -1e9f, w3[3];
-            for (k = 0; k < 16 && t > 0; k++) { if (dos_ebits(3 * t) & 4) break; t--; }
-            for (k = 0; k < 16; k++) {
-                int b = 3 * (t + k);
-                for (c = 0; c < 3; c++) { float z; dos_vpos(b + c, w3); z = dos_camz(w3); if (z > km) km = z; }
-                if (dos_ebits(b) & 2) break;
+    o->dos_far = 0;
+    if (F->u_dos != 0 && G.prog == RB_PROG_WORLD_DOS && g_sb) {
+        const float far = 4.0f * F->u_far;
+        const int check_far = far > 0.0f && pit == 0 && !o->bb && !G.D.u_unlit && dos_camz(a) > far;
+        if ((check_far || F->u_dos_fogdist > 0.0f) &&
+            fabsf(dos_vf(vid, 0) - a[0]) + fabsf(dos_vf(vid, 2) - a[2]) < 0.01f) {
+            /* DOS rejects a polygon only when every source corner is beyond far (MW2.EXE 0x3e1de). */
+            int tri = vid / 3;
+            if (tri < depth->first_tri || tri >= depth->end_tri) {
+                int t = tri, k, c;
+                float nearest = 1e9f, farthest = -1e9f, w3[3];
+                for (k = 0; k < 16 && t > 0; k++) { if (dos_ebits(3 * t) & 4) break; t--; }
+                for (k = 0; k < 16; k++) {
+                    int b = 3 * (t + k);
+                    for (c = 0; c < 3; c++) {
+                        float z;
+                        dos_vpos(b + c, w3);
+                        z = dos_camz(w3);
+                        if (z < nearest) nearest = z;
+                        if (z > farthest) farthest = z;
+                    }
+                    if (dos_ebits(b) & 2) break;
+                }
+                depth->first_tri = t;
+                depth->end_tri = t + (k < 16 ? k + 1 : 16);
+                depth->key = farthest;
+                depth->nearest = nearest;
             }
-            fog->first_tri = t;
-            fog->end_tri = t + (k < 16 ? k + 1 : 16);
-            fog->key = km;
+            o->dkey = depth->key;
+            o->dos_far = check_far && depth->nearest > far;
         }
-        o->dkey = fog->key;
     }
     mat4v(F->u_view, p, q);
     memcpy(o->viewpos, q, sizeof o->viewpos);
@@ -536,6 +564,44 @@ static void blend_fill(const gl12_key *k, const sv *p, int n)
 
 /* ---- the DOS horizon fill (world.frag u_horizon; MW2.EXE 0x3c000): the viewport cut at the horizon, the band's
  * iso-lines; window coordinates in, NDC out */
+static int horizon_row(int row, int line, int height, int step)
+{
+    if (row > line) return 0xef;
+    const int dy = row - (line - height);
+    if (height <= 0 || dy < 0) return 0xe0;
+    const int shade = (0xe0 << 16) + 0x8000 + dy * step;
+    return (shade >> 16) | (((shade + 0x8000) >> 16) != (shade >> 16) ? 0x100 : 0);
+}
+
+static void horizon_banded(const gl12_key *key)
+{
+    const int line = (int)G.F.u_hz_c[2], height = (int)G.F.u_hz_c[3];
+    const int step = (int)G.F.u_hz_band;
+    const int phase = ((int)G.F.u_hz_c[1] + 1 - (int)G.F.u_hz_c[0] - (line - height)) & 1;
+    gl12_key paired = *key;
+    paired.tex = G.tex[1];
+    paired.var = GV_DOSPAIR;
+    for (int start = 0, end; start < G.vp[3]; start = end) {
+        const int shade = horizon_row(start, line, height, step);
+        const int lo = shade & 255, checker = shade >> 8;
+        for (end = start + 1; end < G.vp[3] && horizon_row(end, line, height, step) == shade; end++) {}
+        const float top = 1.0f - 2.0f * (float)start / (float)G.vp[3];
+        const float bottom = 1.0f - 2.0f * (float)end / (float)G.vp[3];
+        const sv q[4] = {{.x = -1, .y = bottom}, {.x = 1, .y = bottom},
+                         {.x = 1, .y = top}, {.x = -1, .y = top}};
+        if (g_pal_ok) pal_poly(&paired, q, 4, lo, checker, phase);
+        else {
+            float colour[4];
+            dos_colour((float)lo, colour);
+            emit_poly(key, q, 4, colour, checker ? (phase ? 2 : 1) : 0);
+            if (checker) {
+                dos_colour((float)(lo + 1), colour);
+                emit_poly(key, q, 4, colour, phase ? 1 : 2);
+            }
+        }
+    }
+}
+
 static void horizon(void)
 {
     const rb_world_frame *F = &G.F;
@@ -549,6 +615,7 @@ static void horizon(void)
     key_init(&k);
     k.no_depth_write = 1;
     k.depth_func = GL_ALWAYS;
+    if (G.D.u_horizon == 2) { horizon_banded(&k); return; }
     for (i = 0; i < 4; i++) {
         q[i].x = (X[i] - vx) / vw * 2.0f - 1.0f; q[i].y = (Y[i] - vy) / vh * 2.0f - 1.0f; q[i].z = 0.999f;
         q[i].s = F->u_hz_r[1] * (X[i] - F->u_hz_c[0]) / F->u_hz_c[2] + F->u_hz_u[1] * (Y[i] - F->u_hz_c[1]) / F->u_hz_c[3] + F->u_hz_f[1];
@@ -631,6 +698,13 @@ static void pal_poly(const gl12_key *key, const sv *p, int n, int lo, int checke
     }
 }
 
+static int dos_shade_cockpit_corner(int colour, int level)
+{
+    /* 0x3bb80: scale the integral shade nibble after clipping the original 16.16 colour. */
+    if (colour < 0x300000) return colour;
+    return (colour & ~0xfffff) + ((colour & 0xf0000) >> 4) * (level + 1);
+}
+
 /* the DOS Gouraud fill (MW2.EXE 0x59e77) exactly, as world.frag's dos_gouraud computes it per pixel: the polygon's
  * vertices projected as 0x3dfb7, its two chains walked row by row (dos_gchain), each row's span from the left chain's
  * x >> 16 to the right's inclusive, the shade stepped per pixel pair, the dither's 0x7fff on the pixels with k + r even.
@@ -640,8 +714,10 @@ static int dos_gouraud_spans(const wv *v0, int lev)
 {
     const float g = ((float)lev + 1.0f) / 16.0f;
     const int vpo_x = (int)G.F.u_vpo[0], vpo_y = (int)G.F.u_vpo[1], vph = (int)G.F.u_vp[1];
-    const int near_depth = G.F.u_dos_near, inset = near_depth > 0;
-    const int s0 = (inset ? abs(v0->texsel) : v0->texsel) - 1;
+    const int cockpit = v0->cockpit_rank != NOT_COCKPIT;
+    const int near_depth = cockpit ? DOS_COCKPIT_NEAR : G.F.u_dos_near;
+    const int use_dos_plane = near_depth > 0;
+    const int s0 = (use_dos_plane ? abs(v0->texsel) : v0->texsel) - 1;
     const int xmin = G.vp[0], xmax = xmin + G.vp[2];
     const int ybase = vph - 1 + vpo_y;
     const int ymin = ybase - (G.vp[1] + G.vp[3] - 1);
@@ -657,8 +733,8 @@ static int dos_gouraud_spans(const wv *v0, int lev)
             float w3[3], q4[4], cl[4];
             dos_vpos(b + c, w3);
             dos_camera_point(w3, cam[n]);
-            cam[n][3] = (int)floorf((dos_vf(b + c, 7) + dos_vf(b + c, 6) * g) * 65536.0f + 0.5f);
-            if (inset) {
+            cam[n][3] = (int)floorf((dos_vf(b + c, 7) + dos_vf(b + c, 6) * (cockpit ? 1.0f : g)) * 65536.0f + 0.5f);
+            if (use_dos_plane) {
                 if (cam[n][2] < near_depth) clipped = 1;
             } else {
                 q4[0] = w3[0]; q4[1] = w3[1]; q4[2] = w3[2]; q4[3] = 1.0f;
@@ -673,10 +749,10 @@ static int dos_gouraud_spans(const wv *v0, int lev)
         if (last) break;
     }
     /* 0x3e1de walks the edges in source order and 0x3de4e interpolates from the nearer endpoint. */
-    if (!inset) m = n;
-    for (i = 0; inset && i <= n && n >= 3; i++) {
+    if (!use_dos_plane) m = n;
+    for (i = 0; use_dos_plane && i <= n && n >= 3; i++) {
         const int *a = cam[(i + n - 1) % n], *b = cam[i % n];
-        const int a_behind = inset && a[2] < near_depth, b_behind = inset && b[2] < near_depth;
+        const int a_behind = a[2] < near_depth, b_behind = b[2] < near_depth;
         if (i > 0 && a_behind != b_behind) {
             const int *lo = a_behind ? a : b, *hi = a_behind ? b : a;
             const int span = hi[2] - lo[2], step = near_depth - lo[2];
@@ -699,16 +775,19 @@ static int dos_gouraud_spans(const wv *v0, int lev)
         g_lastpoly = s0;
         return 1;
     }
+    if (cockpit) for (i = 0; i < m; i++) CF[i] = dos_shade_cockpit_corner(CF[i], lev);
     ybot = V[0][1];
     for (i = 1; i < m; i++) {
         if (V[i][1] <= V[top][1]) top = i;
         if (V[i][1] > ybot) ybot = V[i][1];
     }
-    if (ybot < ymin || V[top][1] > ymax || ybot - V[top][1] > 4096) {
+    if (ybot < ymin || V[top][1] > ymax || (!cockpit && ybot - V[top][1] > 4096)) {
         g_lastpoly = s0;
         return 1;
     }
-    {   /* the depth plane from the vertex stage's corners (the cockpit's ranks included) */
+    if (cockpit) {
+        pc = dos_cockpit_depth(v0->cockpit_rank);
+    } else {   /* the depth plane from the vertex stage's corners */
         float X[20], Y[20], Z[20], best = 0;
         int n = 0, a, b, c;
         if (clipped) {
@@ -749,14 +828,16 @@ static int dos_gouraud_spans(const wv *v0, int lev)
         const int x0 = span.x, w = span.width, st = span.step;
         const int py = ybase - y;
         const float y0n = ((float)py - (float)G.vp[1]) / (float)G.vp[3] * 2.0f - 1.0f, y1n = ((float)(py + 1) - (float)G.vp[1]) / (float)G.vp[3] * 2.0f - 1.0f;
-        if (w < 0 || w > 8192) continue;
+        if (w < 0 || (!cockpit && w > 8192)) continue;
         {   /* pixel pair j (pixels 2j, 2j + 1) shares val = cL + j s: lo = val >> 16 and hi = (val + 0x7fff) >> 16 (lo or lo +
              * 1), hi on the pixels with k + r even = (px + py + B) even: column 1 where x + y + phase is odd, phase = B + 1 */
             const int span_x = vpo_x + x0, phase = (ybase - V[top][1] - span_x + 1) & 1;
-            const int n2 = w / 2 + 1;
+            int n2 = w / 2 + 1;
             int j = 0, j1;
-            if (span_x + w < xmin) continue;
-            while (j < n2 && span_x + 2 * j < xmax) {
+            if (span_x + w < xmin || span_x >= xmax) continue;
+            if (span_x < xmin) j = (xmin - span_x) / 2;
+            if (n2 > (xmax - span_x + 1) / 2) n2 = (xmax - span_x + 1) / 2;
+            while (j < n2) {
                 const unsigned val = (unsigned)span.shade + (unsigned)j * (unsigned)st;
                 const int lo = (int)((val >> 16) & 0xffu), hi = (int)(((val + 0x7fffu) >> 16) & 0xffu);
                 int kend;
@@ -944,6 +1025,251 @@ static void dos_flat(const wv *v[3], int idx)
     gl12_batch(&k, o, 3);
 }
 
+/* The DOS texture mappers share the edge walk. Types 5 and 6 clip the
+ * polygon to the viewport first (0x7496c). Type 7 clips each span (0x5b549). */
+typedef struct {
+    int x, y;
+    int64_t attr[3];
+    double depth;
+} dos_tex_point;
+
+static dos_tex_point dos_tex_vertex(const int camera[3], const int64_t uv[2], double depth, int affine)
+{
+    int xy[2];
+    dos_screen_point(camera, xy);
+    dos_tex_point v = {xy[0], xy[1], {uv[0], uv[1], camera[2]}, depth};
+    if (!affine) {
+        v.attr[2] = INT64_C(0xa000000000) / camera[2];
+        for (int k = 0; k < 2; k++)
+            v.attr[k] = (uv[k] * v.attr[2] + (INT64_C(1) << 29)) >> 30;
+    }
+    return v;
+}
+
+static int dos_tex_axis(const dos_tex_point *v, int axis)
+{
+    return axis ? v->y : v->x;
+}
+
+static dos_tex_point dos_tex_crossing(dos_tex_point a, dos_tex_point b, int axis, int limit)
+{
+    if (dos_tex_axis(&a, axis) > dos_tex_axis(&b, axis)) {
+        const dos_tex_point t = a;
+        a = b;
+        b = t;
+    }
+    const int64_t one = INT64_C(1) << 30;
+    const int64_t weight = (limit - dos_tex_axis(&a, axis)) * one /
+                           (dos_tex_axis(&b, axis) - dos_tex_axis(&a, axis));
+    dos_tex_point v;
+    v.x = a.x + (int)(((b.x - a.x) * weight + (one >> 1)) >> 30);
+    v.y = a.y + (int)(((b.y - a.y) * weight + (one >> 1)) >> 30);
+    v.depth = a.depth + (b.depth - a.depth) * (double)weight / (double)one;
+    for (int k = 0; k < 3; k++)
+        v.attr[k] = a.attr[k] + (((b.attr[k] - a.attr[k]) * weight + (one >> 1)) >> 30);
+    return v;
+}
+
+static int dos_tex_clip(const dos_tex_point *v, int n, dos_tex_point *out, int axis, int limit, int dir)
+{
+    int count = 0;
+    dos_tex_point prev = v[n - 1];
+    int prev_in = (dos_tex_axis(&prev, axis) - limit) * dir >= 0;
+    for (int i = 0; i < n; i++) {
+        const int in = (dos_tex_axis(&v[i], axis) - limit) * dir >= 0;
+        if (count + (in != prev_in) + in > 24) return -1;
+        if (in != prev_in) out[count++] = dos_tex_crossing(prev, v[i], axis, limit);
+        if (in) out[count++] = v[i];
+        prev = v[i];
+        prev_in = in;
+    }
+    return count;
+}
+
+typedef struct {
+    int y0, y1;
+    dos_tex_point start, slope;
+} dos_tex_edge;
+
+static dos_tex_edge dos_tex_make_edge(dos_tex_point a, dos_tex_point b)
+{
+    if (a.y > b.y) { dos_tex_point tmp = a; a = b; b = tmp; }
+    dos_tex_edge e = {0};
+    e.y0 = a.y;
+    e.y1 = b.y;
+    int height = e.y1 - e.y0;
+    if (height == 0) return e;
+    e.start = a;
+    e.start.x = a.x * 65536 + 0x8000;
+    e.slope.x = (b.x - a.x) * 65536 / height;
+    e.slope.depth = (b.depth - a.depth) / (double)height;
+    for (int k = 0; k < 3; k++) e.slope.attr[k] = (b.attr[k] - a.attr[k]) / height;
+    return e;
+}
+
+static dos_tex_point dos_tex_row(const dos_tex_edge *edge, int y)
+{
+    const int elapsed = y - edge->y0;
+    dos_tex_point point = edge->start;
+    point.x += edge->slope.x * elapsed;
+    point.depth += edge->slope.depth * elapsed;
+    for (int k = 0; k < 3; k++) point.attr[k] += edge->slope.attr[k] * elapsed;
+    return point;
+}
+
+static int64_t dos_tex_project(const dos_tex_point *v, int k)
+{
+    return v->attr[k] * (INT64_C(1) << 30) / v->attr[2] + 0x8000;
+}
+
+static void dos_tex_line(const gl12_key *key, int x, int y, int width,
+                             const int64_t uv[2], const int64_t delta[2],
+                             double depth, double d_depth)
+{
+    gl12_vtx q[2] = {0};
+    const double su = 1.0 / (65536.0 * G.D.u_texsize[0]), sv = 1.0 / (65536.0 * G.D.u_texsize[1]);
+    for (int j = 0; j < 2; j++) {
+        const int offset = j * width;
+        q[j].p[0] = (float)(2 * (x + offset) + 1) / G.F.u_vp[0] - 1.0f;
+        q[j].p[1] = 1.0f - (float)(2 * y + 1) / G.F.u_vp[1];
+        q[j].p[2] = (float)(depth + offset * d_depth);
+        q[j].p[3] = q[j].t0[3] = 1.0f;
+        q[j].t0[0] = (float)((uv[0] + offset * delta[0]) * su);
+        q[j].t0[1] = (float)((uv[1] + offset * delta[1]) * sv);
+        q[j].c[0] = q[j].c[1] = q[j].c[2] = q[j].c[3] = 1.0f;
+    }
+    gl12_batch(key, q, 2);
+}
+
+static int g_tex_span_begin, g_tex_span_end;
+
+static int dos_textured_spans(const wv *v0, gl12_key key, int material)
+{
+    const rb_world_frame *F = &G.F;
+    const int affine = material != 5;
+    key.line_width = 1;
+    const int w = (int)F->u_vp[0], h = (int)F->u_vp[1];
+    if (!((w == 320 && h == 200) || (w == 640 && h == 480) || (w == 1024 && h == 768)) ||
+        F->u_dos_near < (affine ? 1 : 321) || !g_sb || v0->sphere_culled) return 0;
+    const int i = (int)(v0 - g_vs) + g_vfirst;
+    if (i >= g_tex_span_begin && i < g_tex_span_end) return 1;
+    if (i < g_vfirst || i + 2 >= g_vfirst + g_vcount || (dos_ebits(i) & 4) == 0) return 0;
+    int vertices[18] = {i};
+    int n = 1, next = i;
+    for (; next + 2 < g_vfirst + g_vcount && n < 17; next += 3) {
+        vertices[n++] = next + 1;
+        if ((dos_ebits(next) & 2) != 0) {
+            vertices[n++] = next + 2;
+            break;
+        }
+    }
+    if (n < 3 || next + 2 >= g_vfirst + g_vcount || (dos_ebits(next) & 2) == 0) return 0;
+    dos_tex_point planes[2][24];
+    int active = 0, top = INT_MAX, bottom = INT_MIN;
+    const int near = F->u_dos_near;
+    int camera[18][3];
+    int64_t uv[18][2];
+    double depth[18];
+    for (int j = 0; j < n; j++) {
+        float wp[3];
+        dos_vpos(vertices[j], wp);
+        dos_camera_point(wp, camera[j]);
+        const float *clip = g_vs[vertices[j] - g_vfirst].clip;
+        depth[j] = clip[3] > 0.0f ? (double)clip[2] / (double)clip[3] : -1.0;
+        for (int k = 0; k < 2; k++) {
+            float coordinate = dos_vf(vertices[j], 6 + k);
+            if (coordinate < 0.0f || coordinate > 8191.0f) return 0;
+            uv[j][k] = (int64_t)round((double)coordinate * 65536.0);
+        }
+    }
+    int count = 0;
+    for (int j = 0; j <= n; j++) {
+        const int a = (j + n - 1) % n, b = j % n;
+        const int behind_a = camera[a][2] < near, behind_b = camera[b][2] < near;
+        if (j > 0 && behind_a != behind_b) {
+            const int lo = behind_a ? a : b, hi = behind_a ? b : a;
+            const int64_t range = (int64_t)camera[hi][2] - camera[lo][2];
+            const int64_t step = (int64_t)near - camera[lo][2];
+            int at[3] = {0, 0, near};
+            int64_t clipped_uv[2];
+            for (int k = 0; k < 2; k++)
+                at[k] = camera[lo][k] + (int)(((int64_t)camera[hi][k] - camera[lo][k]) * step / range);
+            for (int k = 0; k < 2; k++)
+                clipped_uv[k] = uv[lo][k] + (uv[hi][k] - uv[lo][k]) * step / range;
+            if (count >= 24) return 0;
+            planes[active][count++] = dos_tex_vertex(at, clipped_uv, -1.0, affine);
+        }
+        if (j < n && !behind_b) {
+            if (count >= 24) return 0;
+            planes[active][count++] = dos_tex_vertex(camera[b], uv[b], depth[b], affine);
+        }
+    }
+    n = count;
+    if (n < 3) return 0;
+    for (int j = 0; j < n; j++) {
+        const dos_tex_point *point = &planes[active][j];
+        if (abs(point->x) > 16000 || abs(point->y) > 16000) return 0;
+    }
+    const int limits[4] = {0, 0, w - 1, h - 1};
+    if (material != 7) {
+        for (int p = 0; p < 4; p++) {
+            n = dos_tex_clip(planes[active], n, planes[active ^ 1], p & 1, limits[p], p < 2 ? 1 : -1);
+            if (n < 3) return 0;
+            active ^= 1;
+        }
+    }
+    g_tex_span_begin = i + 3;
+    g_tex_span_end = next + 3;
+    const dos_tex_point *v = planes[active];
+    for (int j = 0; j < n; j++) {
+        if (v[j].y < top) top = v[j].y;
+        if (v[j].y > bottom) bottom = v[j].y;
+    }
+    dos_tex_edge edges[24];
+    for (int j = 0; j < n; j++) edges[j] = dos_tex_make_edge(v[j], v[(j + 1) % n]);
+    for (int y = top < 0 ? 0 : top; y <= bottom && y < h; y++) {
+        const int choose_y = y == bottom ? y - 1 : y;
+        dos_tex_point edge[2];
+        int count = 0;
+        for (int j = 0; j < n && count < 2; j++) {
+            const dos_tex_edge *e = &edges[j];
+            if (choose_y >= e->y0 && choose_y < e->y1) edge[count++] = dos_tex_row(e, y);
+        }
+        if (count < 2) continue;
+        dos_tex_point l = edge[edge[0].x > edge[1].x];
+        const dos_tex_point r = edge[edge[0].x <= edge[1].x];
+        const int x0 = l.x >> 16, width = (r.x >> 16) - x0 + 1;
+        if (x0 >= w || x0 + width <= 0 || width <= 0 || l.attr[2] <= 0 || r.attr[2] <= 0) continue;
+        const double d_depth = (r.depth - l.depth) / (double)width;
+        if (affine) {
+            int64_t uv[2], delta[2];
+            const int skip = x0 < 0 ? -x0 : 0;
+            const int end = x0 + width > w ? w - x0 : width;
+            const int divisor = material == 7 && width > 1 ? width - 1 : width;
+            for (int k = 0; k < 2; k++) {
+                delta[k] = (r.attr[k] - l.attr[k]) / divisor;
+                uv[k] = l.attr[k] + 0x8000 + skip * delta[k];
+            }
+            dos_tex_line(&key, x0 + skip, y, end - skip, uv, delta, l.depth + skip * d_depth, d_depth);
+            continue;
+        }
+        int64_t d_attr[3], uv[2] = {dos_tex_project(&l, 0), dos_tex_project(&l, 1)};
+        for (int k = 0; k < 3; k++) d_attr[k] = (r.attr[k] - l.attr[k]) / width * 16;
+        for (int start = 0; start < width; start += 16) {
+            const int run = width - start < 16 ? width - start : 16;
+            for (int k = 0; k < 3; k++) l.attr[k] += d_attr[k];
+            int64_t delta[2];
+            for (int k = 0; k < 2; k++) {
+                delta[k] = run == 16 ? (dos_tex_project(&l, k) - uv[k]) >> 4 :
+                           (dos_tex_project(&r, k) - uv[k]) / run;
+            }
+            dos_tex_line(&key, x0 + start, y, run, uv, delta, l.depth + start * d_depth, d_depth);
+            for (int k = 0; k < 2; k++) uv[k] += run * delta[k];
+        }
+    }
+    return 1;
+}
+
 static void world_tri(const wv *v0, const wv *v1, const wv *v2)
 {
     const rb_world_frame *F = &G.F;
@@ -953,6 +1279,7 @@ static void world_tri(const wv *v0, const wv *v1, const wv *v2)
     float col[3][4];
     int i, c;
     gl12_key k = g_k;
+    if (fl->dos_far) return;
 #ifdef MW2_CLASSIC_MAC
     /* Reject invisible triangles before CPU lighting and texture setup. The
      * exact DOS span path works on the entire fan and needs its first corner. */
@@ -1014,8 +1341,8 @@ static void world_tri(const wv *v0, const wv *v1, const wv *v2)
     if (F->u_dos != 0 && G.prog == RB_PROG_WORLD_DOS) {   /* the DOS edition (world.frag) */
         int kind = (int)(fl->color[0] + 0.5f);
         float base = floorf(fl->color[1] + 0.5f), Cc = floorf(fl->color[2] + 0.5f);
-        float n[3], ctr[3], wc[3], nl, Ld[3], nf[3], f, lev;
-        if (kind == 0) { dos_flat(v, (int)base); return; }
+        float n[3], ctr[3], wc[3], nl, nf[3], f, lev;
+        if (fl->cockpit_rank == -1) return;
         if (kind == 4) {   /* a billboard's texel indices as they are */
             static const float wh[4] = {1, 1, 1, 1};
             if (!g_tex_ok) return;
@@ -1030,9 +1357,6 @@ static void world_tri(const wv *v0, const wv *v1, const wv *v2)
             wc[c] = (v0->world[c] + v1->world[c] + v2->world[c]) / 3.0f;
         }
         nl = len3(n);
-        if (F->u_dos_dir) memcpy(Ld, F->u_dos_lpos, sizeof Ld);
-        else for (c = 0; c < 3; c++) Ld[c] = F->u_dos_lpos[c] - wc[c];
-        { float l = len3(Ld); if (l > 0) for (c = 0; c < 3; c++) Ld[c] /= l; }
         for (c = 0; c < 3; c++) nf[c] = nl > 0 ? -n[c] / nl : 0.0f;
         if (nl > 0) {   /* one-sided: (viewpos) . (view's 3 x 3 x nf) >= 0 not drawn */
             const float *m = F->u_view;
@@ -1040,7 +1364,19 @@ static void world_tri(const wv *v0, const wv *v1, const wv *v2)
             for (c = 0; c < 3; c++) vn[c] = m[c] * nf[0] + m[4 + c] * nf[1] + m[8 + c] * nf[2];
             if (dot3(ctr, vn) >= 0.0f) return;
         }
-        f = nl > 0 ? truncf(127.0f * dot3(nf, Ld)) : 127.0f;
+        if (kind == 0) { dos_flat(v, (int)base); return; }
+        f = 127.0f;
+        if (nl > 0.0f) {
+            if (g12_exact_spans && (v0->cockpit_rank >= 0 || (kind == 3 && !F->u_dos_smooth && F->u_dos_near > 0))) {
+                f = (float)dos_polygon_light(v0->world, nf, F->u_dos_lpos, F->u_dos_dir);
+            } else {
+                float light[3];
+                for (c = 0; c < 3; c++) light[c] = F->u_dos_lpos[c] - (F->u_dos_dir ? 0.0f : wc[c]);
+                const float length = len3(light);
+                if (length > 0) for (c = 0; c < 3; c++) light[c] /= length;
+                f = truncf(127.0f * dot3(nf, light));
+            }
+        }
         lev = floorf(floorf(Cc / 2.0f) * (floorf(f * (128.0f - F->u_dos_amb) / 128.0f) + F->u_dos_amb) / 1088.0f);
         if (F->u_dos_fogdist > 0.0f)
             lev -= fl->dkey >= 0.0f ? (float)(((int)fl->dkey * 16 / (int)F->u_dos_fogdist) >> 4) : floorf((-ctr[2] > 0 ? -ctr[2] : 0.0f) / F->u_dos_fogdist);
@@ -1053,7 +1389,18 @@ static void world_tri(const wv *v0, const wv *v1, const wv *v2)
             static const float wh[4] = {1, 1, 1, 1};
             if (!g_tex_ok) return;
             k.var = GV_DOS; k.param = (int)lev; k.alpha_func = GL_GEQUAL; k.alpha_ref = 0.5f;
-            for (i = 0; i < 3; i++) { out_vtx(&o[i], v[i], wh); o[i].t0[0] = v[i]->uv[0] / D->u_texsize[0]; o[i].t0[1] = v[i]->uv[1] / D->u_texsize[1]; }
+            const int affine = fl->texsel < 0 && ((-fl->texsel) & 4);
+            const int clipped_affine = fl->texsel < 0 && ((-fl->texsel) & 8);
+            const int material = affine ? (clipped_affine ? 6 : 7) : 5;
+            if (g12_exact_spans && !D->u_unlit && dos_textured_spans(v0, k, material)) return;
+            for (i = 0; i < 3; i++) {
+                out_vtx(&o[i], v[i], wh);
+                const float q = affine ? o[i].p[3] : 1.0f;
+                const float bias = affine ? 0.5f : 0.0f;
+                o[i].t0[0] = (v[i]->uv[0] + bias) / D->u_texsize[0] * q;
+                o[i].t0[1] = (v[i]->uv[1] + bias) / D->u_texsize[1] * q;
+                o[i].t0[3] = q;
+            }
             gl12_batch(&k, o, 3);
         }
         return;
@@ -1140,7 +1487,7 @@ void gl12_world_draw(int first, int count)
     const uint8_t *b;
     int i;
     gl12_tex *t0;
-    dos_fog_cache fog = {0};
+    dos_polygon_depth_cache depth = {0};
     if (count > cap) {
         wv *q = realloc(vs, (size_t)count * sizeof *q);
         if (!q) return;
@@ -1161,7 +1508,7 @@ void gl12_world_draw(int first, int count)
     g_nsb = b ? bytes / 4 : 0;
     {   /* the DOS palette-pair texture (the DOS table on unit 1) */
         int tw = 0, th = 0;
-        g_pal_ok = ((!g12_exact_spans && G.D.u_horizon) ||
+        g_pal_ok = (G.D.u_horizon == 2 || (!g12_exact_spans && G.D.u_horizon) ||
                     (G.prog == RB_PROG_WORLD_DOS && (G.F.u_dos != 0 || G.D.u_horizon)))
             && gl12_tex_texels(G.tex[1], &tw, &th) && tw == 256 && th >= 17;
     }
@@ -1184,8 +1531,9 @@ void gl12_world_draw(int first, int count)
     key_init(&g_pkey);
     g_pkey.tex = G.tex[1];
     g_pkey.var = !g12_exact_spans && G.F.u_dos_smooth ? GV_DOSSMOOTH : GV_DOSPAIR;
-    for (i = 0; i < count; i++) vertex_stage(G.D.u_first + i, i, &vs[i], &fog);
+    for (i = 0; i < count; i++) vertex_stage(G.D.u_first + i, i, &vs[i], &depth);
     g_vs = vs; g_vfirst = G.D.u_first; g_vcount = count; g_lastpoly = -1;
+    g_tex_span_begin = g_tex_span_end = 0;
     g_nlines = g_nedges = 0;
     key_init(&g_ekey);
     g_ekey.depth_func = GL_LEQUAL;
@@ -1193,7 +1541,7 @@ void gl12_world_draw(int first, int count)
     if (g_nedges) gl12_batch(&g_ekey, g_edges, g_nedges);   /* the wireframe's edges, over the fills (pushed back) */
     if (g_nlines) {   /* the wireframe's edges, over the fills (which are pushed back) */
         key_init(&g_lkey);
-        g_lkey.lines = 1;
+        g_lkey.line_width = 2;
         g_lkey.depth_func = GL_LEQUAL;
         gl12_batch(&g_lkey, g_lines, g_nlines);
     }

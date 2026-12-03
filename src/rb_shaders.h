@@ -55,9 +55,10 @@ typedef struct {
     float u_tilc[2][4];
     float u_tidp[8][4];
     float u_tidc[8][4];
+    int32_t u_pit_light4[32][4];
     int32_t u_pit_rank4[32][4];
-} rb_world_frame;   /* 1264 bytes */
-typedef char rb_world_frame_size_check[sizeof(rb_world_frame) == 1264 ? 1 : -1];
+} rb_world_frame;   /* 1776 bytes */
+typedef char rb_world_frame_size_check[sizeof(rb_world_frame) == 1776 ? 1 : -1];
 
 typedef struct {
     float u_wire[4];

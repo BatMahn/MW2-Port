@@ -1,0 +1,226 @@
+// MW2.EXE 0x3bb80, 0x7496c and 0x65c30. DOS interpolates reciprocal depth
+// and weighted UV along each row and corrects perspective every 16 pixels.
+bool dos_word_greater(uvec2 a, uvec2 b) {
+  return a.y > b.y || (a.y == b.y && a.x > b.x);
+}
+
+uvec2 dos_word_sub(uvec2 a, uvec2 b) {
+  return uvec2(a.x - b.x, a.y - b.y - uint(a.x < b.x));
+}
+
+float dos_word_float(uvec2 a) {
+  return float(a.y) * 4294967296.0 + float(a.x);
+}
+
+uint dos_word_div(uvec2 numerator, uint divisor) {
+  if (numerator.y == 0u) return numerator.x / divisor;
+  uint estimate = uint(dos_word_float(numerator) / float(divisor));
+  uvec2 product = dos_product(estimate, divisor);
+  bool high = dos_word_greater(product, numerator);
+  uvec2 remainder = high ? dos_word_sub(product, numerator) : dos_word_sub(numerator, product);
+  uint adjust = remainder.y == 0u ? remainder.x / divisor : uint(dos_word_float(remainder) / float(divisor));
+  if (dos_word_greater(dos_product(adjust, divisor), remainder)) adjust--;
+  if (!dos_word_greater(dos_product(adjust + 1u, divisor), remainder)) adjust++;
+  if (!high) return estimate + adjust;
+  if (dos_word_greater(remainder, dos_product(adjust, divisor))) adjust++;
+  return estimate - adjust;
+}
+
+struct dos_texture_vertex {
+  ivec2 xy;
+  ivec3 uvq;
+};
+
+#ifdef DOS_TEXTURE_VERTEX
+int dos_multiply30(int value, int weight) {
+  uvec2 product = dos_product(uint(abs(value)), uint(weight));
+  if (value < 0) {
+    product.y = ~product.y + uint(product.x == 0u);
+    product.x = 0u - product.x;
+  }
+  uint rounded = product.x + 0x20000000u;
+  return int(((product.y + uint(rounded < product.x)) << 2) | (rounded >> 30));
+}
+
+dos_texture_vertex dos_texture_point(ivec3 camera, ivec2 uv, bool affine) {
+  if (affine) return dos_texture_vertex(dos_screen_point(camera), ivec3(uv, camera.z));
+  int q = int(dos_word_div(uvec2(0u, 160u), uint(camera.z)));
+  return dos_texture_vertex(dos_screen_point(camera), ivec3(dos_multiply30(uv.x, q), dos_multiply30(uv.y, q), q));
+}
+
+dos_texture_vertex dos_texture_crossing(dos_texture_vertex a, dos_texture_vertex b, int axis, int limit) {
+  if (a.xy[axis] > b.xy[axis]) { dos_texture_vertex tmp = a; a = b; b = tmp; }
+  uint distance = uint(limit - a.xy[axis]);
+  int weight = int(dos_word_div(uvec2(distance << 30, distance >> 2), uint(b.xy[axis] - a.xy[axis])));
+  for (int i = 0; i < 2; i++) a.xy[i] += dos_multiply30(b.xy[i] - a.xy[i], weight);
+  for (int i = 0; i < 3; i++) a.uvq[i] += dos_multiply30(b.uvq[i] - a.uvq[i], weight);
+  return a;
+}
+
+int dos_clip_texture(inout dos_texture_vertex poly[10], int n, int sides) {
+  dos_texture_vertex tmp[10];
+  for (int side = 0; side < 4; side++) {
+    if ((sides & (1 << side)) == 0) continue;
+    int axis = side & 1;
+    int limit = side < 2 ? 0 : int(u_vp[axis]) - 1, direction = side < 2 ? 1 : -1;
+    int count = 0;
+    dos_texture_vertex a = poly[n - 1];
+    bool a_inside = (a.xy[axis] - limit) * direction >= 0;
+    for (int i = 0; i < n; i++) {
+      dos_texture_vertex b = poly[i];
+      bool b_inside = (b.xy[axis] - limit) * direction >= 0;
+      if (count + int(a_inside != b_inside) + int(b_inside) > 10) return 0;
+      if (a_inside != b_inside) tmp[count++] = dos_texture_crossing(a, b, axis, limit);
+      if (b_inside) tmp[count++] = b;
+      a = b;
+      a_inside = b_inside;
+    }
+    n = count;
+    if (n < 3) return n;
+    for (int i = 0; i < n; i++) poly[i] = tmp[i];
+  }
+  return n;
+}
+
+ivec4 dos_pack_texture(dos_texture_vertex p) {
+  return ivec4(int((uint(p.xy.x) & 0xffffu) | (uint(p.xy.y) << 16)), p.uvq);
+}
+
+int dos_fan_edges(int start) {
+  return (int(dos_vf(start, 12) + 0.5) % 32) / 3;
+}
+
+void dos_texture_corners(int vertex, int material) {
+  bool affine = material != 5;
+  int triangle = vertex - vertex % 3;
+  int start = (dos_fan_edges(triangle) & 4) != 0 ? triangle : triangle - 3;
+  if (start < u_first) return;
+  int edges = dos_fan_edges(start);
+  if ((edges & 4) == 0) return;
+  int corners = 3;
+  if ((edges & 2) == 0) {
+    if ((dos_fan_edges(start + 3) & 2) == 0) return;
+    corners = 4;
+  }
+  if (triangle >= start + 3 * (corners - 2)) return;
+  if (any(greaterThanEqual(abs(dos_vpos(vertex) - a_pos), vec3(0.01)))) return;
+
+  ivec3 camera[4];
+  ivec2 uv[4];
+  for (int i = 0; i < corners; i++) {
+    int index = start + (i == 3 ? 5 : i);
+    camera[i] = dos_camera_point(dos_vpos(index));
+    vec2 texel = vec2(dos_vf(index, 6), dos_vf(index, 7));
+    if (any(lessThan(texel, vec2(0.0))) || any(greaterThan(texel, vec2(8191.0)))) return;
+    uv[i] = ivec2(round(texel * 65536.0));
+  }
+
+  dos_texture_vertex poly[10];
+  int count = 0;
+  for (int i = 0; i < corners; i++) {
+    int prev = (i + corners - 1) % corners;
+    bool behind = camera[i].z < u_dos_near, prev_behind = camera[prev].z < u_dos_near;
+    if (behind != prev_behind) {
+      int lo = behind ? i : prev, hi = behind ? prev : i;
+      int step = u_dos_near - camera[lo].z, span = camera[hi].z - camera[lo].z;
+      ivec2 clipped_uv;
+      for (int axis = 0; axis < 2; axis++)
+        clipped_uv[axis] = dos_plane_lerp(uv[lo][axis], uv[hi][axis], step, span);
+      poly[count++] = dos_texture_point(dos_clip_point(camera[lo], camera[hi], u_dos_near), clipped_uv, affine);
+    }
+    if (!behind) poly[count++] = dos_texture_point(camera[i], uv[i], affine);
+  }
+  if (count < 3) return;
+
+  int sides = 0;
+  for (int i = 0; i < count; i++) {
+    ivec2 p = poly[i].xy;
+    if (any(greaterThan(abs(p), ivec2(16000)))) return;
+    if (p.x < 0) sides |= 1;
+    if (p.y < 0) sides |= 2;
+    if (p.x >= int(u_vp.x)) sides |= 4;
+    if (p.y >= int(u_vp.y)) sides |= 8;
+  }
+  if (sides != 0 && material != 7) count = dos_clip_texture(poly, count, sides);
+  if (count < 3 || count > 5) return;
+
+  // Negative counts reuse the cockpit slots for textured polygons. The
+  // low three bits hold the corner count and the next two hold the mode.
+  v_cockpit_count = -(count + ((material - 5) << 3));
+  for (int i = 0; i < 3; i++) v_dos_corners[i] = dos_pack_texture(poly[i]);
+  if (count >= 4) v_sphere_bits = dos_pack_texture(poly[3]);
+  if (count == 5) v_i0 = dos_pack_texture(poly[4]);
+}
+#else
+dos_texture_vertex dos_unpack_texture(ivec4 packed_point) {
+  return dos_texture_vertex(ivec2(bitfieldExtract(packed_point.x, 0, 16), packed_point.x >> 16), packed_point.yzw);
+}
+
+int dos_perspective_coord(int uvq, int q, bool exact) {
+  if (!exact) return int(float(uvq) * 1073741824.0 / float(q)) + 0x8000;
+  uint value = uint(abs(uvq));
+  int coordinate = int(dos_word_div(uvec2(value << 30, value >> 2), uint(q)));
+  return (uvq < 0 ? -coordinate : coordinate) + 0x8000;
+}
+
+ivec2 dos_perspective_uv(ivec3 p, bool exact) {
+  return ivec2(dos_perspective_coord(p.x, p.z, exact), dos_perspective_coord(p.y, p.z, exact));
+}
+
+ivec2 dos_texture_block(ivec3 left, ivec3 right, int width, int x, bool exact) {
+  ivec3 step = ((right - left) / width) << 4;
+  int start = x & ~15, length = min(width - start, 16), block = start >> 4;
+  ivec2 first = dos_perspective_uv(left, exact), uv = first;
+  if (block > 0) {
+    ivec2 projected = dos_perspective_uv(left + block * step, exact);
+    // Each full block preserves the low four bits of its start.
+    uv = projected - ((projected - first) & 15);
+  }
+  ivec3 end = length == 16 ? left + (block + 1) * step : right;
+  ivec2 delta = dos_perspective_uv(end, exact) - uv;
+  return uv + (x - start) * (length == 16 ? delta >> 4 : delta / length);
+}
+
+bool dos_texture_uv(out vec2 uv) {
+  int count = (-v_cockpit_count) & 7;
+  dos_texture_vertex poly[5];
+  for (int i = 0; i < 3; i++) poly[i] = dos_unpack_texture(v_dos_corners[i]);
+  if (count >= 4) poly[3] = dos_unpack_texture(v_sphere_bits);
+  if (count == 5) poly[4] = dos_unpack_texture(v_i0);
+  ivec2 pixel = ivec2(floor(glFragCoord.xy)) - ivec2(u_vpo);
+  int row = int(u_vp.y) - 1 - pixel.y, bottom = 0;
+  for (int i = 0; i < count; i++) bottom = max(bottom, poly[i].xy.y);
+  if (row < 0 || row > bottom) return false;
+  int edge_row = min(row, bottom - 1);
+  ivec4 edge[2];
+  int hits = 0;
+  for (int i = 0; i < count; i++) {
+    dos_texture_vertex a = poly[i], b = poly[(i + 1) % count];
+    if (a.xy.y > b.xy.y) { dos_texture_vertex tmp = a; a = b; b = tmp; }
+    if (edge_row < a.xy.y || edge_row >= b.xy.y) continue;
+    int height = b.xy.y - a.xy.y, elapsed = row - a.xy.y;
+    int x = (a.xy.x << 16) + 0x8000 + ((b.xy.x - a.xy.x) << 16) / height * elapsed;
+    edge[hits++] = ivec4(x, a.uvq + (b.uvq - a.uvq) / height * elapsed);
+    if (hits == 2) break;
+  }
+  if (hits < 2) return false;
+  ivec4 left = edge[0], right = edge[1];
+  if (left.x > right.x) { ivec4 tmp = left; left = right; right = tmp; }
+  int start = left.x >> 16, width = (right.x >> 16) - start + 1, x = pixel.x - start;
+  if (x < 0 || x >= width || min(left.w, right.w) <= 0) return false;
+
+  if (v_cockpit_count <= -8) {
+    int divisor = v_cockpit_count <= -16 ? max(width - 1, 1) : width;
+    ivec2 coordinate = left.yz + x * ((right.yz - left.yz) / divisor) + 0x8000;
+    uv = vec2(coordinate >> 16) + 0.5;
+    return true;
+  }
+  ivec2 coordinate = dos_texture_block(left.yzw, right.yzw, width, x, false);
+  ivec2 fraction = coordinate & 0xffff;
+  // The initial float division is enough away from texel boundaries.
+  if (any(lessThan(fraction, ivec2(4096))) || any(greaterThanEqual(fraction, ivec2(65536 - 4096))))
+    coordinate = dos_texture_block(left.yzw, right.yzw, width, x, true);
+  uv = vec2(coordinate >> 16) + 0.5;
+  return true;
+}
+#endif

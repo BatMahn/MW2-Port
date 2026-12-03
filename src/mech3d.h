@@ -178,6 +178,8 @@ void mech3d_hit_weights(const mech3d *m, float w[8]);
  * of the posed head-group parts (OBJL group 1: canopy / windshield) in world
  * coordinates. Returns 0, or -1 if the mech has no head group. */
 int  mech3d_head_point(const mech3d *m, float out[3]);
+int mech3d_dos_pre_move_eye(const mech3d *m, const int32_t origin[3],
+                           float heading, float twist, float tilt, float pitch, float eye[3]);
 /* Engine projectile collision against a unit (0x100103e0 over its pieces): every piece is a type 6 object, so the
  * hit is the nearest bounding-sphere entry (0x10029db0 -> 0x100107b0) along the segment o..o+d - no polygon test.
  * Pieces hidden or blown off (under a location in gone_mask, mech3d_fly_mask) are out of the list. Returns 1 on a
