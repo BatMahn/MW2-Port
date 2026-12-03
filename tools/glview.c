@@ -275,6 +275,7 @@ static int       g_dos_nav_stop;   /* final waypoint leaves one more turning upd
 static float     g_ap_turn;   /* the autopilot's turn input (+0xc, of 1024) */
 static int       g_ap_avoiding;   /* +0x17e: the avoidance (0x2db80) steered last time - its throttle is undone when it lets go */
 static float     g_ap_saved_thr;  /* +0x17a: the pilot's throttle saved by the autopilot while the avoidance is idle */
+static float     g_dos_pilot_throttle; /* Input before the obstacle controller writes the current throttle. */
 static int       g_wcam_live;
    /* this frame: the weapon camera has a missile to follow */   /* l INFRARED: 1 light amplification; w ENHANCED_VISION: 2 image enhancement */
 static int       g_vport;   /* F7 rear / F8 down / F9 weapon viewport: 0 none, 1 rear, 2 down, 3 weapon */
@@ -1039,7 +1040,7 @@ static void player_anim_trace(void)
 
 static void player_footstep(const float pos[3])
 {
-    if ((!g_sfx && !msim_dos_int) || g_sim.player_unit.destroyed) return;
+    if (!msim_dos_int && (!g_sfx || g_sim.player_unit.destroyed)) return;
     if (g_pl_foot_sound < 0) {
         /* Player object +0x90 comes from the skeleton's ASND record. */
         prj_record rec;
@@ -1067,7 +1068,7 @@ static void player_gait_sound(int req, const float pos[3])
     if (cur < -1 || cur > 2 || req < -1 || req > 2 || (cur == req ? last == -2 : last == cur)) return;
     int sound = cur == 0 && last == 2 ? cues[1] : cues[5 + req + 4 * cur];
     g_pl_gait_sound_state = cur == req ? -2 : cur;
-    if (sound > 0 && !g_sim.player_unit.destroyed) snd_at(sound, pos, 1, snd_cockpit());
+    if (sound > 0 && (msim_dos_int || !g_sim.player_unit.destroyed)) snd_at(sound, pos, 1, snd_cockpit());
 }
 
 static int player_gait_request(float throttle, int *gait)
@@ -1089,8 +1090,10 @@ static void dos_player_gait_sound(void)
     }
     int gait;
     /* The animation pass reads the previous request. The controller's cue
-     * uses the throttle servo that movement just advanced (0x1f4fd). */
+     * uses the throttle servo (0x1f4fd), including the final cue when a wreck
+     * finishes the active gait and the controller still holds its request. */
     player_gait_sound(player_gait_request(g_thr_srv, &gait), g_dos_gait_pos);
+    if (g_sim.player_unit.destroyed) return;
     const int stride = g_pl_ap.key >= 0 && g_pl_ap.key < g_pl_anim.key_count && (g_pl_anim.key_flags[g_pl_ap.key] & 0x10);
     g_dos_masc_drive = g_masc && stride && !g_pl_jet_fire;
 
@@ -1100,7 +1103,7 @@ static void dos_player_gait_sound(void)
     combat_unit *unit = &g_sim.player_unit;
     if (g_dos_masc_drive && now - g_dos_masc_check > 182) {
         g_dos_masc_check = now;
-        if (unit->dos_roll(unit->dos_roll_context, 60) == 12 && !unit->invulnerable && !unit->offline && !unit->shutdown) {
+        if (msim_dos_masc_failure_roll(&g_sim) && !unit->invulnerable && !unit->offline && !unit->shutdown) {
             g_masc = 0;
             g_dos_masc_drive = 0;
             if (g_sfx) sfx_play(g_sfx, 0xc9, SFX_V64, 0.0f);
@@ -3657,6 +3660,31 @@ static int nav_step(int cur, int dir)
         if (g_sim.navs[k].selectable) return k;
     }
     return -1;
+}
+
+static void player_nav_arrival(int nv, int dos_autopilot)
+{
+    if (nv < 0 || nv >= g_sim.nav_count || nv >= 256 || !g_sim.navs[nv].selectable) return;
+    msim_nav *nav = &g_sim.navs[nv];
+    const float dx = nav->x - (float)g_pl.origin[0], dz = nav->z - (float)g_pl.origin[2];
+    const float distance = dos_autopilot ? (float)dos_level_distance((int32_t)dx, (int32_t)dz)
+                                         : sqrtf(dx * dx + dz * dz);
+    if (distance >= nav->radius) return;
+    if (!g_nav_seen[nv]) {
+        g_nav_seen[nv] = 1;
+        nav->visited = 1;
+        if (g_sfx) sfx_play(g_sfx, 0xe7, SFX_V64, 0.0f);
+    }
+    const int next = nav_step(nv, 1);
+    if (dos_autopilot && next < nv) {
+        g_autopilot = 0;
+        g_throttle = g_dos_pilot_throttle = 0;
+        g_nav_sel = -1;
+        g_dos_nav_stop = 1;
+    } else {
+        g_nav_sel = next;
+        g_tgt_any = 0;
+    }
 }
 /* the target viewer's nav text (engine 0x10020e40): the NAVP's own name, "Nav Point" when it has none */
 static const char *nav_label(int nv)
@@ -6216,6 +6244,12 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
                 if (mw2_development_env("MW2_START_HEADING")) g_sim.player_heading = (float)atof(mw2_development_env("MW2_START_HEADING"));   /* debug */
             }
             g_pl.origin[0] = (int32_t)g_sim.player[0]; g_pl.origin[2] = (int32_t)g_sim.player[2];
+            if (msim_dos_int && g_sim.pl_mech_ok) {
+                /* A frontend spawn override must also place the pre-move aim origin. */
+                g_sim.pl_mech.origin[0] = g_pl.origin[0];
+                g_sim.pl_mech.origin[1] = (int32_t)g_sim.player_unit.y;
+                g_sim.pl_mech.origin[2] = g_pl.origin[2];
+            }
             g_pl.heading = g_sim.player_heading;
             g_tgt_sel = g_tgt_thing = g_nav_sel = -1;
             g_throttle = 0; g_reverse = 0; g_pl_speed = 0; g_jet_vx = g_jet_vz = 0; g_pl_free = 0; g_pl_jet_fire = 0; g_pl_anim_held = 0; g_pl_free_h = 1e9f; g_pl_frac[0] = g_pl_frac[1] = 0; g_pl_wall_normal[0] = g_pl_wall_normal[1] = 0; g_pl_across = 0; g_pl_contact = -2; g_pl_contact_acc = 0; g_pl_contact_hold = 0; g_thr_srv = 0; g_spd_srv = 0; g_pl_reset_legs = 1; g_drive_slow = 0; g_pl_t = 0; g_pl_ap_ok = 0; g_pitch = 0; g_pl.twist = 0; g_masc = 0; g_dos_masc_drive = 0; g_twist_dem = g_pitch_dem = 0; g_tgt_any = 0;
@@ -6813,6 +6847,10 @@ static int pl_move(float dt, float top)
     if (g_pl_free) g_pl_speed = speed0;   /* airborne / jetting: the servos run, the velocity is held (0x10019310) */
     {   /* locomotion on the terrain (engine 0x10019310): steep or out-of-window steps refused */
         /* the move is the frame's mean velocity x dt - the engine's (v + a dt / 2) dt (0x10019310 local_40) */
+        /* 0x20664 reads the current velocity before the movement commits
+         * the attempted speed (0x2701c writes the attempted speed separately). */
+        const int32_t velocity[3] = {g_sim.player_unit.dos_vel[0], (int32_t)lrintf(g_sim.player_unit.vy * 65536.0f),
+                                     g_sim.player_unit.dos_vel[1]};
         float nx, nz, along = 0.5f * (speed0 + g_pl_speed), across = g_pl_across;
         if (msim_dos_int) {
             int32_t move[2];
@@ -6856,13 +6894,13 @@ static int pl_move(float dt, float top)
                 memcpy(g_sim.player_unit.dos_attempted, sv, sizeof sv);
                 g_sim.player_unit.dos_contact_unit = 0;
             }
-            int hit = g_sim_ok && collide ? msim_unit_contact(&g_sim, -1, p0, p1, n, c, &rr, ov) : -2, pushout = 0;
+            int hit = g_sim_ok && collide ? msim_move_unit_contact(&g_sim, -1, p0, p1, n, c, &rr, ov) : -2, pushout = 0;
             g_sim.player_vel[0] = sv[0]; g_sim.player_vel[1] = sv[1]; g_sim.player_vel[2] = sv[2];
             /* set down inside the sphere of the mech it landed on (contact < -2): the move ends inside it, whatever
              * its direction - the engine's push-out (0x1000ba20) */
             if (hit == -2 && g_sim_ok && collide && g_pl_contact < -2 && msim_unit_inside(&g_sim, -1, -g_pl_contact - 3, p1, n, c, &rr, ov)) { hit = -g_pl_contact - 3; pushout = 1; }
             if (msim_dos_int && g_sim_ok && collide && hit == -2)
-                msim_dos_kick_debris(&g_sim, -1, p1);
+                msim_dos_kick_debris(&g_sim, -1, p1, velocity);
             if (hit >= 0) {
                 /* the second try (0x10019a61): refused by rounding, the velocity doubled (msim_contact_retest) */
                 const float vx2 = !msim_dos_int && msim_contact_retest(p0, p1, c, rr) ? 2.0f : 1.0f;
@@ -6874,14 +6912,13 @@ static int pl_move(float dt, float top)
                 float gnd = msim_ground(&g_sim, c[0] + n[0] * rr, c[2] + n[2] * rr, py + ch);   /* 0x10010080 at the centre */
                 if (msim_dos_int) {
                     float end[3], bounce[3];
-                    int retry_hit = msim_dos_unit_impact(&g_sim, -1, p0, ch, g_sim.player_radius, hit,
+                    g_pl_land3 = msim_dos_unit_impact(&g_sim, -1, p0, ch, g_sim.player_radius, hit,
                                                          c, n, rr, sv, ov, end, bounce);
                     g_pl.origin[0] = (int32_t)end[0];
                     g_pl.origin[2] = (int32_t)end[2];
                     g_pl_dy_done = end[1] - p0[1];
                     g_pl_vy3 = bounce[1];
                     g_pl_imp3 = 1;
-                    g_pl_land3 = !retry_hit && n[1] > 0.70710677f && py - gnd < 1000.0f && py - gnd > -10000.0f;
                     g_sim.player_unit.dos_vel[0] = (int32_t)lrintf(bounce[0] * 65536.0f);
                     g_sim.player_unit.dos_vel[1] = (int32_t)lrintf(bounce[2] * 65536.0f);
                     msim_dos_project_velocity(&g_sim.player_unit, g_pl.heading, &g_pl_speed, &g_pl_across);
@@ -6967,8 +7004,9 @@ static int pl_move(float dt, float top)
                     * heading kept in g_pl_across (easing off at 1/45 a tick, above); unless harmless (a climbable face, the
                     * feet in the ground window: 0x10019c4e), collision damage at the attempted speed on every contact frame
                     * (0x10019d84 -> 0x1000c3c0 / 0x1000c1f0), the object walked into takes its share and the impact sounds */
-            float wn[3], sp3 = msim_dos_int ? msim_dos_len((sinf(h) * g_pl_speed + cosf(h) * across) / 182.0f, g_sim.player_unit.vy,   /* DOS 0x20a50: the DOS length */
-                                                           (cosf(h) * g_pl_speed - sinf(h) * across) / 182.0f)
+            /* DOS 0x20a50 reads the attempted velocity after acceleration.
+             * The vertical component includes this update's gravity. */
+            float wn[3], sp3 = msim_dos_int ? msim_dos_len(g_sim.player_vel[0], g_sim.player_vel[1], g_sim.player_vel[2])
                                             : sqrtf(g_pl_speed * g_pl_speed + across * across) / 182.0f;   /* |the attempted velocity|, cm/tick */
             float x0 = (float)g_pl.origin[0] + (touched ? g_pl_frac[0] : fx), z0 = (float)g_pl.origin[2] + (touched ? g_pl_frac[1] : fz), bx = nx, bz = nz;
             int imp;
@@ -7279,6 +7317,12 @@ static int test_drop_actor = -1;   /* MW2_TEST_DROP's actor (its state is dumped
 static void test_parmor(const char *r) { float f = (float)atof(r); if (f > 0) combat_set_armor_mult(&g_sim.player_unit, f); }
 /* MW2_TEST_WATCH="t:actor"  dump that actor's state as a_* (as MW2_TEST_DROP's) without moving it */
 static void test_watch(const char *r) { int a = atoi(r); if (a >= 0 && a < g_actor_count) test_drop_actor = a; }
+/* MW2_TEST_THREAT="t:actor" supplies the victim recorded by a player hit. */
+static void test_threat(const char *r)
+{
+    int actor = atoi(r);
+    if (actor >= 0 && actor < g_actor_count && g_sim.armed[actor]) g_sim.player_victim = actor;
+}
 /* MW2_TEST_SHOTSEG="t:k:dy:dx"  one shot step through actor k at t: from 50 m south of it to 50 m north, dy above its feet,
  * dx east of it (msim_test_shot, the shots' own unit test); prints "testshot <hit> unit <u> loc <l> z <hit z - actor z> ...
  * repr <the level of detail actor k is in the collision list at>" */
@@ -7437,9 +7481,11 @@ static void test_dump(const char *tag)
             printf(" w_key=%.3f w_seq=%d w_on=%d w_thr=%.3f w_x=%d w_z=%d w_hd=%.1f w_st=%d", (double)g_actors[wa].t, g_sim.anim_pl[wa].cur, g_sim.anim_pl[wa].on,
                    (double)(g_sim.minds ? g_sim.minds[wa].thr_servo : 0.0f), g_actors[wa].mech.origin[0], g_actors[wa].mech.origin[2],
                    (double)g_actors[wa].mech.heading, g_sim.minds ? g_sim.minds[wa].state : -1);
+            printf(" w_shattered=%d", g_sim.units[wa].dos_wreck_shattered);
             if (g_sim.minds) {
                 const ai_mind *mind = &g_sim.minds[wa];
-                printf(" w_goal_x=%.0f w_goal_z=%.0f w_twist=%.3f", mind->flank_x, mind->flank_z, mind->twist);
+                printf(" w_goal_x=%.0f w_goal_z=%.0f w_twist=%.3f w_focus=%d w_order=%d",
+                       mind->flank_x, mind->flank_z, mind->twist, g_sim.ai_focus ? g_sim.ai_focus[wa] : -2, mind->node_tgt);
             }
         }
     }
@@ -7512,6 +7558,7 @@ static void test_frame(int w, int h)
     { static int d_shotseg; test_timed("MW2_TEST_SHOTSEG", &d_shotseg, test_shotseg); }
     { static int d_fireline; test_timed("MW2_TEST_FIRELINE", &d_fireline, test_fireline); }
     { static int d_watch; test_timed("MW2_TEST_WATCH", &d_watch, test_watch); }
+    { static int d_threat; test_timed("MW2_TEST_THREAT", &d_threat, test_threat); }
     { static int d_parmor; test_timed("MW2_TEST_PARMOR", &d_parmor, test_parmor); }
     if (mw2_development_env("MW2_TEST_WHEAT")) {   /* TEST ONLY */
         int w = -1; float h = 0;
@@ -8005,6 +8052,7 @@ static void classic_flight_reset(void)
     memset(g_msg_line, 0, sizeof g_msg_line);
     g_radio_qn = g_radio_waiting = g_vq_n = g_vq_phase = 0;
     g_autopilot = g_ap_avoiding = g_reset_inputs = g_vision = g_dos_nav_stop = 0;
+    g_ap_saved_thr = g_dos_pilot_throttle = 0;
     g_groups[0] = UINT32_MAX;
     g_groups[1] = g_groups[2] = 0;
     g_cc_page = g_mm_ed_req = g_mm_tx_req = g_mm_ned = g_mm_tx_lock = -1;
@@ -8609,9 +8657,10 @@ int main(int argc, char **argv)
                      * replaces a selected nav point (q taking nothing and e finding nothing leave it) */
                     int replace_nav = reticle ? g_tgt_sel * 65536 + g_tgt_thing != had : had != -1;
                     if (reset || replace_nav) g_nav_sel = -1;
-                    /* The DOS combat selector requests autopilot off (0x2a065, 0x2ab0f).
-                     * A nearest-enemy search that restores the old target cancels this request. */
-                    if (msim_dos_int && g_autopilot && !reset && replace_nav) {
+                    /* DOS requests autopilot off when the combat selector takes a target
+                     * (0x2a065, 0x2ab0f). An empty cycle lets autopilot select a nav again. */
+                    if (msim_dos_int && g_autopilot && !reset && replace_nav &&
+                        (g_tgt_sel >= 0 || g_tgt_thing >= 0)) {
                         g_autopilot = 0;
                         hud_message_v2("Autopilot disengaged.", 65, 84);
                     }
@@ -8790,12 +8839,15 @@ int main(int argc, char **argv)
                                                        "THROTTLE_6", "THROTTLE_7", "THROTTLE_8", "THROTTLE_9", "THROTTLE_FULL"};
                     int q;
                     for (q = 0; q < 10; q++) if (A(TH[q])) g_throttle = (g_reverse ? -1.0f : 1.0f) * msim_throttle_preset(q);   /* action 0x1a + q: DOS 0x4684c q x 113 / 0x400 of full (the 3Dfx DLL q / 576 = q/9); DOS bar: THROTTLE_6 = 5/9 */
+                    if (msim_dos_int) g_dos_pilot_throttle = g_throttle;
                 }
                 else if (g_world && A("REVERSE_DIRECTION")) {   /* action 0x3f (0x10037d36): toggles the reverse flag, input +0x2f -
                                                                 * the drive runs backwards at half (0x1001a180, x -0.5), the reverse
                                                                 * walk (0x1000b3a0), the bar fills down (0x1001c5b0); the throttle
                                                                 * setting stays (here its sign) */
-                    g_reverse = !g_reverse; g_throttle = -g_throttle;
+                    g_reverse = !g_reverse;
+                    if (msim_dos_int) g_throttle = g_dos_pilot_throttle = -g_dos_pilot_throttle;
+                    else g_throttle = -g_throttle;
                 }
                 else if (g_world && A("OVERRIDE_SHUTDOWN") && g_sim_ok) combat_override(&g_sim.player_unit);
                 else if ((k == SDLK_F && !g_world) || (k == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT))) {
@@ -8993,6 +9045,7 @@ int main(int argc, char **argv)
                 g_sat_ground.world = NULL;
                 g_sim.world_dirty = 0;
             }
+            if (msim_dos_int) g_throttle = g_dos_pilot_throttle;
             if (g_auto_on && g_pl_ok) {   /* the held controls (a twist demand is discarded while the mech is down, as the keys') */
                 if (g_auto_throttle >= -1.5f) { g_throttle = g_auto_throttle; g_reverse = g_throttle < 0; }   /* TEST hook: throttle -9 = the keys drive it */
                 g_cockpit = g_auto_cockpit;
@@ -9112,6 +9165,7 @@ int main(int argc, char **argv)
                         sth.val = sth.val > 1 ? 1 : sth.val < -1 ? -1 : sth.val;
                         mg = floorf(512.0f * (sth.val + 1.0f)) / 1024.0f;
                         g_throttle = g_reverse ? -mg : mg;
+                        if (msim_dos_int) g_dos_pilot_throttle = g_throttle;
                     }
                     /* past the mech's twist limit the engine clamps the demand and raises torso_pan_set (input +0x1b,
                      * 0x1001aaaf), which re-seeds the sink from the clamped value with its velocity zeroed (0x10039ee0
@@ -9220,7 +9274,7 @@ int main(int argc, char **argv)
                 if (g_throttle < -1) g_throttle = -1;
                 const int dos_steer_airborne = msim_dos_int && g_sim_ok &&
                     g_sim.player_unit.y - g_sim.player_unit.ground > g_sim.player_centre_h;
-                const int dos_nav_stop = msim_dos_int && dos_ticks > 0 && g_dos_nav_stop;
+                int dos_nav_stop = msim_dos_int && dos_ticks > 0 && g_dos_nav_stop;
                 if (dos_nav_stop) g_dos_nav_stop = 0;
                 int dos_steer_jets = 0;
                 float dos_turn_command = 0.0f;
@@ -9253,11 +9307,9 @@ int main(int argc, char **argv)
                         hud_message_v2("Autopilot disengaged.", 65, 84);
                     }
                 }
-                if (!g_autopilot) {   /* 0x1001a180: autopilot off -> input +0xc = the pilot's +0x10. +0x17a is written only by
-                                       * the autopilot (0x24ca0) and the unit record comes from a pool, not cleared: its value
-                                       * at engagement is taken as the pilot's throttle (ASSUMED - 0 would stop the mech at
-                                       * the first wall follow) */
-                    g_ap_turn = 0; g_ap_avoiding = 0; g_ap_saved_thr = g_throttle;
+                if (!g_autopilot) {   /* DOS 0x24cb2 leaves the avoidance throttle cache alone when disengaged. */
+                    g_ap_turn = 0; g_ap_avoiding = 0;
+                    if (!msim_dos_int) g_ap_saved_thr = g_throttle;
                 }
                 if (g_autopilot && !dos_ejected) {   /* engine 0x10015c00 (state +0xbc 1): steer to the nav in the selector (+0xdc kind 0x100,
                                       * visited or not); with none there (nothing, a unit / thing target, or 0x1000) first take
@@ -9283,7 +9335,18 @@ int main(int argc, char **argv)
                     if (nv < 0) {   /* 0x10015c2f-0x10015c93 */
                         for (nv = 0; nv < g_sim.nav_count && nv < 256 && (g_nav_seen[nv] || !g_sim.navs[nv].selectable); nv++) {}
                         if (nv >= g_sim.nav_count || nv >= 256) nv = -1;
-                        else g_nav_sel = nv;   /* the autopilot's nav goes into the selector */
+                        else {
+                            g_nav_sel = nv;
+                            /* 0x24d50 checks the newly acquired point before 0x229e0 steers. */
+                            if (msim_dos_int && dos_ticks > 0) {
+                                player_nav_arrival(nv, 1);
+                                if (g_dos_nav_stop) {
+                                    dos_nav_stop = 1;
+                                    g_dos_nav_stop = 0;
+                                }
+                                nv = g_autopilot ? g_nav_sel : -2;
+                            }
+                        }
                     }
                     if (!msim_dos_int && nv >= 0) {   /* 0x10015c94: arrival at the selected nav (the player only) */
                         float ax = g_sim.navs[nv].x - (float)g_pl.origin[0], az = g_sim.navs[nv].z - (float)g_pl.origin[2];
@@ -9295,15 +9358,21 @@ int main(int argc, char **argv)
                         }
                     }
                     if (mw2_development_env("MW2_TEST_NAVAUTO")) { static int once; if (!once++) fprintf(stderr, "nav autopilot: nav %d\n", nv); }
-                    if (nv == -1) {   /* nothing to steer to: +0xc held */
+                    /* With no selectable nav points, DOS 0x24e2c steers from the
+                     * retained selector bearing. The all-visited scan exits early. */
+                    const int dos_no_nav = msim_dos_int && nv < 0 && nav_step(-1, 1) < 0;
+                    if (nv == -1 && !dos_no_nav) {   /* nothing to steer to: +0xc held */
                         if (msim_dos_int) dos_turn_command = g_ap_turn;
                         else g_pl.heading += turn * (g_ap_turn / 1024.0f) * dt;
                         if (fabsf(g_ap_turn) >= 1e-7f) g_pl_legs_turn = 1;
                     }
-                    else if (nv >= 0) {
-                        float dx2 = g_sim.navs[nv].x - (float)g_pl.origin[0], dz2 = g_sim.navs[nv].z - (float)g_pl.origin[2];
-                        float want = msim_dos_int ? (float)glr_dos_atan2((int32_t)dx2, (int32_t)dz2) / 65536.0f
-                                                 : atan2f(dx2, dz2) * 180.0f / 3.14159265f;
+                    else if (nv >= 0 || dos_no_nav) {
+                        float want = dos_no_nav ? g_sim.dos_player_target_bearing : 0.0f;
+                        if (nv >= 0) {
+                            float dx2 = g_sim.navs[nv].x - (float)g_pl.origin[0], dz2 = g_sim.navs[nv].z - (float)g_pl.origin[2];
+                            want = msim_dos_int ? (float)glr_dos_atan2((int32_t)dx2, (int32_t)dz2) / 65536.0f
+                                               : atan2f(dx2, dz2) * 180.0f / 3.14159265f;
+                        }
                         float dh = want - g_pl.heading, c;
                         while (dh > 180) dh -= 360;
                         while (dh < -180) dh += 360;
@@ -9311,7 +9380,8 @@ int main(int argc, char **argv)
                         float at = 0, ath = 0;
                         if (msim_player_avoid(&g_sim, g_pl.heading, g_pl_speed, g_pl_across, fabsf(g_throttle), g_reverse,
                                               g_pl_walk * g_sim.player_unit.speed_gain <= 0.0f, dh, g_ap_saved_thr, &wrote, &at, &ath)) {
-                            if (wrote) { g_ap_turn = at; g_throttle = ath; }   /* input +0xc / +8; held between the checks */
+                            if (wrote) { g_ap_turn = at; g_throttle = ath; }
+                            /* The cached obstacle branch keeps the current input and previous turn. */
                             g_ap_avoiding = 1;
                         } else {   /* 0x229e0 (3Dfx 0x10013600; the DOS edition in whole degrees, ai_nav_turn) */
                             c = ai_nav_turn(dh);
@@ -9355,6 +9425,8 @@ int main(int argc, char **argv)
                 /* speed follows the throttle (reverse at half speed) */
                 {   /* engine 0x1001a180: no throttle but turning -> 12.5% of full (the legs step round) */
                     int turning = H("legs_pan_minus") || H("legs_pan_plus");
+                    /* DOS 0x27b45 reads the combined turn input, including autopilot. */
+                    if (msim_dos_int && dos_turn_command != 0.0f) turning = 1;
                     if (g_throttle == 0 && (turning || dos_nav_stop)) g_throttle_eff = 0.125f; else g_throttle_eff = g_throttle;
                 }
                 if (starting || dos_ejected) g_autopilot = 0;
@@ -9362,6 +9434,7 @@ int main(int argc, char **argv)
                     /* inputs discarded; the torso servos (above) run on toward the cleared demands - twist and pitch back
                      * to 0 at the player's T = 0.2 s (0x1003b7e0) - and nothing else moves them */
                     g_pl.heading = heading_before; g_throttle = 0; g_throttle_eff = 0;
+                    if (msim_dos_int) g_dos_pilot_throttle = 0;
                     g_pl.twist = g_twist_srv; g_pitch = g_pitch_srv;
                 }
                 int dos_turn_input = 0;
@@ -9707,32 +9780,8 @@ int main(int argc, char **argv)
                             if (g_sim.navs[nv].visited && !seen[nv]) { seen[nv] = 1; if (g_sfx) sfx_play(g_sfx, 0xe7, SFX_V64, 0.0f); }   /* 0x10009b80: (0xe7, 0x64, 0x40, 5, 0x50) */
                         /* The DOS controller checks autopilot arrival after the move
                          * (0x24d50). The selector also checks a manually selected point. */
-                        nv = g_nav_sel;
                         const int dos_arrival = msim_dos_int && dos_ticks > 0 && g_autopilot;
-                        if ((dos_arrival || !g_autopilot) &&
-                            nv >= 0 && nv < g_sim.nav_count && nv < 256 && g_sim.navs[nv].selectable) {
-                            msim_nav *nav = &g_sim.navs[nv];
-                            const float dx = nav->x - (float)g_pl.origin[0], dz = nav->z - (float)g_pl.origin[2];
-                            const float distance = dos_arrival ? (float)dos_level_distance((int32_t)dx, (int32_t)dz)
-                                                              : sqrtf(dx * dx + dz * dz);
-                            if (distance < nav->radius) {
-                                if (!seen[nv]) {
-                                    seen[nv] = 1;
-                                    nav->visited = 1;
-                                    if (g_sfx) sfx_play(g_sfx, 0xe7, SFX_V64, 0.0f);
-                                }
-                                const int next = nav_step(nv, 1);
-                                if (dos_arrival && next < nv) {
-                                    g_autopilot = 0;
-                                    g_throttle = 0;
-                                    g_nav_sel = -1;
-                                    g_dos_nav_stop = 1;
-                                } else {
-                                    g_nav_sel = next;
-                                    g_tgt_any = 0;
-                                }
-                            }
-                        }
+                        if (dos_arrival || !g_autopilot) player_nav_arrival(g_nav_sel, dos_arrival);
                     }
                     if (!msim_dos_int) {   /* Win95 0x1001bf90: propulsion and the quarter-tank warning. */
                         static float prev_fuel = -1;
@@ -9931,13 +9980,25 @@ int main(int argc, char **argv)
                 {   /* the aim ray's origin: the eye the cockpit camera rides (repr 4's EYEO, else the full model's) */
                     float ep[3];
                     g_sim.player_eye_ok = player_render_eye(ep);
-                    if (g_sim.player_eye_ok) memcpy(g_sim.player_eye, ep, sizeof ep);
+                    if (g_sim.player_eye_ok) {
+                        memcpy(g_sim.player_eye, ep, sizeof ep);
+                        /* DOS positional sounds use the cockpit eye after player movement. */
+                        if (msim_dos_int && g_snd_ok && VIEW_IN_COCKPIT)
+                            memcpy(g_snd_eye, ep, sizeof g_snd_eye);
+                    }
                 }
                 /* the lock works on the selected target (T / E / Q): a unit, or a thing (kind 0x400, 0x10044560) */
                 g_sim.player_lock_target = g_tgt_sel >= 0 ? g_tgt_sel : g_tgt_thing >= 0 ? MSIM_TGT_THING(g_tgt_thing) : -1;
                 g_sim.radio_busy = g_radio_qn > 0 || g_vq_n > 0;   /* the engine's one queue (DAT_1024f6bc): radio and messages */
-                g_sim.dos_player_anim = msim_dos_int && g_pl_ok && g_pl_ap_ok && player_moves ? &g_pl_ap : NULL;
+                g_sim.dos_player_anim = msim_dos_int && g_pl_ok && g_pl_ap_ok ? &g_pl_ap : NULL;
                 if (g_sim.dos_player_anim) {
+                    if (!player_moves) {
+                        /* DOS requests the stop sequence so the last stride finishes on the wreck. */
+                        g_sim.dos_player_anim_seq = -1;
+                        g_sim.dos_player_gait = 0;
+                        snd_player_pos(g_dos_gait_pos);
+                        g_dos_gait_pos[1] += g_sim.player_centre_h;
+                    }
                     g_sim.dos_player_model = &g_pl;
                     g_sim.dos_player_anim_set = &g_pl_anim;
                 }
@@ -10069,7 +10130,8 @@ int main(int argc, char **argv)
             all.parts = NULL;
             g_pit_first = -1;
             if (g_sim_ok) {   /* leave destroyed pieces out; add the player's mech (not in the cockpit) */
-                int k, total = 0, show_pl = g_pl_ok && g_pilot && !VIEW_IN_COCKPIT && (!g_sim.player_unit.destroyed || g_sim.player_unit.intact_out || g_camode == 1);   /* state 5: it stands; state 4 seen from the orbit: standing too (DOSBox) */
+                int k, total = 0, show_pl = g_pl_ok && g_pilot && !VIEW_IN_COCKPIT && !g_sim.player_unit.dos_wreck_shattered &&
+                    (!g_sim.player_unit.destroyed || g_sim.player_unit.intact_out || g_camode == 1);   /* state 5 stands, state 4 also seen from orbit */
                 static wtb_model ti_debris_models[MSIM_MAX_DEBRIS];   /* also read by the inset's re-upload of g_frame_layer */
                 static wtb_object dos_debris_shapes[MSIM_MAX_DEBRIS];
                 float player_eye[3];
@@ -10114,6 +10176,7 @@ int main(int argc, char **argv)
                 memset(&all, 0, sizeof all);
                 all.parts = malloc((size_t)(total ? total : 1) * sizeof *all.parts);
                 for (k = 0; all.parts && k < g_actor_count; k++) {
+                    if (g_sim.units[k].dos_wreck_shattered) continue;
                     int q;
                     {
                         const mech3d *src = &g_actors[k].mech;
@@ -10332,6 +10395,7 @@ int main(int argc, char **argv)
                             mech3d_part *fp = &g_sim.world->parts[q];
                             if (!fp->facing || fp->hidden) continue;
                             all.parts[all.part_count] = *fp;
+                            all.parts[all.part_count].wire_dmg = 4;   /* DOS 0x38c4d: scenery red for flame and smoke cards */
                             all.parts[all.part_count].facing = 0;
                             all.parts[all.part_count].has_rot = 0;
                             all.parts[all.part_count].yaw = mech3d_heading(eye[0] - (float)fp->pos[0], eye[2] - (float)fp->pos[2]);
@@ -11726,8 +11790,8 @@ int main(int argc, char **argv)
                 HUD_SIDE(-1);   /* left-hand */
                 float hy = RY + uy * (float)tpx;   /* the tape's hotspot */
                 float v0 = (Y0 - hy) / uy - (float)g_hs_alt.top;
-                hud_draw_window_v(g_hud, &g_hs_alt, v0, (float)(wh + 1), RX - (float)g_hs_alt.w * ux + ux * (float)g_hs_alt.left, Y0);
                 if (tpx > 0) hud_draw(g_hud, &g_hs_alttop, RX - (float)g_hs_alt.w * ux, RY, NULL);
+                hud_draw_window_v(g_hud, &g_hs_alt, v0, (float)(wh + 1), RX - (float)g_hs_alt.w * ux + ux * (float)g_hs_alt.left, Y0);
                 if (g_hs_altmk[0].tex) hud_draw(g_hud, &g_hs_altmk[0], RX, RY, NULL);
                 {
                     float gy = (float)(ry + alt_tape_px((alt - gnd) * 100.0f, g_hs_alt.h, dos));
@@ -12042,6 +12106,7 @@ int main(int argc, char **argv)
                     const float ty = (float)txw.y0 * txw.uy, nx = (float)txw.x0 * txw.ux, rgx = (float)txw.rx * txw.ux,
                                 rgy = (float)(txw.ry + fhp) * txw.uy;
                     if (tgt >= 0) {
+                        if (msim_dos_int && !snow) msim_dos_target_display_lod(&g_sim, tgt);
                         dmg_set *ds = NULL;
                         if (mw2_development_env("MW2_TARGET_OUTLINE") && g_sim.armed[tgt]) ds = target_outline(g_ma ? g_ma : NULL, g_actors[tgt].skel);   /* the damage outline instead (tests) */
                         if (!shaded && !snow) {   /* the target's wireframe, from where the player stands */

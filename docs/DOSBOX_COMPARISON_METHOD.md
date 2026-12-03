@@ -262,7 +262,7 @@ Fixes the BattlePack files need for the DOS 1.1 executable:
 - **Remove the `GAMEKEY.MAP` lines whose command isn't in DOS's table** (the Starmate, AeroTech and MFD-cycle keys).
   `tools/inputmap.h` has the 153 DOS names.
 - **`MW2SND.CFG`:**
-  - +0x2c is the VESA driver name (`vesa480.dll` for 640 x 480).
+  - +0x2c is the VESA driver name (`vesa480.dll` for 640 x 480, an empty field for 320 x 200).
   - +0x14 to +0x24 are the detail switches (1 = on / high).
   - **+0x28 is the brightness level, 0-15.** MW2.EXE 0x14d90 builds 16 gamma tables, out = 63 x (v / 63)^(1 / (L / 16 +
     0.5)). Level 8 is gamma 1, the palette as stored. The CD's file has 0, which is gamma 2 and makes every colour much
@@ -270,6 +270,10 @@ Fixes the BattlePack files need for the DOS 1.1 executable:
 
 DOSBox's own screenshot key (Ctrl+F5, `captures=` in the conf) saves an indexed PNG whose palette is the VGA DAC as it
 stands. That is the quickest way to read the original's live palette.
+
+Use the same simulation resolution and camera view in paired replays. Check DOSBox's video-mode log or a captured
+frame to confirm the active mode. The DOS collision routines use the meshes selected for rendering, so a different
+resolution can change projectile hits, debris and later AI decisions even when the frame cadence matches.
 
 ## Keys that are not characters (arrows, F-keys)
 

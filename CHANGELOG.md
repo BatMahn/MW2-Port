@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.38 (2026-12-03)
+
+- **Bone Machine.** Restore autonomous Falcon turret targeting during the DEFEND order and the original behavior of their limited-traverse mounts. Use DOS fixed-point obstacle bearings so the Wolf Summoner turns the correct way around the firebase. Resolve the reserves' alert ranges as DOS does so the Wolf Nova star follows its navigation order during startup.
+- **Umber Wall AI.** Restore Star 2's original retaliation priority while it attacks the hovertrain. The first ’Mech struck can switch to the player and the other continues its mission. Restore group target sharing and preserve the assigned order when a ’Mech resumes an interrupted patrol.
+- **MASC and cockpit instruments.** Restore MASC malfunctions during sustained use. The DOS random table alone never produces the required result, so the port continues the original generator for the malfunction check while preserving the shared draw. The altimeter continues scrolling past 180 and shows `>200` above 200 metres. Large flame and smoke effects appear red in Image Enhancement.
+- **DOS movement and autopilot.** Restore zero-bearing steering with an empty selector, throttle handoff when disengaging during obstacle avoidance, waypoint advancement inside the arrival radius, and the original turn and rebound calculations. The Sable Flame and Wolf Trial replays cover patrol resumption, collisions and autopilot disengagement.
+- **DOS combat, wrecks and audio.** Match muzzle and sight placement during the animation update, keep flare and impact sounds tied to the simulation position, and restore the collision bounds of exposed wrecks. Detached parts inherit the active animation and take kicks at the original point in each movement or rebound. Shattered wrecks leave the area-damage scan.
+- **DOS terrain and rendering.** Apply the original face normals and integer light calculations to textured surfaces in OpenGL and Vulkan. Use the selected scenery detail for convergence and the full collision model for the displayed target until the camera requests a different detail level. Restore placement and collision details in Scorching Sand, Silent Thunder, Silver Staff and Arkham Bridge.
+- **Replay verification.** The stationary random-draw sweep matches all 49 captured scenarios at 640 × 480 and 48 of 49 at 320 × 200. The remaining VGA difference is a projectile impact near the end of Bone Machine. Its driven replay matches all 2,621 draws. The audit documents routes and firing decisions at the recorded frame cadences.
+- **Windows packages.** Both Windows release jobs disable development switches and check the packaged executables and SDL libraries for debug directories, debug sections and COFF symbol tables.
+
 ## v2.37 (2026-12-02)
 
 - **DOS ejection.** Match the original climb, spin and mission-failure timing. A moving ’Mech coasts while the camera follows its eye. An airborne ’Mech cuts thrust, falls and plays its landing sound. Ejecting from external orbit preserves the previous camera heading until the ejection view takes over.

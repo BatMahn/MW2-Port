@@ -285,8 +285,8 @@ void main() {
       if (u_dos == 1 && v_cockpit > 0) {
         int pit = min(v_cockpit - 1, 127);
         f = float(u_pit_light4[pit >> 2][pit & 3]);
-      } else if (u_dos == 1 && u_dos_smooth == 0 && u_dos_near > 0 && kind == 3) {
-        f = v_sph.w;
+      } else if (u_dos == 1 && u_dos_smooth == 0 && u_dos_near > 0 && (kind == 2 || kind == 3)) {
+        f = float(v_dos_light);
       } else {
         vec3 light = normalize(u_dos_lpos - (u_dos_dir != 0 ? vec3(0.0) : v_world));
         f = trunc(127.0 * dot(nf, light));

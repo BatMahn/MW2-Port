@@ -130,6 +130,7 @@ vec3 dos_vpos(int k) { return vec3(u_dos_vtx[k * 13], u_dos_vtx[k * 13 + 1], u_d
 #define v_tif    v_i0.w
 #define v_dnib   v_i1.x
 #define v_ticm   v_i1.y
+#define v_dos_light v_i1.y  // The DOS branch reuses the Titanium material slot.
 #define v_cockpit v_i1.z
 #define v_cockpit_count v_i1.w
 #define v_gs     v_np.xy   // the DOS Gouraud shade (a_uv), screen-linear as MW2.EXE 0x59e77 steps it

@@ -229,7 +229,7 @@ void shim_dos_anim_frames(const int32_t *keys, int count, const int32_t *frames,
         const int32_t *frame = frames + 4 * k;
         if (frame[3]) anim_player_hold(&p);
         int ev = anim_player_step(anim, &p, frame[0], frame[1], rate, (float)frame[2], 1);
-        mech3d_dos_anim_step(&model, anim, &p, &phase);
+        mech3d_dos_anim_step(&model, anim, &p, &phase, NULL);
         model.heading = (float)(k % 37 - 18) * 5.25f;
         model.origin[0] = -10000 + 82 * k;
         model.origin[1] = 400;

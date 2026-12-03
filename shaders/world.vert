@@ -41,8 +41,9 @@ uvec2 dos_light_product(int x, int y) {
 // MW2.EXE 0x3e086. Keep the dot product in two 32-bit words so this also
 // works on backends without 64-bit shader integers.
 float dos_polygon_light(vec3 position, vec3 normal) {
-  float normal_length = length(normal);
-  if (normal_length == 0.0) return 127.0;
+  vec3 magnitude_normal = abs(normal);
+  float extent = max(magnitude_normal.x, max(magnitude_normal.y, magnitude_normal.z));
+  if (extent == 0.0) return 127.0;
   vec3 point = u_dos_dir != 0 ? vec3(0.0) : position;
   ivec3 delta = ivec3(sign(u_dos_lpos) * floor(abs(u_dos_lpos) + 0.5)) -
                 ivec3(sign(point) * floor(abs(point) + 0.5));
@@ -53,7 +54,14 @@ float dos_polygon_light(vec3 position, vec3 normal) {
   uvec3 scaled = shift < 0 ? magnitude << -shift : magnitude >> shift;
   uvec3 squared = scaled * scaled;
   int divisor = int(sqrt(float((squared.x + squared.y + squared.z) >> 8)) * 1024.0);
-  vec3 unit_fixed = normal / normal_length * -536870912.0;
+  // 0x3a4b9 measures the cross product's length in game coordinates.
+  int normal_exponent = int((floatBitsToUint(extent) >> 23) & 255u) - 127;
+  int normal_shift = 29 - normal_exponent;
+  vec3 scaled_normal = normal * vec3(1.0, 1.0, -1.0) * exp2(float(normal_shift));
+  ivec3 high_words = ivec3(floor(scaled_normal / 65536.0));
+  ivec3 squared_normal = high_words * high_words;
+  int length_normal = int(sqrt(float((squared_normal.x + squared_normal.y + squared_normal.z) >> 20)) * 1024.0);
+  vec3 unit_fixed = scaled_normal * vec3(-8192.0, -8192.0, 8192.0) / float(length_normal);
   ivec3 fixed_normal = ivec3(sign(unit_fixed) * floor(abs(unit_fixed) + 0.5));
   uint low = 0u;
   uint high = 0u;
@@ -350,12 +358,6 @@ void main() {
   { float vz = max(-v_viewpos.z, 1.0); v_tivf = 1.0 - (u_tifog.y > 0.0 ? 1.0 - min(1.0, vz / u_tifog.y) : 1.0) * u_tifog.w; }
   v_normal = nrm; v_uv = a_uv; v_color = a_color; v_texsel = int(floor(a_texsel + 0.5)); v_sphere_bits = floatBitsToInt(a_sphere);
 #if DOS_LOOK
-  if (u_dos == 1 && pit == 0 && u_dos_smooth == 0 && u_dos_near > 0 && int(a_color.r + 0.5) == 3) {
-    // DOS Gouraud ignores the sphere in the fragment stage. Reuse its flat
-    // varying for the light evaluated at the source polygon's first corner.
-    int first = abs(v_texsel) - 1;
-    v_sphere_bits.w = floatBitsToInt(dos_polygon_light(first >= 0 ? dos_vpos(first) : p, nrm));
-  }
   if (native_pit) {
     // The cockpit can straddle the near plane. Use perspective interpolation
     // so the shades at the new clipped corners stay inside the polygon's ramp.
@@ -384,6 +386,12 @@ void main() {
   int hi = e / 32; e -= hi * 32; int corner = e - 3 * (e / 3);
   v_bary = vec3(corner == 0 ? 1.0 : 0.0, corner == 1 ? 1.0 : 0.0, corner == 2 ? 1.0 : 0.0); v_emask = (e / 3) | (hi << 3);
 #if DOS_LOOK
+  int kind = int(a_color.r + 0.5);
+  if (u_dos == 1 && pit == 0 && u_dos_smooth == 0 && u_dos_near > 0 && (kind == 2 || kind == 3)) {
+    // The first vertex of each textured fan triangle repeats the first corner.
+    int first = kind == 2 ? vertex_id - vertex_id % 3 : int(span_selector + 0.5) - 1;
+    v_dos_light = int(dos_polygon_light(first >= 0 ? dos_vpos(first) : p, nrm));
+  }
   bool affine = v_texsel < 0 && ((-v_texsel) & 4) != 0;
   bool clipped_affine = v_texsel < 0 && ((-v_texsel) & 8) != 0;
   if (u_dos == 1 && (affine ? u_dos_near > 0 : u_dos_near >= 321) && pit == 0 && v_bb == 0 && u_unlit == 0 &&

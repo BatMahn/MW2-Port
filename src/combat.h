@@ -128,6 +128,7 @@ typedef struct combat_unit {
     unsigned      rng;
     unsigned    (*dos_roll)(void *context, unsigned limit);
     void        (*dos_ammo_boom)(void *context, struct combat_unit *unit, int loc);
+    void        (*dos_hit_credit)(void *context, struct combat_unit *unit, int clear);
     void         *dos_roll_context;
     int           ammo_blown;        /* set when an overheat ammo explosion happened (for messages) */
     int           ammo_boom_loc;     /* the location (1-8) of the last bin explosion, 0 none: msim puts explosion 7 there
@@ -178,6 +179,7 @@ typedef struct combat_unit {
     float         ground;           /* terrain height under the unit (cm), set by the sim each step */
     float         landed_vy;        /* the vertical speed (cm/tick, < 0) it touched down with this step from a fall or jump, else 0 */
     int           wreck_stopped;    /* settled, or frozen by a refused airborne move */
+    int           dos_wreck_shattered; /* DOS controller +0x10c bit 0x100 */
     int           blocked;          /* pressing against terrain (cleared by a free move): the contact count / impact-sound latch */
     int           jet_forward;      /* horizontal jet thrust on (input +0x20) */
     int           jet_on;           /* combat_jets this step: the jets fired with fuel left after the burn (0x1001a180: input

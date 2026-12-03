@@ -704,15 +704,16 @@ void hud_draw_window_v(hud *h, const hud_sprite *s, float v0, float height, floa
 {
     static const float one[4] = {1, 1, 1, 1};
     if (!s->tex || s->h <= 0) return;
-    if (v0 < 0) v0 = 0;
-    if (v0 + height > (float)s->h) v0 = (float)s->h - height;
+    const float first = fmaxf(0, v0), last = fminf(v0 + height, (float)s->h);
+    if (last <= first) return;
     bind_sprite(h, s, 1.0f);
     h->U.u_textured = 1;
     h->U.u_smooth = s->smooth;
     memcpy(h->U.u_tint, one, sizeof h->U.u_tint);
     {
-        float X = sx_(h, x), Y = sy_(h, y);
-        quad_px(h, X, Y, X + (float)s->w * h->n, Y + height * (float)h->n, 0, v0 / (float)s->h, 1, (v0 + height) / (float)s->h);
+        float X = sx_(h, x), Y = sy_(h, y) + (first - v0) * h->n;
+        quad_px(h, X, Y, X + (float)s->w * h->n, Y + (last - first) * h->n,
+                0, first / (float)s->h, 1, last / (float)s->h);
     }
 }
 

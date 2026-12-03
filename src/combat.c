@@ -616,28 +616,22 @@ static void record_dos_shade(combat_unit *u, int loc, int rear)
     if (level > u->dos_shade[loc]) u->dos_shade[loc] = (uint8_t)level;
 }
 
-static void apply_damage_at(combat_unit *t, float dmg, int rear, int loc, unsigned *rng)
+/* DOS 0x26270 normally clears the projectile owner after updating the damage
+ * display (0x265d6). A location breaking off can return before that write. */
+static int damage_location(combat_unit *t, float dmg, int rear, int loc, unsigned *rng)
 {
     int i, r, n;
     float *arm;
-    static int dlog = -1;
-    if (MW2_DEVELOPMENT_LOGS && dlog < 0) dlog = mw2_development_env("MW2_DAMAGE_LOG") != NULL;
-    if (MW2_DEVELOPMENT_LOGS && dlog && combat_damage_live && !t->invulnerable && dmg > 1e-7f)   /* TEST ONLY: every damage, by source ("wreck": a destroyed unit) */
-        fprintf(stderr, "damage %s %s %s loc %d%s %.3f\n", combat_damage_src, t->destroyed ? "wreck" : t->human ? "player" : "ai", t->loadout, loc, rear ? "r" : "", (double)dmg);
-    /* engine 0x100171d0: nothing for an invulnerable player, damage of 1e-7 or less, or a location outside 1-8 - and
-     * nothing at all before the player's first start-up is done (DAT_1024c570; DOSBox WHITSCN1 / PLUMSCN1: the dropped
-     * player lands hard, MECMTNHD, the damage display stays blue) */
-    if (!combat_damage_live || t->invulnerable || !(dmg > 1e-7f) || loc < 1 || loc > 8) return;
     /* a CT hit is spread: the 3D editions rand(3) -> 2 / 3 / 4 (0x10017264); DOS rand(2) -> 2 / 3 (MW2.EXE 0x263c8) -
      * DOSBox AQUASCN1 H T A L: one side torso and the CT take every hit, the other side torso none */
     if (loc == 3) loc = 2 + damage_roll(t, rng, combat_ct_split == 2 ? 2 : 3);
     i = loc - 1;
     t->damage_taken += (int)dmg;
-    if (t->loc_gone[i]) return;                              /* already gone: no transfer (nothing more can happen) */
+    if (t->loc_gone[i]) return t->destroyed;
     rear = rear && (loc == 2 || loc == 3 || loc == 4);
     arm = rear ? &t->rear[i] : &t->armor[i];
     *arm -= dmg;
-    if (*arm >= 1e-7f) { record_dos_shade(t, i, rear); return; }
+    if (*arm >= 1e-7f) { record_dos_shade(t, i, rear); return 1; }
     /* 0x1001732e: the first time a location's armour is used up (flag 0x4000, front and rear share it) the player, up
      * (state 2), hears MECRDWA1 0xec */
     if (!(t->breach_latch & (1u << i))) { t->breach_latch |= 1u << i; if (t->human && !t->shutdown && !t->destroyed) t->breach_sound = 1; }
@@ -647,20 +641,35 @@ static void apply_damage_at(combat_unit *t, float dmg, int rear, int loc, unsign
     /* 0x10017383: the player's head (1) or centre torso (3, after the CT remap) breached by a hit of more than 2 points,
      * not yet destroyed (state 4): the red flash (DAT_1024cce0) */
     if (t->human && (loc == 1 || loc == 3) && !t->destroyed && dmg > 2.0f) t->red_flash = 1;
-    if (t->internal[i] < 1e-7f) { destroy_location(t, loc); return; }
+    if (t->internal[i] < 1e-7f) { destroy_location(t, loc); return t->destroyed; }
     /* critical hits: rand(5) rolls (re-drawn each pass); rand(100) < 20 with items in the list is one: 12 destroys the
      * location, else rand(count) picks the entry */
     for (n = 0; n < damage_roll(t, rng, 5); n++) {
         r = damage_roll(t, rng, 100);
         if (r < 20 && t->slot_count[i] > 0) {
-            if (r == 12) { destroy_location(t, loc); return; }
+            if (r == 12) { destroy_location(t, loc); return t->destroyed; }
             crit_item(t, loc, damage_roll(t, rng, t->slot_count[i]), 0);
             /* DOS 0x26553 returns to the loop condition even if the critical
              * destroys the location or triggers an automatic ejection. */
-            if (!combat_dos && (t->destroyed || t->loc_gone[i])) return;
+            if (!combat_dos && (t->destroyed || t->loc_gone[i])) return 1;
         }
     }
     record_dos_shade(t, i, rear);
+    return 1;
+}
+
+static void apply_damage_at(combat_unit *t, float dmg, int rear, int loc, unsigned *rng)
+{
+    static int dlog = -1;
+    if (MW2_DEVELOPMENT_LOGS && dlog < 0) dlog = mw2_development_env("MW2_DAMAGE_LOG") != NULL;
+    if (MW2_DEVELOPMENT_LOGS && dlog && combat_damage_live && !t->invulnerable && dmg > 1e-7f)
+        fprintf(stderr, "damage %s %s %s loc %d%s %.3f\n", combat_damage_src, t->destroyed ? "wreck" : t->human ? "player" : "ai", t->loadout, loc, rear ? "r" : "", (double)dmg);
+    if (t->invulnerable) return;
+    if (t->dos_hit_credit) t->dos_hit_credit(t->dos_roll_context, t, 0);
+    /* The DOS career counters precede the startup, damage and location checks. */
+    if (!combat_damage_live || !(dmg > 1e-7f) || loc < 1 || loc > 8) return;
+    if (damage_location(t, dmg, rear, loc, rng) && t->dos_hit_credit)
+        t->dos_hit_credit(t->dos_roll_context, t, 1);
 }
 
 int combat_fire(combat_unit *u, combat_unit *t, float distance, float rel_angle, unsigned *rng)
@@ -1090,7 +1099,12 @@ static void collide(combat_unit *u, float speed, float ny, float rel_deg, int ot
 {
     /* DOS MW2.EXE 0x208fb..0x20916 / 0x20aa5: S over 200000 (16.16 cm/tick): ((S - 200000) << 16) / 1300000 x 3 (the 3Dfx
      * DLL 3.069 / 0.0501 x 3, nearly the same) */
-    float dmg = combat_dos ? (speed - 200000.0f / 65536.0f) * (3.0f * 65536.0f / 1300000.0f) : (speed - 3.0693676f) * 0.050123077f * 3.0f;
+    float dmg = (speed - 3.0693676f) * 0.050123077f * 3.0f;
+    if (combat_dos) {
+        const int32_t excess = (int32_t)(speed * 65536.0f) - 200000;
+        const int32_t fixed = (int32_t)((int64_t)excess * 65536 / 1300000);
+        dmg = fixed * (3.0f / 65536.0f);
+    }
     if (latch) u->blocked = 1;   /* terrain (0x10019d84 -> 0x1000c3c0) and a unit (0x10019d77 -> 0x1000c160) alike: every contact
                                   * frame - the impact cuts the velocity to a quarter (msim_world_impact), so pressing on stays
                                   * under the threshold; blocked = the contact (the player's impact-sound latch 0x1007c338) */
