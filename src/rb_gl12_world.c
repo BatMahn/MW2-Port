@@ -165,8 +165,8 @@ static void vertex_stage(int vid, int i, wv *o, dos_polygon_depth_cache *depth)
     o->dkey = -1.0f;
     o->dos_far = 0;
     if (F->u_dos != 0 && G.prog == RB_PROG_WORLD_DOS && g_sb) {
-        const float far = 4.0f * F->u_far;
-        const int check_far = far > 0.0f && pit == 0 && !o->bb && !G.D.u_unlit && dos_camz(a) > far;
+        const float far_depth = 4.0f * F->u_far;
+        const int check_far = far_depth > 0.0f && pit == 0 && !o->bb && !G.D.u_unlit && dos_camz(a) > far_depth;
         if ((check_far || F->u_dos_fogdist > 0.0f) &&
             fabsf(dos_vf(vid, 0) - a[0]) + fabsf(dos_vf(vid, 2) - a[2]) < 0.01f) {
             /* DOS rejects a polygon only when every source corner is beyond far (MW2.EXE 0x3e1de). */
@@ -192,7 +192,7 @@ static void vertex_stage(int vid, int i, wv *o, dos_polygon_depth_cache *depth)
                 depth->nearest = nearest;
             }
             o->dkey = depth->key;
-            o->dos_far = check_far && depth->nearest > far;
+            o->dos_far = check_far && depth->nearest > far_depth;
         }
     }
     mat4v(F->u_view, p, q);
@@ -1166,7 +1166,7 @@ static int dos_textured_spans(const wv *v0, gl12_key key, int material)
     if (n < 3 || next + 2 >= g_vfirst + g_vcount || (dos_ebits(next) & 2) == 0) return 0;
     dos_tex_point planes[2][24];
     int active = 0, top = INT_MAX, bottom = INT_MIN;
-    const int near = F->u_dos_near;
+    const int near_depth = F->u_dos_near;
     int camera[18][3];
     int64_t uv[18][2];
     double depth[18];
@@ -1185,12 +1185,12 @@ static int dos_textured_spans(const wv *v0, gl12_key key, int material)
     int count = 0;
     for (int j = 0; j <= n; j++) {
         const int a = (j + n - 1) % n, b = j % n;
-        const int behind_a = camera[a][2] < near, behind_b = camera[b][2] < near;
+        const int behind_a = camera[a][2] < near_depth, behind_b = camera[b][2] < near_depth;
         if (j > 0 && behind_a != behind_b) {
             const int lo = behind_a ? a : b, hi = behind_a ? b : a;
             const int64_t range = (int64_t)camera[hi][2] - camera[lo][2];
-            const int64_t step = (int64_t)near - camera[lo][2];
-            int at[3] = {0, 0, near};
+            const int64_t step = (int64_t)near_depth - camera[lo][2];
+            int at[3] = {0, 0, near_depth};
             int64_t clipped_uv[2];
             for (int k = 0; k < 2; k++)
                 at[k] = camera[lo][k] + (int)(((int64_t)camera[hi][k] - camera[lo][k]) * step / range);
