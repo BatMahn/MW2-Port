@@ -168,8 +168,14 @@ void mech3d_pose(mech3d *m, const anim_set *anim, float t);
 void mech3d_dos_rotate(int32_t r[9], unsigned *left, unsigned *phase, int32_t pitch, int32_t yaw, int32_t roll);
 void mech3d_dos_anim_init(mech3d *m, const anim_set *anim, struct anim_player *player, unsigned *phase);
 unsigned mech3d_dos_part_countdown(const mech3d *m, const anim_set *anim, int node);
-/* Apply this frame's DOS angular track deltas to the persistent local transforms. */
-void mech3d_dos_anim_step(const mech3d *m, const anim_set *anim, struct anim_player *player, unsigned *phase);
+typedef struct {
+    int32_t *rotation;
+    unsigned *countdown;
+    float *position;
+} mech3d_dos_anim_target;
+/* Apply the track deltas. Optional detached targets are indexed by animation binding. */
+void mech3d_dos_anim_step(const mech3d *m, const anim_set *anim, struct anim_player *player, unsigned *phase,
+                          const mech3d_dos_anim_target *targets);
 void mech3d_pose_like(mech3d *m, const mech3d *base);
 /* Relative chance of each damage location (index 0-7 = location 1-8) being struck by a
  * shot aimed at the mech: each OBJL group's front-view area in the rest pose. */

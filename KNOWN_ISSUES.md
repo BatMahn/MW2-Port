@@ -8,14 +8,27 @@ Open issues in the port. Technical details and evidence are in [ASSUMPTIONS.md](
   after loading a mission with the DOS look. Vulkan worked on the same system.
   Select Vulkan in Combat Variables to keep playing. The mission and Radeon driver version
   are still unknown.
-- **DOS mission parity**. The opening captures agree in 48 of 49 scenarios. Bone Machine
-  retains the requested turret and reserve guards. At the recorded frame cadence, all 48 other
-  stationary captures match every random draw through two minutes or the end of the capture.
+- **DOS mission parity**. The stationary sweep matches all 49 DOS captures
+  through two minutes or the end of the capture at the original 640 × 480 resolution.
+  The 320 × 200 sweep matches 48 of 49 through the last complete update in each
+  capture. MAR2SCN1 stalls in DOS after tick 3830, so its VGA comparison ends at
+  tick 3811. Bone Machine matches the first 4,006 random draws at 320 × 200.
+  The first difference is the Summoner's projectile impact at tick 21348.
+  The driven replay matches all 2,621 draws.
   The driven second Wolf Trial and fourth Cadet Training mission match all recorded draws and
   both debrief files. On Sable Flame the driven Timber Wolf matches the turn over the ridge,
   landing, and autopilot disengagement on target selection. Sustained autopilot reaches
-  the original stopping point and matches its random draws through roughly 136 seconds.
-  Later combat still diverges, and other approaches and frame schedules need coverage.
+  the original stopping point. The replay matches the first 2,241 random draws through
+  roughly 248 seconds, including the Mad Dogs' collision response, return to a saved
+  patrol waypoint, and the flank approach after retaliation. The later Mad Dog
+  footstep differs because the port's terrain recovery frees it from the hill.
+  The variable-cadence replay matches all 1,336 random draws through its 171-second capture,
+  including the Mad Dog's hill contact, reverse manoeuvre and return to attack range.
+  The alternate driven Mad Dog replay matches all 1,324 draws through the
+  final complete DOS update, including its return turn and the player’s
+  left torso breach during slope contact. A longer capture matches 1,542 draws
+  through tick 31114. A separate replay matches 921 draws and the original
+  launch updates for all eight pulse shots.
   The alternate Jill, Mary and Aquiline Fire captures also match. All ten configured
   Instant Action replays match the original's random draws through 60 seconds.
   Two paired target display captures at 640 × 480 match the original pixel for pixel.

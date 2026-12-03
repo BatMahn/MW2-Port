@@ -96,6 +96,7 @@ typedef struct {
     float jet_fuel;          /* jet fuel, ticks (controller +0xc0; manoeuvre 5 ends under 1, 0x1001ea40) */
     float enemy_height;      /* target's height, cm (for "target above me", 0x10020090) */
     int   jump_low;          /* DOS 0x2da50: a unit target 8 m above, hidden along the line from the unit's centre */
+    float *dos_player_target_bearing;   /* bearing retained after a flank probe with an empty player selector */
     int  *own_flank;         /* DOS: this unit's own manoeuvre 1 counters (+0x19c; 0x2e6f0's front case reads them) */
     float enemy_dist3;       /* the 3D distance to the target (DOS +0xc4) */
     int   jump_view;         /* DOS: the target 8 m above, hidden from the feet, in view at its height (0x2da50) */
@@ -158,6 +159,7 @@ struct ai_mind {
     int   man, prev_man, forced_man;   /* attack manoeuvre (engine +0x170 / +0x172 / +0x174), -1 none */
     int   dos_avoid_unit;    /* first blocking unit, -1 player, -2 scenery or none */
     int   terrain_block_ticks, terrain_escape_ticks;
+    int   terrain_slide_step[2], terrain_slide_ticks;
     float terrain_normal[2], terrain_escape_bearing;
     float man_ticks, man_limit;
     float man_phase_ticks;   /* DOS manoeuvre 9 has a separate jet phase deadline. */
@@ -187,7 +189,7 @@ struct ai_mind {
     int   cls;               /* DOS: the unit class the manoeuvre record is taken by (1 mechs; ai_set_class) */
     int   tons1;             /* DOS: a 1-ton unit (an Elemental): the jumper record */
     int   jump_man;          /* DOS +0x190: set when manoeuvre 4, 5, 9 or 11 starts, cleared when any other starts (0x2cc43) */
-    int   goal_pt;           /* the manoeuvre waypoint's index in the navigation table */
+    int   goal_pt;           /* active manoeuvre or return waypoint index in the DOS navigation table */
     int   dodge_fwd;         /* +0x17a from the DOS warning (0x2e6a6); start_manoeuvre zeroes it before case 11 reads it (left jet always) */
     float leg_srv;           /* DOS look: the leg turn servo's value c[0xf], deg/s (MW2.EXE servo +0x34, T 0.3 s = 54 ticks) */
     int   drive_slow;        /* servo +0x24's T: 0 = 36.2 ticks (0x100190d0) until a walk key flagged 0x10 runs, then 90.5 */
@@ -197,9 +199,10 @@ struct ai_mind {
     float lock_ticks;
     int   tgt;               /* the target picked by condition 7 / the group assignment (actor, -1 player, -2 none) */
     int   c7_fired;          /* a condition-7 rule committed this step (msim takes the pick as the target) */
-    int   nav_ok;            /* the assigned nav +0x16a: a 30 m point made where the mech left patrol for a target
-                              * (entry 0x10013790 case 2, groups not led by the player), released on reaching it */
+    int   nav_ok;            /* 3D editions release their saved patrol point on arrival. */
     float nav_x, nav_z;
+    int   dos_saved_pt;      /* protected patrol slot, retained after arrival in DOS */
+    float dos_return_dist, dos_return_bearing;   /* last measurement, retained if the active slot cannot be read */
     int   to_navref;         /* godirect to the assigned nav (+0x16a, rule cond 2 ref 0x2101 -> ref2 0x25) */
     int   rule_fired;        /* a rule fired this step: no movement (0x10011c50) */
     int   event_who;         /* posted event's target (+0x146) */
@@ -210,6 +213,7 @@ struct ai_mind {
                               * member on a node change (0x10014520) and on a node assignment (0x10014ba0); either bit
                               * stops condition 7 and the group assignment (0x10012fd0, 0x10014920), bit 1 the attacker
                               * reaction (0x10012520) */
+    int   dos_scenario_order; /* +0x14e bit 0x40, retained if retaliation interrupts a scenario order */
     int   self_destruct;     /* input +0x43, set by manoeuvre 6 within 20 m (0x1001fb90); msim takes it (0x1001a180) */
     int   node_tgt;          /* the node target 0x10014ba0 last gave it (msim's code; 0 none) - its +0x14e for a target
                               * the port's AI can't aim at (a thing), so the node's count still sees it */
@@ -230,6 +234,7 @@ struct ai_mind {
 void ai_init(ai_mind *m, int order_prog);
 void ai_waypoint_add(ai_mind *m, float x, float y, float z);
 void ai_waypoint_drop(ai_mind *m);
+void ai_save_patrol_point(ai_mind *m, const ai_view *v);
 const float *ai_waypoint_first(const ai_mind *m);
 /* whether one of the mind's programs lists the state (engine 0x10013d90): a command for a state it lacks fails */
 int  ai_allows(const ai_library *lib, const ai_mind *m, int state);

@@ -1367,8 +1367,12 @@ static void world_tri(const wv *v0, const wv *v1, const wv *v2)
         if (kind == 0) { dos_flat(v, (int)base); return; }
         f = 127.0f;
         if (nl > 0.0f) {
-            if (g12_exact_spans && (v0->cockpit_rank >= 0 || (kind == 3 && !F->u_dos_smooth && F->u_dos_near > 0))) {
-                f = (float)dos_polygon_light(v0->world, nf, F->u_dos_lpos, F->u_dos_dir);
+            if (g12_exact_spans && (v0->cockpit_rank >= 0 ||
+                ((kind == 2 || kind == 3) && !F->u_dos_smooth && F->u_dos_near > 0))) {
+                float normal[3];
+                if (v0->cockpit_rank < 0) dos_native_face_normal(n, normal);
+                f = (float)dos_polygon_light(v0->world, v0->cockpit_rank >= 0 ? nf : normal,
+                                             F->u_dos_lpos, F->u_dos_dir);
             } else {
                 float light[3];
                 for (c = 0; c < 3; c++) light[c] = F->u_dos_lpos[c] - (F->u_dos_dir ? 0.0f : wc[c]);

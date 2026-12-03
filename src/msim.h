@@ -99,6 +99,7 @@ typedef struct {
     combat_unit *units;          /* one per actor (owned) */
     int         *armed;          /* actor has a loadout */
     combat_unit  player_unit;    /* the player's mech (TBR00STD unless set) */
+    float        dos_player_target_bearing; /* retained +0xd4 angle used by autopilot without nav points */
     int          player_attacks; /* 1: the player fires (at player_target, or the nearest enemy in range) */
     uint32_t     player_fire_mask; /* weapons that fire (bit i = weapon i); 0 = all */
     int          player_target;  /* actor index the player aims at, -1 = nearest */
@@ -107,6 +108,7 @@ typedef struct {
     unsigned     rng;
     uint16_t     dos_random[127]; /* Watcom draws, seeded once and reused by DOS rand (0x4a070). */
     unsigned     dos_random_index;
+    unsigned     dos_masc_seed;
     int          dos_boot_ticks;  /* startup time before the first supplied simulation frame */
     int          dos_frame_ticks;
     int          dos_chunk_age_on_spawn; /* elapsed ticks charged in the upcoming effect pass */
@@ -266,7 +268,7 @@ typedef struct {
     int         *mate_target;    /* per actor: the enemy it was last fighting (engine condition 6, 0x10013090), -1 none */
     int         *defend_leg;     /* per actor: Defend patrol point 0-3 around the defended mech (0x10013f00), +4 once one is reached */
     int          star_post;      /* a starmate's sighting posted to the player (its leader): target actor + 2, 0 = none */
-    int          player_victim;  /* the unit the player last hit (engine 0x10014110: the player's record "attacking" it), -1 */
+    int          player_victim;  /* unit the player last hit or bumped in DOS, -1 if none */
     int          radio_busy;     /* set by the front end while mission radio is queued or playing (DAT_1024f6bc) */
     int32_t      end_flush_at;   /* the end sequence's radio flush time (0x10031640, 264 ticks in), ms */      /* a starmate posted a sighting to its leader, the player (0x100141e0), this step */
     int          player_nav;     /* the player's selected nav point (index into navs), -1 = none: Disengage's goal */
@@ -337,6 +339,7 @@ typedef struct {
     struct msim_dos_hull {
         const mech3d *repr;
         int unit, sequence;
+        unsigned char camera_repr;
     } *dos_hulls;                 /* current collision representations in newest-first order */
 } msim;
 
@@ -362,6 +365,7 @@ int  msim_inspect(msim *s, int actor, int thing);   /* 1 inspected, 2 out of ran
 int  msim_aim_thing(const msim *s, float yaw_deg, float cone_deg, float *distance);
 /* the engine's weapon table +0x18: the weapon is guided (LRMs, Streak SRMs, Narc) */
 int  msim_weapon_guided(int weapon);
+int  msim_dos_masc_failure_roll(msim *s);
 /* a thing's lock / homing point (engine 0x100257a0: its object's world position); 0 when gone */
 int  msim_thing_point(const msim *s, int b, float p[3]);
 /* its bounding sphere (0x10029890), for the target bracket (0x10022ea0); 0 when gone */
@@ -453,8 +457,10 @@ int  msim_can_step(const msim *s, float x0, float z0, float x, float z, float y)
  * unit `self` (-1 the player) from centre p0 to centre p1 touches another unit when the centres come closer than
  * r1 + r2 and closer than before. Returns the unit touched (-1 the player, else an actor; -2 none) with the contact normal
  * n (from its centre toward p1, unit length), its centre c, r1 + r2 (*rr) and its velocity ov (cm/tick). */
-void msim_dos_kick_debris(msim *s, int actor, const float end[3]);
+void msim_dos_kick_debris(msim *s, int actor, const float end[3], const int32_t move_velocity[3]);
 int  msim_unit_contact(const msim *s, int self, const float p0[3], const float p1[3], float n[3], float c[3], float *rr, float ov[3]);
+/* Movement also shatters wrecks it runs into in DOS mode. */
+int  msim_move_unit_contact(msim *s, int self, const float p0[3], const float p1[3], float n[3], float c[3], float *rr, float ov[3]);
 int  msim_can_step_hr(const msim *s, float x0, float z0, float x, float z, float y, float H, float R);   /* H centre height, R contact radius (MGEO) */
 /* the same in 3D: the move also rises / falls by dy (an airborne unit's frame, combat_jets_dy; engine 0x10019310 ->
  * 0x1000b5e0 tests the whole (x, y, z) segment, extended by (1 - |u.y|) R + |u.y| H) */
@@ -477,6 +483,7 @@ typedef struct {
 } msim_camera;
 
 void msim_camera_lods(msim *s, const msim_camera *camera);
+void msim_dos_target_display_lod(msim *s, int actor);
 void msim_dos_satellite_lods(msim *s, const float eye[3]);
 int  msim_scenery_draw_lods(const msim *s, mech3d *world);
 int  msim_unit_repr(const msim *s, int k);
@@ -495,7 +502,7 @@ int  msim_world_impact(const msim *s, float x0, float z0, float *x, float *z, fl
                        float heading_deg, float *speed, float *across);
 /* the same for a 3D move (msim_can_move): *dy the move's vertical part in, the vertical move made out; *vy the vertical
  * velocity (cm/tick) in (its share of |velocity|), the reflected one out */
-int  msim_world_impact3(const msim *s, float x0, float z0, float *x, float *z, float y, float *dy, float H, float R,
+int  msim_world_impact3(msim *s, float x0, float z0, float *x, float *z, float y, float *dy, float H, float R,
                         float heading_deg, float *speed, float *across, float *vy, int32_t dos_vel[2]);
 /* Inside a type 1 obstacle's XZ box (walls, buildings: engine 0x1000d520, any height)? n = its face normal. */
 int  msim_wall_at(const msim *s, float x, float z, float n[3]);

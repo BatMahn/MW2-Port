@@ -6,6 +6,26 @@
 
 enum { DOS_COCKPIT_NEAR = 32 };
 
+/* 0x3a4b9 normalizes a face by scaling its cross product to bit 29 and
+ * looking up the squared length from the high words of its components. */
+static inline void dos_native_face_normal(const float cross[3], float normal[3])
+{
+    const float extent = fmaxf(fabsf(cross[0]), fmaxf(fabsf(cross[1]), fabsf(cross[2])));
+    int exponent;
+    frexp(extent, &exponent);
+    const float scale = (float)ldexp(1.0, 30 - exponent);
+    const float scaled[3] = {cross[0] * scale, cross[1] * scale, -cross[2] * scale};
+    unsigned squares = 0;
+    for (int axis = 0; axis < 3; axis++) {
+        const int high = (int)floorf(scaled[axis] / 65536.0f);
+        squares += (unsigned)(high * high);
+    }
+    const float length = floorf(sqrtf((float)(squares >> 20)) * 1024.0f) * 65536.0f;
+    normal[0] = -scaled[0] / length;
+    normal[1] = -scaled[1] / length;
+    normal[2] = scaled[2] / length;
+}
+
 /* MW2.EXE 0x3e086 measures the light from the polygon's first corner. The
  * squared length uses the leading eight bits of each component and a square
  * root table, so dividing by the full Euclidean length can change the shade. */

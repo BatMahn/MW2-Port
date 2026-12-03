@@ -1013,19 +1013,30 @@ unsigned mech3d_dos_part_countdown(const mech3d *m, const anim_set *anim, int no
     return 0;
 }
 
-void mech3d_dos_anim_step(const mech3d *m, const anim_set *anim, anim_player *player, unsigned *phase)
+void mech3d_dos_anim_step(const mech3d *m, const anim_set *anim, anim_player *player, unsigned *phase,
+                          const mech3d_dos_anim_target *targets)
 {
     if (!player->dos_applied) return;
     /* DOS runs track tasks newest first. The torso and weapon tracks also
      * consume normalization periods before the controller replaces their pose. */
     for (int k = m->bind_count - 1; k >= 0; k--) {
         int tr = m->bind_track[k], node = m->bind_node[k];
-        if (tr < 0 || tr >= anim->track_count || anim->tracks[tr].type < 3) continue;
-        int slot = dos_rotation_track(m, anim, node);
+        if (tr < 0 || tr >= anim->track_count) continue;
         int type = anim->tracks[tr].type;
         int32_t step = player->dos_step[tr];
-        if (!player->dos_rot_left[slot]) continue;
-        mech3d_dos_rotate(player->dos_rot[slot], &player->dos_rot_left[slot], phase,
+        if (type < 3) {
+            if (type >= 0 && targets && targets[k].position) targets[k].position[type] += (float)step;
+            continue;
+        }
+        int slot = dos_rotation_track(m, anim, node);
+        int32_t *rotation = player->dos_rot[slot];
+        unsigned *left = &player->dos_rot_left[slot];
+        if (targets && targets[k].rotation) {
+            rotation = targets[k].rotation;
+            left = targets[k].countdown;
+        }
+        if (!*left) continue;
+        mech3d_dos_rotate(rotation, left, phase,
                           type == 3 ? step : 0, type == 4 ? step : 0, type >= 5 ? step : 0);
     }
 }
