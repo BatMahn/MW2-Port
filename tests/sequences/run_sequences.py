@@ -10720,6 +10720,25 @@ def bone_machine_native_firebase_rebound(c):
 
 
 @sequence
+def bone_machine_native_firemoth_wall_damage(c):
+    """Wall damage follows the Firemoth's pose from before its turn."""
+    end = 39032
+    ticks = ' '.join(map(str, range(168, end + 1, 14)))
+    run = c.run(secs=end / 182 + 0.02, throttle=0, twist=0, mission='FUCHSCN1', dos_look=True,
+                mech='maddog/mdg00std', size='640x480', dump='/0.001',
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_TEST_WATCH': '210:10',
+                     'MW2_CLAN': '1', 'SDL_AUDIODRIVER': 'none'})
+    expected = {38850: (10.1, 10.8), 39018: (10.1, 3.5), 39032: (10.1, 2.7)}
+    actual = {}
+    for state in run.states:
+        tick = state['now'] * 182 // 1000
+        if tick in expected and 'a_armor' in state:
+            armor = list(map(float, state['a_armor'].split(',')))
+            actual[tick] = (armor[3], armor[5])
+    c(actual == expected, 'left torso and arm damage match the DOS collision at each checkpoint', str(actual))
+
+
+@sequence
 def cold_crescent_gate_cycle(c):
     """The two doors slide fully open on approach, shut on departure, and open on return."""
     for actor, ends in ((11, (154150, 156150)), (12, (149000, 147000))):

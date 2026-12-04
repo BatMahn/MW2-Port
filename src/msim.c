@@ -2901,6 +2901,7 @@ static void actor_move(msim *s, int i, float dt, int dos_ticks, int starting, in
     world_actor *ac = &s->actors[i];
     if (ac->unit_class == 7) { door_move(s, i, dt); return; }
     ai_mind *m = &s->minds[i];
+    const float twist_before_move = m->twist;
     const int collide = !msim_dos_int || dos_contact_enabled(&s->units[i]);
     {
         float lim = s->twist_limit ? s->twist_limit[i] : 90.0f, tw = m->twist_demand;
@@ -3266,8 +3267,19 @@ static void actor_move(msim *s, int i, float dt, int dos_ticks, int starting, in
                             m->terrain_normal[0] = wn[0];
                             m->terrain_normal[1] = wn[2];
                         }
-                        if (s->collision_damage)   /* Combat Variables: a global switch in the engine */
-                            combat_collision(&s->units[i], sp3, wn[1], atan2f(-wn[0], -wn[2]) * 57.29578f - (ac->mech.heading + m->twist), &s->rng);   /* off heading + twist (DOS 0x209ab..0x209b9: object +0x60 + +0x6c), as the player's */
+                        if (s->collision_damage) {
+                            float bearing;
+                            if (msim_dos_int) {
+                                /* 0x209a6–0x209b9 measures the contact against the
+                                 * torso pose before this update's turn and twist. */
+                                const int32_t normal_yaw = dos_atan2((int32_t)lroundf(-wn[0] * 536870912.0f),
+                                                                    (int32_t)lroundf(-wn[2] * 536870912.0f));
+                                const int32_t heading = (int32_t)lroundf(dos_heading_before * 65536.0f);
+                                const int32_t twist = (int32_t)lroundf(twist_before_move * 65536.0f);
+                                bearing = (float)(normal_yaw - heading - twist) / 65536.0f;
+                            } else bearing = atan2f(-wn[0], -wn[2]) * 57.29578f - (ac->mech.heading + m->twist);
+                            combat_collision(&s->units[i], sp3, wn[1], bearing, &s->rng);
+                        }
                         msim_impact_damage(s, i, sp3);
                     }
                 touched = 1;
