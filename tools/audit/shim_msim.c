@@ -435,6 +435,34 @@ void shim_dos_contact_math(const int32_t start[3], const int32_t delta[3], const
     for (int i = 0; i < 3; i++) out[i + 6] = (int32_t)effect_at[i];
 }
 
+int shim_dos_scenery_contact(const int32_t endpoint[3], int radius, const int32_t spheres[8],
+                            const int32_t classes[2], int32_t out[6])
+{
+    msim *s = calloc(1, sizeof *s);
+    if (!s) return -1;
+    cobj_t objects[2] = {
+        {.part = 0, .type = 6}, {.part = 1, .type = 6},
+    };
+    mech3d_part parts[2] = {{.objtype = classes[0]}, {.objtype = classes[1]}};
+    mech3d world = {.parts = parts, .part_count = 2};
+    terrain_t terrain = {.co = objects, .nco = 2};
+    s->world = &world;
+    s->terrain = &terrain;
+    for (int i = 0; i < 2; i++)
+        for (int axis = 0; axis < 4; axis++) objects[i].sph[axis] = (float)spheres[i * 4 + axis];
+    const float end[3] = {(float)endpoint[0], (float)endpoint[1], (float)endpoint[2]};
+    float position[3], normal[3];
+    int selected = -1;
+    if (sphere_push(s, end, end, (float)radius, position, normal, &selected)) {
+        for (int axis = 0; axis < 3; axis++) {
+            out[axis] = (int32_t)position[axis];
+            out[axis + 3] = (int32_t)lrintf(normal[axis] * 65536.0f);
+        }
+    }
+    free(s);
+    return selected;
+}
+
 int shim_dos_terrain_child(const int32_t limits[4], int quadrant, int32_t result[4])
 {
     terrain_t terrain = {0};

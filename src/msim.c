@@ -7723,6 +7723,8 @@ static int sphere_push(const msim *s, const float start[3], const float c[3], fl
         }
         if (!(dl < rr)) continue;
         const mech3d_part *part = &s->world->parts[o->part];
+        /* DOS handles unit-class objects before the scenery sphere pass (0x205b4). */
+        if (msim_dos_int && (part->objtype & 0x100)) continue;
         if ((part->objtype & 0xf0) == 0x50) return 0;
         if (mech3d_is_force_shield(part)) {
             /* Golden Spade starts three defenders inside the shield. A move originating inside

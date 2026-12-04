@@ -370,6 +370,8 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   its roof normal for the player's next terrain check. All 819 sampled
   positions and headings match in BLONSCN1. The 34 driven replays match
   27,035 sampled player positions and headings and all 43,603 random draws.
+  Both stationary sweeps and all 34 driven replays pass again with the
+  scenery sphere contact and unarmed attack timing changes.
 - Collision damage can detach a part after the animation tasks and before
   the movement controller commits the new root. On the Falcon Trial
   (MARYSCN1), the Firemoth arm detaches at the recorded position
@@ -449,8 +451,9 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   selects the same station in both looks before pressing `i`, so it exercises inspection independently of
   target cycling. All 59 DOS and 54 3Dfx mission objective sweeps succeeded without a fallback.
 - The headless OpenGL sequence sweep passed 273 of 279 sequences across the shards and fixture reruns.
-  The remaining failures cover reticle convergence at 300 m, the final autopilot heading from the right in
+  The failures covered reticle convergence at 300 m, the final autopilot heading from the right in
   TNJ4, the zero-time completion log for PROVSCN1 without actors, and three shell screenshot comparisons.
+  The three gameplay sequences pass on the current build.
 
 ### Heat override follow-up
 
@@ -722,6 +725,13 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   that the port already lifts off its hull use the nearest corner for
   depth. Both of the Hermione's insignia remain visible in the close-up
   sequence on OpenGL and Vulkan.
+- DOS computes the projected clip flags from the world rasterizer's row
+  origin (0x3e022). The HUD marker origin is one row higher. In
+  WHITSCN1, two faces reach row 0 and enter the native sort even though the
+  rest of each face is above the screen. Including both restores the
+  59-entry queue and its Gouraud order. The Vulkan sweep gains 21
+  matching indices in WHITSCN1, with no losses across the 49 SVGA
+  openings.
 - The DOS scenery detail rule also applies to path-carried models. At the
   SVGA opening of Umber Wall, the Hovertrain uses the middle representation,
   whose side panel reaches (346, 250) and draws index 0x90. The port now
@@ -1892,6 +1902,11 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   put the Summoner inside the sphere and ended its flank manoeuvre early.
   The original road crossing and subsequent controller decisions now match
   all 12,007 draws in the 245-second capture.
+  DOS skips unit-class entries in the scenery pass (0x205b4). The
+  executable comparison covers overlapping spheres, radius boundaries,
+  coincident centres, and a unit-class entry ahead of a scenery entry.
+  All 800 cases match the original contact selection, projected
+  point and normal. The build without the class check differs in 147.
   A retry of native `MAR2SCN1` yielded a matching capture through tick 3830,
   where the DOS run hits invalid memory accesses. The fixture has an empty
   EN01STAR.BWD even though the scene targets that star. An earlier abort
