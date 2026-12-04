@@ -1867,8 +1867,12 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   original order (0x20570 and 0x2b500). The Firemoth kicks body 2 on
   tick 39102 and body 1 on the retry. The port had kicked body 2 twice,
   leaving it in reach for two extra KICKCHNK cues on tick 39172.
-  With both orders restored, the 245-second replay matches 13,227 draws.
-  The original next rebounds a physics body on tick 41860 (0x2ba36).
+  A second wall hit detaches the right arm on tick 41678. DOS detaches
+  it inside the collision damage call (0x209f0), using the last placed
+  hull. Detaching after updating the hull gave the two parts different
+  kicks on tick 41692. Using the collision pose restores both kicks to
+  body 0 and its bounce on tick 41860 (0x2ba36). The 245-second replay
+  now matches 13,731 draws before an AI manoeuvre choice differs on tick 43078.
   A retry of native `MAR2SCN1` yielded a matching capture through tick 3830,
   where the DOS run hits invalid memory accesses. The fixture has an empty
   EN01STAR.BWD even though the scene targets that star. An earlier abort
