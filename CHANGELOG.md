@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.44 (2026-12-04)
+
+- **Bone Machine.** Keep fixed turrets on their gun servos and aim at the original vehicle bounds. The Summoner uses the DOS sphere-contact calculation when it crosses the road by the firebase, so a false collision no longer interrupts its flanking manoeuvre.
+- **Umber Wall orders.** Keep the assigned scenario target when a ’Mech flees, preserve follower eligibility for scripted objectives, and finish the gunship's firing check before it changes course after losing its weapons. The Star 2 regression exercises retaliation with live player fire.
+- **DOS impacts and wrecks.** Use the rebound contact for collision damage and detach NPC limbs from the last placed hull. Place the Hovertrain's wreck pieces from their shared parent transform and create destruction fragments before the projectile impact effect. Unit-class bodies are handled by unit collision, so scenery sphere checks cannot displace them a second time.
+- **Taupe repair vehicle.** Detach the windshield before the rest of the centre torso so each piece gets its original launch velocity and bounce timing. The full replay and both saved reports match DOS.
+- **Silver Staff.** Clear the Warhammer's formation waypoint when its star assigns it a sighted target. It now turns toward the original attack waypoint, restoring the Rifleman's firing decision on the recorded update. An extended replay with player invulnerability enabled still differs at a later firing check.
+- **DOS world rendering.** Restore the position of running lights in the draw order and the coverage of thin Gouraud faces. Include world faces that touch the top row and retain the invisible parent of Marooned's path-driven police car in the sort.
+- **Replay verification.** All 49 stationary captures match the original at both 320 × 200 and 640 × 480. All 34 driven replays match 27,035 sampled positions and headings. Bone Machine and Umber Wall match their longer captures in both resolutions. Rust Heart matches through the mission result, including both saved reports.
+- **Windows packages.** Both Windows editions build with development switches disabled. The release workflow checks the packaged executables and SDL libraries for debug directories, debug sections and COFF symbol tables.
+
 ## v2.43 (2026-12-04)
 
 - **DOS model detail at mission start.** Select the initial model representations before the first simulation updates. Use the original VGA, SVGA and XGA detail scales, and keep the initial selections until the posed camera is available. Select scenery detail independently of collision shape so buildings use the original visual models. This restores details and face ordering in Scorching Sand and Plum Wine.
