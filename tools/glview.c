@@ -6490,9 +6490,18 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
         glr_set_mech(r, &m, (const uint8_t (*)[3])g_scene.palette, g_scene.slot, camo, clan);
     }
     g_mech = m;                 /* keep: posed every frame while walking */
-    if (g_world && g_sim_ok) msim_set_world(&g_sim, &g_mech);   /* world faces for AI obstacle avoidance */
-    if (g_world && g_sim_ok && (g_sim.bld_count > 0 || g_sim.paths)) {   /* active buildings show blue in image enhancement (DOS),
-                                                                          * path-carried parts leave the world layer: re-upload */
+    if (g_world && g_sim_ok) {
+        msim_set_world(&g_sim, &g_mech);
+        /* The DOS loader creates objects inside terrain blocks after it
+         * finishes loading the scene. Preserve that order across layers. */
+        for (int i = 0; i < g_sim.clist_seq_n; i++) {
+            const int sequence = g_sim.clist_seq[i];
+            if (sequence) g_mech.parts[i].dos_scene_order = g_mech.part_count + sequence;
+        }
+    }
+    if (g_world && g_sim_ok && (g_sim.bld_count > 0 || g_sim.paths || (ati == 3 && g_sim.clist_seq_n))) {
+        /* Active buildings use blue in Image Enhancement. Path-carried
+         * parts leave the world layer. Refresh DOS scenery order too. */
         int b;
         for (b = 0; b < g_sim.bld_count; b++) {
             if (g_sim.bld[b].intact >= 0 && g_sim.bld[b].intact < g_mech.part_count) g_mech.parts[g_sim.bld[b].intact].wire_hi = 1;
@@ -10320,6 +10329,7 @@ int main(int argc, char **argv)
                     if (d->kind == 3) {
                         if (!g_sim.world || d->part >= g_sim.world->part_count) continue;
                         pp = g_sim.world->parts[d->part];
+                        pp.dos_scene_order = 0;
                         if (d->object >= pp.model.object_count) continue;
                         if ((g_tex_kind == 3) != (msim_dos_int != 0))
                             pp.model_name[0] = 0;  /* keep the selected fragment across renderer families */

@@ -36,6 +36,7 @@ typedef struct {
     int       dos_draw_object; /* selected scenery detail within model, for DOS drawing */
     uint16_t  dos_draw_flags;  /* the scene object's authored draw flags */
     int       dos_draw_sequence; /* insertion order of a live unit representation */
+    int       dos_scene_order;    /* one-based order of an authored scene object */
     int       flat;          /* draw untextured, in each polygon's palette colour (cockpit frame) */
     int       objtype;       /* world objects: OBJ type word (bwd_obj.objtype); 0 for mech parts */
     int       parent_obj;    /* world objects: the OBJ parent's index in the same record (-1 none) */
