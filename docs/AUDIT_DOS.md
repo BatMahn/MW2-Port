@@ -884,6 +884,17 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   ramps 0x6x and 0x7x. The mixed-material path still needs those
   overlaps resolved and verification with moving cameras, terrain
   texture settings and Vulkan.
+- The port initially selected scenery detail only for collision meshes
+  and terrain. DOS runs the same visual detail selection for static
+  objects with other collision shapes. Scorching Sand's S_BCHRC
+  buildings and Plum Wine's S_BURBNR now submit their lower-detail
+  faces at the original distances while keeping their collision
+  shapes. This gains 452 exact pixels on OpenGL and 451 on Vulkan
+  across twelve paired captures, with no lost matches. The live
+  OpenGL mixed-material probe's VGA Plum Wine queue now has 172
+  entries, matching DOS. The lower-detail model removes five
+  extra entries, restoring the order of the two DropShip faces at
+  key 39,041 and the palette index 0xc1 along their shared diagonal.
 - Plum Wine's DropShip hull has a face whose projected corners lie
   on a diagonal at SVGA. At XGA they are (542,166), (528,181),
   (520,189) and (538,171), giving a signed doubled area of 10 square pixels
