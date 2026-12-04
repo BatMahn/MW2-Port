@@ -2061,6 +2061,9 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   stays on the Hovertrain. The DOS probes shortened the sleep order and
   supplied the attacker reference with both targets in range. Reversing
   who was attacked first reversed which mech retaliated in the original.
+  The port replay shortens the same sleep order and lands a player shot
+  on the Dire Wolf or Stormcrow. It checks damage and both assignments
+  before and after supplying the second attacker event.
 - **Bronze Anvil Gauss mount.** Ground vehicles also use convergence pitch at their
   weapon joint (0x276a9) and half the aim pitch at the sight pivot (0x27710). This puts
   the Wolf Tank's Gauss launch at (−20903, 346, 285) on tick 1960 and brings the impact
