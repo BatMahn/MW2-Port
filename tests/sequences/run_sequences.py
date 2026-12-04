@@ -11384,13 +11384,18 @@ def umber_wall_native_mine_aim(c):
     run = c.run(secs=end / 182 + 0.02, throttle=0, twist=0, mission='UMBESCN1', dos_look=True,
                 mech='maddog/mdg00std', size='640x480', dump='/0.001',
                 env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_WATCH_ACTOR': '6',
-                     'MW2_CLAN': '1', 'SDL_AUDIODRIVER': 'none', 'MW2_DEBRIS_TRACE': '1'})
+                     'MW2_CLAN': '1', 'SDL_AUDIODRIVER': 'none', 'MW2_DEBRIS_TRACE': '1',
+                     'MW2_DAMAGE_LOG': '1'})
     angles = {state['now'] * 182 // 1000: state['w_twist'] for state in run.states if 'w_twist' in state}
     for tick, angle in ((11760, 164524), (11774, 165586), (11802, 167319)):
         twist = angles.get(tick, math.inf)
         c(abs(twist - angle / 65536) <= 0.001, 'the gunship matches the DOS torso aim at tick %d' % tick, str(twist))
-    c('debris bounce 53452 body 6' in run.out.splitlines(),
+    lines = run.out.splitlines()
+    c('debris bounce 53452 body 6' in lines,
       'an LRM aimed at the Hovertrain produces the original fragment bounce')
+    for location, damage in ((5, '0.113'), (5, '0.012'), (5, '0.132'), (2, '0.277')):
+        c('damage unit ai AERO loc %d %s' % (location, damage) in lines,
+          'a gunship rebound applies %s damage to DOS location %d' % (damage, location))
     kicks = re.findall(r'^debris kick (55426|55440) body (\d+)$', run.out, re.M)
     c(kicks == [('55426', '0'), ('55426', '1'), ('55440', '1')],
       'gunship collision debris uses the last placed hull and takes its original kicks', str(kicks))

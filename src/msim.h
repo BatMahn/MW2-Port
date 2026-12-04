@@ -475,9 +475,10 @@ int  msim_unit_inside(const msim *s, int self, int other, const float p1[3], flo
  * whether it is "inside" (refused: the velocity doubled, 0x102473d4) is decided by rounding - the engine's own arithmetic
  * emulated here (3D floats ~50 %, DOS whole cm ~12 %, msim_dos_int). 1: refused. */
 int  msim_contact_retest(const float p0[3], const float p1[3], const float q[3], float rr);
+/* A unit found on the rebound becomes the source of the contact normal and velocity. */
 int  msim_dos_unit_impact(msim *s, int self, const float start[3], float height, float radius, int hit,
-                          const float centre[3], const float normal[3], float combined_radius,
-                          const float vel[3], const float other[3], float end[3], float bounce[3]);
+                          const float centre[3], float normal[3], float combined_radius,
+                          const float vel[3], float other[3], float end[3], float bounce[3]);
 /* the representation actor k is drawn and collided at (0-3; see col_repr) and its collision model, posed as the unit */
 typedef struct {
     float eye[3], yaw, pitch, lod_scale, far_clip;

@@ -6929,13 +6929,14 @@ static int pl_move(float dt, float top)
                 touched = 1;
                 /* the engine's speeds (0x1000ba20 copies the other's z velocity over its own): damage at
                  * |(dvx, dvy)|, bounce at half |(dvx, dvy, the other's vz)|, at least 1 cm/tick */
-                float dvx = sv[0] - ov[0], dvy = sv[1] - ov[1], sp = msim_dos_int ? msim_dos_len(dvx, dvy, 0.0f) : sqrtf(dvx * dvx + dvy * dvy), bs = 0.5f * sqrtf(dvx * dvx + dvy * dvy + ov[2] * ov[2]);
+                float dvx = sv[0] - ov[0], dvy = sv[1] - ov[1], sp = sqrtf(dvx * dvx + dvy * dvy), bs = 0.5f * sqrtf(dvx * dvx + dvy * dvy + ov[2] * ov[2]);
                 float py = c[1] + n[1] * rr - ch, hl = sqrtf(n[0] * n[0] + n[2] * n[2]);
                 float gnd = msim_ground(&g_sim, c[0] + n[0] * rr, c[2] + n[2] * rr, py + ch);   /* 0x10010080 at the centre */
                 if (msim_dos_int) {
                     float end[3], bounce[3];
                     g_pl_land3 = msim_dos_unit_impact(&g_sim, -1, p0, ch, g_sim.player_radius, hit,
                                                          c, n, rr, sv, ov, end, bounce);
+                    sp = msim_dos_len(sv[0] - ov[0], sv[1] - ov[1], 0.0f);
                     g_pl.origin[0] = (int32_t)end[0];
                     g_pl.origin[2] = (int32_t)end[2];
                     g_pl_dy_done = end[1] - p0[1];
@@ -6964,8 +6965,11 @@ static int pl_move(float dt, float top)
                         /* The unit collision test has replaced the mover's Z entry with the other unit's. */
                         dos_movement_contact(n, g_sim.player_unit.dos_attempted[2], x0, z0, 0xf0);
                     }
-                    if (g_sim.collision_damage)   /* every contact tick, the player only */
-                        combat_collision_unit(&g_sim.player_unit, sp, n, g_pl.heading + g_pl.twist, g_sim.units[hit].tons, &g_sim.rng);
+                    if (g_sim.collision_damage) {   /* every contact tick, the player only */
+                        const int contact = msim_dos_int ? g_sim.player_unit.dos_contact_unit - 2 : hit;
+                        const float facing = msim_dos_int ? g_pl_motion_heading + g_sim.player_twist : g_pl.heading + g_pl.twist;
+                        combat_collision_unit(&g_sim.player_unit, sp, n, facing, g_sim.units[contact].tons, &g_sim.rng);
+                    }
                     if (g_pl_contact != hit) {
                         if (!msim_dos_int && g_sfx && sp > 0.5f) {
                             static int kid = -2;
