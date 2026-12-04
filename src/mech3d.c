@@ -338,7 +338,7 @@ typedef struct {
     uint16_t draw_flags;
     int colour_task;
     int effect_pool;
-    int thing, destroyed_variant;
+    int thing, destroyed_variant, path_root;
     int32_t scale[3];
 } wnode;
 
@@ -381,8 +381,10 @@ static int world3d_append_chunks(prj_archive *a, const char *record, const bwd_c
             if (index < max && (d[18] || d[19])) nodes[index].thing = 1;
             if (destroyed < max && destroyed != index) nodes[destroyed].destroyed_variant = 1;
         }
-        if (bwd_tsk_decode(&chunks[k], &task) == 0 && task.type == 1 && task.node >= 0 && task.node < max)
-            nodes[task.node].colour_task = 1;
+        if (bwd_tsk_decode(&chunks[k], &task) == 0 && task.node >= 0 && task.node < max) {
+            if (task.type == 1) nodes[task.node].colour_task = 1;
+            if (task.type == 5) nodes[task.node].path_root = 1;
+        }
         if (bwd_obj_decode(&chunks[k], &o) != 0 || o.index < 0 || o.index >= max) continue;
         nodes[o.index].present = 1;
         nodes[o.index].parent = o.parent;
@@ -409,7 +411,9 @@ static int world3d_append_chunks(prj_archive *a, const char *record, const bwd_c
         const int dummy = strcasecmp(mr.name, "DUMMY") == 0;
         /* A colour task can turn DUMMY's single vertex into a running light. */
         const int plain_dummy = dummy && !nodes[i].colour_task;
-        if ((plain_dummy && !nodes[i].thing && !(with_damaged && nodes[i].destroyed_variant)) || (strncasecmp(mr.name, "S_1DUMMY", 8) == 0 && !nodes[i].colour_task) || mr.size == 0 ||
+        /* Class-zero path roots place one point in the DOS world sort. */
+        const int path_point = mech3d_dos_hips && plain_dummy && nodes[i].path_root && nodes[i].objtype == 0;
+        if ((plain_dummy && !path_point && !nodes[i].thing && !(with_damaged && nodes[i].destroyed_variant)) || (strncasecmp(mr.name, "S_1DUMMY", 8) == 0 && !nodes[i].colour_task) || mr.size == 0 ||
             (!with_damaged && strncasecmp(mr.name, "SA", 2) == 0)) { prj_record_free(&mr); continue; }
         if (wpos(nodes, i, pos, &yaw, 0) != 0) { prj_record_free(&mr); continue; }
         p = realloc(out->parts, (size_t)(out->part_count + 1) * sizeof *p);
@@ -424,6 +428,7 @@ static int world3d_append_chunks(prj_archive *a, const char *record, const bwd_c
         /* A dummy can be an AI target or the transform root of a destroyed variant,
          * as in PINKHELO, whose wreck fragments hang from that root. */
         p->coll = dummy ? -1 : nodes[i].coll;
+        p->dos_draw_point = path_point;
         p->objtype = nodes[i].objtype;
         p->dos_draw_flags = nodes[i].draw_flags;
         p->dos_scene_order = out->part_count + 1;

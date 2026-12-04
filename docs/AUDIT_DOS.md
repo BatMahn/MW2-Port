@@ -1105,6 +1105,13 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   probe in this frame. In Irenes, it adds 29 matches and exposes
   one remaining Gouraud overlap at (1,350). The Irenes root
   itself matches the native key of 466,524.
+- A class-zero DUMMY with a path task also occupies a world-sort
+  entry. In Marooned the police car's parent follows the path
+  without drawing any pixels. Keeping the posed parent at its
+  authored scene position restores the original key of 38,752
+  and six palette indices. Class-0x70 path roots are absent
+  from the native Bronze Anvil sort. Across the 49 Vulkan
+  opening comparisons the change loses no matching indices.
 - In the Irenes opening, all 533 retained sort keys agree with DOS.
   At (1,350), DOS writes 0x61 from a Gouraud quad and then 0x60
   from a triangle. Vulkan computes the triangle's span origin at
@@ -2011,6 +2018,8 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   Raising the vehicle's ground details for drawing had raised its collision centre by
   5 cm. The first pulse now misses the convoy car at tick 20417, and the next pulse hits
   at tick 20436. All 786 draws match through tick 21823.
+  The longer SVGA capture matches all 3,381 draws through the mission's
+  end at tick 41482, including both result files byte for byte.
 - **Cold Crescent order dependencies.** The DOS script evaluator visits nodes in table order
   once per update (0x16e80). Three stars receive their attack orders at tick 20588. The
   third star's dependency becomes ready on the following update at tick 20607. The
