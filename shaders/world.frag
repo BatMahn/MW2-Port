@@ -112,7 +112,37 @@ ivec2 dos_gchain(ivec2 V[20], int C[20], int m, int top, int dir, int y, int ybo
   return ivec2(int(uint(V[a].x * 65536 + 0x8000) + t * uint(dos_idiv((V[b].x - V[a].x) * 65536, cnt))),
                int(uint(C[a] + 0x8000) + t * uint(dos_idiv(C[b] - C[a], cnt))));
 }
-vec3 dos_gouraud(float lev) {
+
+ivec2 dos_flat_corner(int i) {
+  int packed = v_dos_corners[i >> 2][i & 3];
+  return ivec2(bitfieldExtract(packed, 0, 16), packed >> 16);
+}
+
+int dos_flat_chain(int count, int top, int dir, int row, int bottom) {
+  int a = top, b = dos_gnext(a, count, dir);
+  ivec2 p = dos_flat_corner(a), q = dos_flat_corner(b);
+  int next_row = row == bottom ? row - 1 : row;
+  for (int i = 0; i < count && b != top && (q.y == p.y || next_row >= q.y); i++) {
+    p = q;
+    b = dos_gnext(b, count, dir);
+    q = dos_flat_corner(b);
+  }
+  int step = (q.x - p.x) * 65536 / max(1, q.y - p.y);
+  return int(uint(p.x * 65536 + 0x8000) + uint(row - p.y) * uint(step)) >> 16;
+}
+
+bool dos_flat_covered() {
+  int count = v_cockpit_count;
+  int top = v_dos_extra.x, first_row = v_dos_extra.y, last_row = v_dos_extra.z;
+  ivec2 pixel = ivec2(floor(glFragCoord.xy)) - ivec2(u_vpo);
+  int row = int(u_vp.y) - 1 - pixel.y;
+  if (first_row == last_row || row < first_row || row > last_row) return false;
+  int left = dos_flat_chain(count, top, -1, row, last_row);
+  int right = dos_flat_chain(count, top, 1, row, last_row);
+  return pixel.x >= min(left, right) && pixel.x <= max(left, right);
+}
+
+vec3 dos_palette_spans(float lev, float flat_index) {
   float g = (lev + 1.0) / 16.0, px = floor(glFragCoord.x), py = floor(glFragCoord.y);
   // Long scenery faces use clipped hardware coverage. Perspective-correct
   // shade interpolation stays in range even when a vertex is behind the eye.
@@ -185,6 +215,8 @@ vec3 dos_gouraud(float lev) {
         ytop = min(ytop, row);
         ybot = max(ybot, row);
       }
+      // DOS 0x59f97 skips a face with no projected height.
+      if (u_dos == 1 && u_dos_smooth == 0 && (exact_pit || u_dos_near > 0) && ybot == ytop) discard;
       int y0 = int(u_vp.y) - 1 - (int(py) - int(u_vpo.y)), y = clamp(y0, ytop, ybot);   // the DOS row (y down)
       if (!nclip && y0 != y) discard;   // not near-clipped: the DOS span's rows only (see the vertex shader)
       ivec2 e1 = dos_gchain(V, CF, m, top, -1, y, ybot), e2 = dos_gchain(V, CF, m, top, 1, y, ybot);
@@ -193,11 +225,13 @@ vec3 dos_gouraud(float lev) {
       int st = w != 0 ? dos_idiv(e2.y - e1.y, max(w >> 1, 1)) : 0;
       k = int(px) - int(u_vpo.x) - x0;
       if (!nclip && (k < 0 || k > w)) discard;   // and its pixels, both ends inclusive (0x5a213)
+      if (flat_index >= 0.0) return dos_colour(flat_index);
       k = clamp(k, 0, w); r = y - V[top].y;
       val = uint(e1.y) + uint(k >> 1) * uint(st); exact = true;
       cc = float(int(val)) / 65536.0;
     }
   }
+  if (flat_index >= 0.0) return dos_colour(flat_index);
   if (u_dos_smooth != 0) {
     float e = clamp(cc - 0.25, cmin, cmax), e0 = floor(e);
     return mix(dos_colour(e0), dos_colour(e0 + 1.0), e - e0);
@@ -205,6 +239,7 @@ vec3 dos_gouraud(float lev) {
   if (exact) return dos_colour(float(((val + (((k + r) & 1) == 0 ? 0x7fffu : 0u)) >> 16) & 0xffu));
   return dos_colour(floor(cc + (((k + r) & 1) == 0 ? 32767.0 / 65536.0 : 0.0)));
 }
+
 #endif
 void main() {
   glFragCoord = vec4(gl_FragCoord.x, u_fbh - gl_FragCoord.y, gl_FragCoord.zw);
@@ -280,7 +315,10 @@ void main() {
     // the engine negates at load, 0x10042140, agree)
     vec3 nf = nl > 0.0 ? -v_normal / nl : vec3(0.0);
     if (nl > 0.0 && dot(v_viewpos, mat3(u_view) * nf) >= 0.0) discard;
-    if (kind == 0) { o_color = vec4(dos_colour(base), 1.0); return; }
+    bool flat_material = kind <= 1;
+    if (flat_material && v_texsel > 0 && v_cockpit_count > 0 && !dos_flat_covered()) discard;
+    bool flat_fallback = flat_material && v_texsel > 0 && v_cockpit_count == 0;
+    if (kind == 0 && !flat_fallback) { o_color = vec4(dos_colour(base), 1.0); return; }
     float f = 127.0;
     if (nl > 0.0) {
       if (u_dos == 1 && v_cockpit > 0) {
@@ -295,23 +333,9 @@ void main() {
     }
     float lev = floor(floor(C / 2.0) * (floor(f * (128.0 - u_dos_amb) / 128.0) + u_dos_amb) / 1088.0);
     if (u_dos_fogdist > 0.0) lev -= v_dkey >= 0.0 ? float((int(v_dkey) * 16 / int(u_dos_fogdist)) >> 4) : floor(max(-v_viewpos.z, 0.0) / u_dos_fogdist);
-    lev = clamp(lev, 0.0, 15.0);
-    if (kind == 1) { o_color = vec4(dos_colour(base + lev), 1.0); return; }
-    // Gouraud (0x3bb80): each vertex's baked index a = ramp | i, rescaled by the polygon's level - ramp + i (L + 1) / 16 -
-    // when a >= 48 (16.16 a >= 0x300000), else taken as it is: the fixed part in the vertex's v (ramp, or a), the scaled
-    // part in its u (i, or 0); filled and dithered as 0x59e77 does (dos_gouraud). Flat-lit (types 1 / 2, 0x59180) and
-    // textured (5-7: 0x5b549 affine, 0x3fb20 perspective) polygons have no dither in DOS
-    if (kind == 3) { o_color = vec4(dos_gouraud(lev), 1.0); return; }
-    bool affine = v_cockpit_count < 0 ? v_cockpit_count <= -8 :
-                  v_texsel < 0 && ((-v_texsel) & 4) != 0;
-    vec2 uv = affine ? v_uvl + vec2(0.5) : v_uv;
-    vec2 span_uv;
-    if (v_cockpit_count < 0 && dos_texture_uv(span_uv)) uv = span_uv;
-    vec4 tx = textureLod(u_tex, uv / u_texsize, 0.0); if (tx.a < 0.5) discard;
-    float ti = floor(tx.r * 255.0 + 0.5);
-    // DOS MW2.EXE 0x38e38: damage remaps shaded levels, with full light bypassing LUMA.
-    int shade = int(lev);
-    if (shade < 15 && v_dnib > 0) {
+    int shade = int(clamp(lev, 0.0, 15.0));
+    // MW2.EXE 0x38e38 remaps the level before 0x38e87 dispatches by material.
+    if (v_dnib > 0) {
       if (u_dsign != 0) {
         int headroom = ((15 - shade) << 16) / 15;
         shade += (headroom * v_dnib + 0x8000) >> 16;
@@ -319,6 +343,24 @@ void main() {
         shade = (shade * (16 - v_dnib) + 8) >> 4;
       }
     }
+    lev = float(shade);
+    if (kind == 1 && !flat_fallback) { o_color = vec4(dos_colour(base + lev), 1.0); return; }
+    // Gouraud (0x3bb80): each vertex's baked index a = ramp | i, rescaled by the polygon's level - ramp + i (L + 1) / 16 -
+    // when a >= 48 (16.16 a >= 0x300000), else taken as it is: the fixed part in the vertex's v (ramp, or a), the scaled
+    // part in its u (i, or 0); filled and dithered as 0x59e77 does (dos_gouraud). Flat-lit (types 1 / 2, 0x59180) and
+    // textured (5-7: 0x5b549 affine, 0x3fb20 perspective) polygons have no dither in DOS
+    if (kind == 3 || flat_fallback) {
+      float flat_index = flat_fallback ? base + (kind == 0 ? 0.0 : lev) : -1.0;
+      o_color = vec4(dos_palette_spans(lev, flat_index), 1.0);
+      return;
+    }
+    bool affine = v_cockpit_count < 0 ? v_cockpit_count <= -8 :
+                  v_texsel < 0 && ((-v_texsel) & 4) != 0;
+    vec2 uv = affine ? v_uvl + vec2(0.5) : v_uv;
+    vec2 span_uv;
+    if (v_cockpit_count < 0 && dos_texture_uv(span_uv)) uv = span_uv;
+    vec4 tx = textureLod(u_tex, uv / u_texsize, 0.0); if (tx.a < 0.5) discard;
+    float ti = floor(tx.r * 255.0 + 0.5);
     float si = shade >= 15 ? ti : floor(texelFetch(u_dos_tab, ivec2(int(ti), shade), 0).r * 255.0 + 0.5);
     o_color = vec4(dos_colour(si), 1.0); return;
   }

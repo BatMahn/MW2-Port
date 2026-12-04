@@ -8072,6 +8072,15 @@ static void classic_flight_reset(void)
 }
 #endif
 
+static int dos_unit_draw_sequence(int unit)
+{
+    if (g_tex_kind != 3 || !g_sim.dos_hulls) return 0;
+    for (int i = 0; i <= g_sim.actor_count; i++) {
+        if (g_sim.dos_hulls[i].unit == unit) return g_sim.dos_hulls[i].sequence;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     char err[256], title[256];
@@ -10175,6 +10184,7 @@ int main(int argc, char **argv)
                 for (k = 0; all.parts && k < g_actor_count; k++) {
                     if (g_sim.units[k].dos_wreck_shattered) continue;
                     int q;
+                    const int draw_sequence = dos_unit_draw_sequence(k);
                     {
                         const mech3d *src = &g_actors[k].mech;
                         float ddx = (float)src->origin[0] - v.eye[0], ddy = (float)src->origin[1] - v.eye[1], ddz = (float)src->origin[2] - v.eye[2];
@@ -10202,6 +10212,7 @@ int main(int argc, char **argv)
                             int gq = src->parts[q].group;
                             if (mech3d_fly_loc(src, q, fly)) continue;
                             all.parts[all.part_count] = src->parts[q];
+                            all.parts[all.part_count].dos_draw_sequence = draw_sequence;
                             /* the damage shading (0x1002b9b0, glr_set_damage_shade): a mech's location pieces (type word 0x100) */
                             all.parts[all.part_count].dmg_nib = g_sim.armed[k] && gq >= 1 && gq <= 8 ? loc_nibble(&g_sim.units[k], gq) : 0;
                             if (dead) {   /* image enhancement (0x1002a4b0 / DOS 0x38ae3): colour 8, the dark red */
@@ -10221,6 +10232,7 @@ int main(int argc, char **argv)
                 }
                 if (show_pl && all.parts) {
                     int q;
+                    const int draw_sequence = dos_unit_draw_sequence(-1);
                     const unsigned fly = mech3d_fly_mask(g_sim.player_unit.loc_gone);
                     const mech3d *pm = &g_pl;
                     if (msim_dos_int && g_sim.player_col_repr) {
@@ -10240,6 +10252,7 @@ int main(int argc, char **argv)
                     for (q = 0; q < pm->part_count; q++) {
                         if (mech3d_fly_loc(pm, q, fly)) continue;
                         all.parts[all.part_count] = pm->parts[q];
+                        all.parts[all.part_count].dos_draw_sequence = draw_sequence;
                         all.parts[all.part_count++].dmg_nib = loc_nibble(&g_sim.player_unit, pm->parts[q].group);   /* (0x1002b9b0) */
                     }
                 }

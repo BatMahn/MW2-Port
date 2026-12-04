@@ -772,8 +772,75 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   OpenGL probe using those inclusive spans restores 455 pixels in Blade
   Splint and 509 in Hazen Arena. In the latter it also loses 52 matches:
   two faces at (89, 331) share sort key 15,324, and DOS paints 0xc2 over
-  0xc1. The probe leaves 0xc1 visible. The flat-fill change needs the
-  original ordering for overlapping faces at that depth.
+  0xc1. The probe leaves 0xc1 visible. Using the clipped polygon's farthest
+  depth instead of interpolated depth restores that pixel and 38 others.
+  It also loses 13 previously correct pixels on the opposite seam, where
+  DOS paints 0xc1 over 0xc2, including (492, 306) and (632, 360).
+  At depth 15,324 DOS draws the left wall, ceiling, floor and right wall
+  in that order, from source faces 0x42b110, 0x42b0ec, 0x42b0a4 and
+  0x42b0c8. Replaying the existing 0x3cea0 sort on the complete native
+  input queues reproduces all 2,102 output entries, including 1,338
+  entries with shared keys across ten SVGA mission captures. Feeding
+  those four recorded face ranks into the OpenGL probe restores 538
+  Hazen Arena pixels without losing a match against the baseline.
+- The native world pass at 0x3cf30 walks the object list newest first
+  and queues each object's polygons in mesh order. Outlined polygons
+  enter this same queue, even though the port draws their edges
+  separately. The four Hazen Arena hex grids account for 148 entries
+  with the far-priority bit set. The native representation change for
+  the Hellbringer at tick 168 puts its meshes ahead of the unchanged
+  Timber Wolves (0x37190 and 0x373a4). The port already retains that
+  insertion order for collision when it replaces representations.
+  A probe builds the face queue from the live world, then sorts the
+  clipped keys and uses the resulting order for equal-depth flat fills.
+  The Hazen Arena probe has the original 336 entries and reproduces all
+  four overlapping face ranks without recorded face IDs. At 320 × 200,
+  640 × 480 and 1024 × 768, OpenGL gains 314, 538 and 1,361 exact
+  pixels there. Vulkan gains 312, 536 and 1,355, with zero lost matches
+  on either backend in those three captures. Applying the same ordering
+  to unclipped flat faces fixes the Cadet Training overlap at (346, 239),
+  where both faces have key 18,344. At Wolf Trial pixel (480, 236), a
+  distant flat triangle projects all three vertices onto row 236. DOS
+  queues it but returns without drawing (0x592b5), leaving the Gouraud
+  wall's index 0x61. Both the flat and Gouraud rasterizers now skip these
+  zero-height faces (0x592b5 and 0x59f99).
+  At the three native resolutions, OpenGL and Vulkan now use the
+  original inclusive spans for flat world faces and the live face queue
+  to break shared depth keys. In the twelve paired captures, OpenGL
+  gains 4,841 exact pixels without losing a match. Vulkan gains 4,819
+  exact pixels with zero lost matches after correcting thin Gouraud faces.
+  With Mesa software rendering on Hazen Arena, the Vulkan path measures
+  a median 70.7 FPS at 640 × 480 with an explicit GPU wait, down from 74 FPS.
+  Both versions run at 4.45 FPS at 3840 × 2160 on that setup. OpenGL
+  runs at 94 FPS at 1024 × 768 without the explicit wait, down from
+  110 FPS. A hardware GPU was unavailable for this comparison.
+  A separate probe sharing the ranked depths across all three materials
+  gains 28 more exact pixels in the first Wolf Trial over the flat-only
+  order, but loses 70 matches overall in Plum Wine. Even with strictly
+  monotonic depth slots there, the probe covers (546, 245) with 0xd4
+  while the DOS ground remains visible at that pixel. Coverage and
+  queue membership still need correction for the mixed-material path.
+- Plum Wine's DropShip hull has a face whose projected corners lie
+  on a diagonal at SVGA. At XGA they are (542,166), (528,181),
+  (520,189) and (538,171), giving a signed doubled area of 10 square pixels
+  in the renderer's y-up coordinates. DOS paints index 0xc1 over the
+  flat exhaust at SVGA (325,118) and XGA (520,189). On Vulkan the
+  thin face now uses conservative bounds and lets the DOS scanlines
+  decide the visible pixels. The bounds apply when the face spans
+  several rows and either keeps the front-facing winding or projects
+  to a line. Every edge must retain distinct projected endpoints.
+  Expanding faces with reversed winding, merged corners or nearly
+  horizontal spans changed Wolf Trial and training samples that
+  already matched DOS. The final
+  comparison restores six Plum Wine pixels across the three modes
+  without losing a matching pixel in the other captured frames.
+- DOS remaps the lit level for damage at 0x38e38 before dispatching
+  flat, Gouraud and textured materials at 0x38e87. Level 15 can darken
+  before the texture mapper's full-light bypass. The GPU path now
+  applies the same fixed-point remap as OpenGL before shading each
+  material. A Vulkan render with all 16 levels, all 16 damage nibbles
+  and both damage directions matches all 1,536 palette samples across
+  the three materials, compared with 843 differences before the fix.
 - Rust Heart's shoreline projects from the authored ground plane. One corner
   of its textured quad has camera coordinates (8444, −3724, 20011) and
   projects to (944, 479) at 1024 × 768. The port's four-centimetre lift put

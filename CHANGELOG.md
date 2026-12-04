@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.41 (2026-12-03)
+
+- **DOS world rendering.** Draw flat world faces using the original inclusive pixel spans at 320 × 200, 640 × 480 and 1024 × 768 on OpenGL and Vulkan. Use the original object insertion and depth-sort order to resolve overlapping flat faces at equal depth. Skip faces that project to zero height.
+- **Thin surfaces on Vulkan.** Keep thin diagonal Gouraud faces visible where DOS paints their scanlines, including the DropShip hull in Plum Wine.
+- **DOS damage lighting.** Apply the Vulkan damage shade after lighting and fog select the palette level. Use the same shade calculation for flat, Gouraud and textured faces, including when a fully lit texture darkens from damage.
+- **Windows packages.** Build with development switches disabled and check the packaged executables and SDL libraries for debug directories, debug sections and COFF symbol tables.
+
 ## v2.40 (2026-12-03)
 
 - **Cadet Training speech.** Find the original CD beside the selected `install/` folder, so instructor voices in `cd/keating/` play even when the port remembers the install directory instead of the parent game folder. An explicitly configured disc or ISO still takes precedence.

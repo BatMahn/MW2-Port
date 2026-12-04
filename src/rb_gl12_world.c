@@ -33,7 +33,7 @@
 typedef struct {
     float clip[4];
     float normal[3], uv[2], color[3], viewpos[3], world[3], tic[3], sph[4];
-    float dkey, tivf;
+    float dkey, tivf, flat_depth;
     int texsel, emask, bb, tif, dnib, ticm, cockpit_rank, dos_far, sphere_culled;
 } wv;
 
@@ -110,6 +110,7 @@ static void vertex_stage(int vid, int i, wv *o, dos_polygon_depth_cache *depth)
     float p[4], nrm[3], q[4];
     int e, pit, hi, corner;
     if (!a) a = Z;
+    o->flat_depth = F->u_dos && tc[3] == 1.0f ? tc[0] : -2.0f;
     e = (int)(a[12] + 0.5f); pit = e / 65536;
     e -= 65536 * pit;
     o->dnib = e / 2048; e -= o->dnib * 2048;
@@ -720,19 +721,19 @@ static int dos_shade_cockpit_corner(int colour, int level)
     return (colour & ~0xfffff) + ((colour & 0xf0000) >> 4) * (level + 1);
 }
 
-/* the DOS Gouraud fill (MW2.EXE 0x59e77) exactly, as world.frag's dos_gouraud computes it per pixel: the polygon's
+/* the DOS Gouraud fill (MW2.EXE 0x59e77) exactly, as world.frag computes it per pixel: the polygon's
  * vertices projected as 0x3dfb7, its two chains walked row by row (dos_gchain), each row's span from the left chain's
  * x >> 16 to the right's inclusive, the shade stepped per pixel pair, the dither's 0x7fff on the pixels with k + r even.
  * Each row's span goes out as runs of one index - the even pixels' and the odd pixels' through the two checkerboard
  * stipples at the polygon's depth plane. Returns zero for the caller's iso-line fill when no span data is available. */
-static int dos_gouraud_spans(const wv *v0, int lev)
+static int dos_palette_spans(const wv *v0, int lev, int flat)
 {
     const float g = ((float)lev + 1.0f) / 16.0f;
     const int vpo_x = (int)G.F.u_vpo[0], vpo_y = (int)G.F.u_vpo[1], vph = (int)G.F.u_vp[1];
     const int cockpit = v0->cockpit_rank != NOT_COCKPIT;
     const int near_depth = cockpit ? DOS_COCKPIT_NEAR : G.F.u_dos_near;
     const int use_dos_plane = near_depth > 0;
-    const int s0 = (use_dos_plane ? abs(v0->texsel) : v0->texsel) - 1;
+    int s0 = (use_dos_plane ? abs(v0->texsel) : v0->texsel) - 1;
     const int xmin = G.vp[0], xmax = xmin + G.vp[2];
     const int ybase = vph - 1 + vpo_y;
     const int ymin = ybase - (G.vp[1] + G.vp[3] - 1);
@@ -748,7 +749,8 @@ static int dos_gouraud_spans(const wv *v0, int lev)
             float w3[3], q4[4], cl[4];
             dos_vpos(b + c, w3);
             dos_camera_point(w3, cam[n]);
-            cam[n][3] = (int)floorf((dos_vf(b + c, 7) + dos_vf(b + c, 6) * (cockpit ? 1.0f : g)) * 65536.0f + 0.5f);
+            cam[n][3] = flat >= 0 ? flat * 65536 :
+                        (int)floorf((dos_vf(b + c, 7) + dos_vf(b + c, 6) * (cockpit ? 1.0f : g)) * 65536.0f + 0.5f);
             if (use_dos_plane) {
                 if (cam[n][2] < near_depth) clipped = 1;
             } else {
@@ -790,18 +792,25 @@ static int dos_gouraud_spans(const wv *v0, int lev)
         g_lastpoly = s0;
         return 1;
     }
-    if (cockpit) for (i = 0; i < m; i++) CF[i] = dos_shade_cockpit_corner(CF[i], lev);
+    if (cockpit && flat < 0) for (i = 0; i < m; i++) CF[i] = dos_shade_cockpit_corner(CF[i], lev);
     ybot = V[0][1];
     for (i = 1; i < m; i++) {
         if (V[i][1] <= V[top][1]) top = i;
         if (V[i][1] > ybot) ybot = V[i][1];
     }
-    if (ybot < ymin || V[top][1] > ymax) {
+    /* DOS 0x59f97 skips faces whose projected top and bottom share a row. */
+    if ((use_dos_plane && ybot == V[top][1]) || ybot < ymin || V[top][1] > ymax) {
         g_lastpoly = s0;
         return 1;
     }
     if (cockpit) {
         pc = dos_cockpit_depth(v0->cockpit_rank);
+    } else if (flat >= 0 && v0->flat_depth >= -1.0f) {
+        pc = v0->flat_depth;
+    } else if (flat >= 0 && clipped && v0->dkey > 0.0f) {
+        int key = 0;
+        for (i = 0; i < m; i++) if (depth[i] > key) key = depth[i];
+        pc = G.F.u_dos_depth[0] + G.F.u_dos_depth[1] / (float)key;
     } else {   /* the depth plane from the vertex stage's corners */
         float X[20], Y[20], Z[20], best = 0;
         int n = 0, a, b, c;
@@ -1019,6 +1028,11 @@ static void dos_gouraud_tri(const wv *v[3], int lev)
  * Gouraud runs), else as a vertex colour */
 static void dos_flat(const wv *v[3], int idx)
 {
+    const rb_world_frame *F = &G.F;
+    const int w = (int)F->u_vp[0], h = (int)F->u_vp[1];
+    if (g12_exact_spans && F->u_dos_near > 0 && !F->u_dos_smooth && !G.D.u_unlit && !v[0]->sphere_culled &&
+        ((w == 320 && h == 200) || (w == 640 && h == 480) || (w == 1024 && h == 768)) &&
+        dos_palette_spans(v[0], 0, idx)) return;
     gl12_vtx o[3];
     float cc[4];
     int i;
@@ -1439,7 +1453,7 @@ static void world_tri(const wv *v0, const wv *v1, const wv *v2)
         /* DOS 0x38e38-0x38e87: apply the damage nibble after light and fog have selected a level. */
         if (fl->dnib) lev = (float)glr_dos_damage_level((int)lev, fl->dnib, F->u_dsign);
         if (kind == 1) { dos_flat(v, (int)(base + lev)); return; }
-        if (kind == 3) { if (G.F.u_dos_smooth || !g12_exact_spans || !dos_gouraud_spans(v0, (int)lev)) dos_gouraud_tri(v, (int)lev); return; }
+        if (kind == 3) { if (G.F.u_dos_smooth || !g12_exact_spans || !dos_palette_spans(v0, (int)lev, -1)) dos_gouraud_tri(v, (int)lev); return; }
         {
             static const float wh[4] = {1, 1, 1, 1};
             if (!g_tex_ok) return;
