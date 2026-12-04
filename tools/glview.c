@@ -12645,12 +12645,20 @@ static void on_shot(void *u, int weapon, int owner, int first, float x, float z)
              * positional shot (0x287f0 -> 0x40c90). */
             if (msim_dos_int) msim_dos_sound_pitch(&g_sim);
             sfx_play(g_sfx, snd, SFX_VOL(0x32), sfx_pan(lc == 2 || lc == 5 ? 0x4f : lc == 4 || lc == 6 ? 0x2f : 0x40));
-        } else { float p3[3]; snd_player_pos(p3); snd_at(snd, p3, 1, snd_cockpit()); }
+        } else {
+            float p3[3];
+            snd_player_pos(p3);
+            if (msim_dos_int) p3[1] = msim_dos_object_y(&g_sim, -1);
+            snd_at(snd, p3, 1, snd_cockpit());
+        }
     }
     else if (owner < g_sim.actor_count) {
         /* 0x10043b59: the camera minus the shooter's position (+0x50; pan mirrored), halved in the cockpit (edx
          * DAT_1024e678, 0x10043ae3) */
         float p3[3] = {(float)g_sim.actors[owner].mech.origin[0], g_sim.units[owner].y, (float)g_sim.actors[owner].mech.origin[2]};
+        /* DOS 0x52557 measures from the controller's centre, including
+         * flight altitude. It can put a distant shot outside audio range. */
+        if (msim_dos_int) p3[1] = msim_dos_object_y(&g_sim, owner);
         (void)x; (void)z;
         snd_at(snd, p3, 1, snd_cockpit());
     }
