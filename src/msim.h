@@ -336,6 +336,7 @@ typedef struct {
      * runs from the highest. Filled by msim_set_world (clist_order) and building_swap */
     int         *clist_seq;
     int          clist_seq_n, clist_next;
+    int          dos_initial_lods_ready; /* the origin pass precedes the first posed camera */
     struct msim_dos_hull {
         const mech3d *repr;
         int unit, sequence;
@@ -482,7 +483,7 @@ typedef struct {
     int32_t near_clip, focal_x, focal_y;
 } msim_camera;
 
-void msim_dos_initial_lods(msim *s);
+void msim_dos_initial_lods(msim *s, float lod_scale);
 void msim_camera_lods(msim *s, const msim_camera *camera);
 void msim_dos_target_display_lod(msim *s, int actor);
 void msim_dos_satellite_lods(msim *s, const float eye[3]);

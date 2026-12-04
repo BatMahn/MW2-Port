@@ -4145,7 +4145,9 @@ void msim_step(msim *s, int32_t dt_ms)
         /* The DOS mission evaluator at 0x15dd5 sees this frame's hits. */
         mission_status_step(s, &w);
     }
-    if (!msim_dos_int || !s->cam_ok) {
+    /* A DOS mission with an origin pass keeps those models until its
+     * first posed camera arrives. Standalone simulation still needs a fallback. */
+    if (!msim_dos_int || (!s->cam_ok && !s->dos_initial_lods_ready)) {
         collision_lods(s, NULL, 0);
         dos_sync_hull_order(s);
     }
@@ -4487,13 +4489,14 @@ static void collision_lods(msim *s, const float eye[3], float scale)
     if (s->player_col_repr)
         s->player_col_repr = pose_collision_lod(s, s->actor_count, s->player_col_repr, s->player_skel, &s->pl_mech);
 }
-void msim_dos_initial_lods(msim *s)
+void msim_dos_initial_lods(msim *s, float lod_scale)
 {
     /* The load-time 0x37580 pass uses an unposed camera. The first
      * mission update can then replace only the representations that change. */
     const float initial_eye[3] = {0.0f, 0.0f, 0.0f};
-    collision_lods(s, initial_eye, 2.0f);
+    collision_lods(s, initial_eye, lod_scale);
     dos_sync_hull_order(s);
+    s->dos_initial_lods_ready = 1;
 }
 
 void msim_camera_lods(msim *s, const msim_camera *camera)

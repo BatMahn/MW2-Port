@@ -895,6 +895,19 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   entries, matching DOS. The lower-detail model removes five
   extra entries, restoring the order of the two DropShip faces at
   key 39,041 and the palette index 0xc1 along their shared diagonal.
+- DOS scales the load-time origin pass by the selected resolution.
+  Its initial scale is 1.0 in VGA, 2.0 in SVGA and about 3.2 in XGA
+  at full detail. A second selection using the port's fallback camera
+  could replace models before the first posed frame and change the
+  order of equal-depth polygons. The port now uses the selected detail
+  scale at load and keeps those representations until the posed
+  camera arrives. The captured VGA and XGA inputs match all 90
+  original representation selections. In the OpenGL mixed-material
+  probe, the two changes recover nine more Scorching Sand pixels in
+  VGA and 186 Falcon Trial pixels in XGA, with no lost matches against
+  the scenery-detail probe. Across all twelve captures the mixed
+  probe gains 1,486 exact pixels and loses 32 against v2.42. It still
+  needs verification with moving cameras, texture changes and Vulkan.
 - Plum Wine's DropShip hull has a face whose projected corners lie
   on a diagonal at SVGA. At XGA they are (542,166), (528,181),
   (520,189) and (538,171), giving a signed doubled area of 10 square pixels
