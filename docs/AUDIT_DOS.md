@@ -1014,6 +1014,21 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   those pixels, which points to remaining behavior shared by both
   span implementations. The fifth Jade Falcon cadet exercise
   contributes the other two losses.
+- The Bronze Anvil camera pose and the rotors' camera-space X and
+  depth match DOS. The depth-buffered decal offset lowers their
+  coplanar vertices from 2,323 and 3,323 cm to 2,320 and 3,320 cm.
+  That moves projected corners down a row and changes the samples
+  in the original perspective spans. The DOS look now uses the
+  authored vehicle positions for vertices, shading and outlines.
+  The 3D looks retain the decal offsets and road clearance.
+  Both backends gain 1,100 exact indices in the paired opening
+  frame without losing any. This recovers 807 of the earlier 809
+  losses in Bronze Anvil. The 49-mission Vulkan opening sweep gains
+  those same 1,100 matches with no losses. The two remaining Bronze
+  Anvil losses come from a type-7 affine hull polygon. The two Jade
+  Falcon cadet losses also trace through the type-7 affine mapper.
+  The opening replay tests two opaque rotor pixels and a transparent
+  pixel against the DOS frame.
 - Plum Wine's DropShip hull has a face whose projected corners lie
   on a diagonal at SVGA. At XGA they are (542,166), (528,181),
   (520,189) and (538,171), giving a signed doubled area of 10 square pixels

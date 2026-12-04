@@ -340,7 +340,8 @@ static void part_sphere(const mech3d_part *part, int dos, float out[4])
     out[0] = out[1] = out[2] = out[3] = 0;
     if (o->vert_count <= 0 || !(w = malloc((size_t)o->vert_count * sizeof *w))) return;
     for (k = 0; k < o->vert_count; k++) {
-        float vx = (float)o->verts[k].x, vy = (float)(dos ? wtb_dos_vertex_y(&o->verts[k]) : o->verts[k].y), vz = (float)o->verts[k].z;
+        const wtb_vertex *vertex = &o->verts[k];
+        float vx = (float)wtb_vertex_x(vertex, dos), vy = (float)wtb_vertex_y(vertex, dos), vz = (float)wtb_vertex_z(vertex, dos);
         if (part->has_rot) {
             const float *R = part->rot;
             w[k][0] = R[0] * vx + R[1] * vy + R[2] * vz + (float)part->pos[0];
@@ -436,7 +437,9 @@ void glr_dos_normal_corners(const wtb_object *o, const wtb_poly *q, int *a, int 
     if (n <= 3) return;
     for (k = n - 1; k >= 0; k--) {   /* 0x38183: ebx the corner after idx[k] */
         const wtb_vertex *p = &o->verts[q->idx[(k + 1) % n]], *s = &o->verts[q->idx[k]];
-        int dx = abs(p->x - s->x), dy = abs(wtb_dos_vertex_y(p) - wtb_dos_vertex_y(s)), dz = abs(p->z - s->z), t, l;
+        int dx = abs(wtb_vertex_x(p, 1) - wtb_vertex_x(s, 1));
+        int dy = abs(wtb_vertex_y(p, 1) - wtb_vertex_y(s, 1));
+        int dz = abs(wtb_vertex_z(p, 1) - wtb_vertex_z(s, 1)), t, l;
         if (dx < dy) { t = dx; dx = dy; dy = t; }
         if (dx < dz) { t = dx; dx = dz; dz = t; }
         l = (dx * 4 + dy + dz) >> 2;
@@ -449,11 +452,15 @@ void glr_dos_normal_corners(const wtb_object *o, const wtb_poly *q, int *a, int 
         uint64_t m;
         int e = 0;
         if (q->idx[i] == *a || q->idx[i] == *b) continue;
-        const int edge_y = wtb_dos_vertex_y(P1) - wtb_dos_vertex_y(P0);
-        const int corner_y = wtb_dos_vertex_y(C) - wtb_dos_vertex_y(P1);
-        x = (int64_t)edge_y * (C->z - P1->z) - (int64_t)corner_y * (P1->z - P0->z);
-        y = (int64_t)(P1->z - P0->z) * (C->x - P1->x) - (int64_t)(C->z - P1->z) * (P1->x - P0->x);
-        z = (int64_t)(P1->x - P0->x) * corner_y - (int64_t)(C->x - P1->x) * edge_y;
+        const int edge_x = wtb_vertex_x(P1, 1) - wtb_vertex_x(P0, 1);
+        const int edge_y = wtb_vertex_y(P1, 1) - wtb_vertex_y(P0, 1);
+        const int edge_z = wtb_vertex_z(P1, 1) - wtb_vertex_z(P0, 1);
+        const int corner_x = wtb_vertex_x(C, 1) - wtb_vertex_x(P1, 1);
+        const int corner_y = wtb_vertex_y(C, 1) - wtb_vertex_y(P1, 1);
+        const int corner_z = wtb_vertex_z(C, 1) - wtb_vertex_z(P1, 1);
+        x = (int64_t)edge_y * corner_z - (int64_t)corner_y * edge_z;
+        y = (int64_t)edge_z * corner_x - (int64_t)corner_z * edge_x;
+        z = (int64_t)edge_x * corner_y - (int64_t)corner_x * edge_y;
         m = (uint64_t)(x < 0 ? -x : x) | (uint64_t)(y < 0 ? -y : y) | (uint64_t)(z < 0 ? -z : z);
         while (m >> (e + 1)) e++;
         if (e > best) { best = e; *c = q->idx[i]; }
@@ -580,7 +587,7 @@ static void dos_record_sprite(glr_dos_face *face, const mech3d_part *part, int p
     dos_record_face(face, part, pi, polygon, 3, -1, part->dos_draw_flags);
     for (int i = 0; i < 3; i++) {
         const wtb_vertex *vertex = &object->verts[poly->idx[i]];
-        const float x = (float)vertex->x, y = (float)wtb_dos_vertex_y(vertex), z = (float)vertex->z;
+        const float x = (float)wtb_vertex_x(vertex, 1), y = (float)wtb_vertex_y(vertex, 1), z = (float)wtb_vertex_z(vertex, 1);
         float *corner = face->corner[i];
         if (part->has_rot) {
             const float *rot = part->rot;
@@ -753,8 +760,9 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                             const wtb_vertex *vv[2] = {va, vb};
                             int w2;
                             for (w2 = 0; w2 < 2; w2++) {
-                                float x = (float)vv[w2]->x, y = (float)(r->dos ? wtb_dos_vertex_y(vv[w2]) : vv[w2]->y);
-                                float z = (float)vv[w2]->z, *o3 = d + w2 * 3;
+                                const wtb_vertex *vertex = vv[w2];
+                                float x = (float)wtb_vertex_x(vertex, r->dos), y = (float)wtb_vertex_y(vertex, r->dos);
+                                float z = (float)wtb_vertex_z(vertex, r->dos), *o3 = d + w2 * 3;
                                 if (part->has_rot) {
                                     const float *R = part->rot;
                                     o3[0] = R[0] * x + R[1] * y + R[2] * z + (float)part->pos[0];
@@ -849,36 +857,36 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                     if (pass == 0) { count[bb0 + bs] += 6; continue; }
                     {
                         const wtb_vertex *vf = &o->verts[ft], *vt = &o->verts[tp];
-                        const int foot_y = r->dos ? wtb_dos_vertex_y(vf) : vf->y;
-                        const int top_y = r->dos ? wtb_dos_vertex_y(vt) : vt->y;
-                        float dx = (float)(vt->x - vf->x), dy = (float)(top_y - foot_y), dz = (float)(vt->z - vf->z);
+                        const int foot_x = wtb_vertex_x(vf, r->dos), foot_y = wtb_vertex_y(vf, r->dos), foot_z = wtb_vertex_z(vf, r->dos);
+                        const int top_x = wtb_vertex_x(vt, r->dos), top_y = wtb_vertex_y(vt, r->dos), top_z = wtb_vertex_z(vt, r->dos);
+                        const float dx = (float)(top_x - foot_x), dy = (float)(top_y - foot_y), dz = (float)(top_z - foot_z);
                         float h = sqrtf(dx * dx + dy * dy + dz * dz), foot[3], col[3] = {1, 1, 1};
                         static const int BBK[6] = {0, 1, 2, 0, 2, 3};   /* the engine's corners: two triangles */
                         static const int CORNER[6] = {0, 1, 2, 0, 1, 2}, MASK[6] = {5, 5, 5, 3, 3, 3};
                         if (part->has_rot) {
                             const float *R = part->rot;
-                            float vx = (float)vf->x, vy = (float)foot_y, vz = (float)vf->z;
+                            float vx = (float)foot_x, vy = (float)foot_y, vz = (float)foot_z;
                             foot[0] = R[0] * vx + R[1] * vy + R[2] * vz + (float)part->pos[0];
                             foot[1] = R[3] * vx + R[4] * vy + R[5] * vz + (float)part->pos[1];
                             foot[2] = -(R[6] * vx + R[7] * vy + R[8] * vz + (float)part->pos[2]);
                         } else {
                             float cy = cosf(part->yaw * 3.14159265f / 180.0f), sy = sinf(part->yaw * 3.14159265f / 180.0f);
-                            foot[0] = cy * (float)vf->x + sy * (float)vf->z + (float)part->pos[0];
+                            foot[0] = cy * (float)foot_x + sy * (float)foot_z + (float)part->pos[0];
                             foot[1] = (float)(foot_y + part->pos[1]);
-                            foot[2] = -(-sy * (float)vf->x + cy * (float)vf->z + (float)part->pos[2]);
+                            foot[2] = -(-sy * (float)foot_x + cy * (float)foot_z + (float)part->pos[2]);
                         }
                         float top[3];
                         if (part->has_rot) {
                             const float *R = part->rot;
-                            float vx = (float)vt->x, vy = (float)top_y, vz = (float)vt->z;
+                            float vx = (float)top_x, vy = (float)top_y, vz = (float)top_z;
                             top[0] = R[0] * vx + R[1] * vy + R[2] * vz + (float)part->pos[0];
                             top[1] = R[3] * vx + R[4] * vy + R[5] * vz + (float)part->pos[1];
                             top[2] = -(R[6] * vx + R[7] * vy + R[8] * vz + (float)part->pos[2]);
                         } else {
                             float cy = cosf(part->yaw * 3.14159265f / 180.0f), sy = sinf(part->yaw * 3.14159265f / 180.0f);
-                            top[0] = cy * (float)vt->x + sy * (float)vt->z + (float)part->pos[0];
+                            top[0] = cy * (float)top_x + sy * (float)top_z + (float)part->pos[0];
                             top[1] = (float)(top_y + part->pos[1]);
-                            top[2] = -(-sy * (float)vt->x + cy * (float)vt->z + (float)part->pos[2]);
+                            top[2] = -(-sy * (float)top_x + cy * (float)top_z + (float)part->pos[2]);
                         }
                         if (r->dos && !model->extended) { col[0] = 4; col[1] = 0; col[2] = 255; }   /* DOS: the texels unshaded */
                         else glr_texture_average(bt, col);   /* the untextured view: the bitmap's colour */
@@ -955,9 +963,13 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                     glr_dos_normal_corners(o, q, &na, &nb, &nc);
                     v0 = &o->verts[na]; v1 = &o->verts[nb]; v2 = &o->verts[nc];
                 }
-                const int y0 = r->dos ? wtb_dos_vertex_y(v0) : v0->y;
-                e1[0] = (float)(v1->x - v0->x); e1[1] = (float)((r->dos ? wtb_dos_vertex_y(v1) : v1->y) - y0); e1[2] = (float)(v1->z - v0->z);
-                e2[0] = (float)(v2->x - v0->x); e2[1] = (float)((r->dos ? wtb_dos_vertex_y(v2) : v2->y) - y0); e2[2] = (float)(v2->z - v0->z);
+                const int x0 = wtb_vertex_x(v0, r->dos), y0 = wtb_vertex_y(v0, r->dos), z0 = wtb_vertex_z(v0, r->dos);
+                e1[0] = (float)(wtb_vertex_x(v1, r->dos) - x0);
+                e1[1] = (float)(wtb_vertex_y(v1, r->dos) - y0);
+                e1[2] = (float)(wtb_vertex_z(v1, r->dos) - z0);
+                e2[0] = (float)(wtb_vertex_x(v2, r->dos) - x0);
+                e2[1] = (float)(wtb_vertex_y(v2, r->dos) - y0);
+                e2[2] = (float)(wtb_vertex_z(v2, r->dos) - z0);
                 face[0] = e1[1] * e2[2] - e1[2] * e2[1];
                 face[1] = e1[2] * e2[0] - e1[0] * e2[2];
                 face[2] = e1[0] * e2[1] - e1[1] * e2[0];
@@ -1122,8 +1134,9 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                         const wtb_vertex *v = &o->verts[q->idx[tri[a]]];
                         float *f = buf + pos[batch] * FLOATS_PER_VERTEX;
                         float nx, ny, nz, rx, rz;
-                        float vx = (float)v->x + decal_offset[0], vz = (float)v->z + decal_offset[2];
-                        float vy = (float)(r->dos ? wtb_dos_vertex_y(v) : v->y) + decal_offset[1];
+                        float vx = (float)wtb_vertex_x(v, r->dos) + decal_offset[0];
+                        float vy = (float)wtb_vertex_y(v, r->dos) + decal_offset[1];
+                        float vz = (float)wtb_vertex_z(v, r->dos) + decal_offset[2];
                         int c;
                         memcpy(sph + pos[batch] * 4, psph, sizeof psph);
                         /* rotate (full matrix when posed, else yaw), place, then GL z = -game z */

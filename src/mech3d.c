@@ -2022,17 +2022,19 @@ static void vehicle_decals(wtb_object *o)
                 wtb_vertex *w = &o->verts[P->idx[e]];
                 if (mv[P->idx[e]] & DECAL_OFFSET) continue;
                 mv[P->idx[e]] |= DECAL_OFFSET;
-                w->x += (int32_t)lrintf(nq[0] * off); w->y += (int32_t)lrintf(nq[1] * off); w->z += (int32_t)lrintf(nq[2] * off);
+                for (c = 0; c < 3; c++) w->depth_offset[c] = (int8_t)lrintf(nq[c] * off);
+                w->x += w->depth_offset[0];
+                w->y += w->depth_offset[1];
+                w->z += w->depth_offset[2];
             }
             break;
         }
     }
-    /* Retain the road clearance for depth-buffered looks. The DOS raster uses
-     * the unlifted height for projection and the polygon normal. */
+    /* Record road clearance along with the decal offsets so DOS can use the authored geometry. */
     for (j = 0; j < o->vert_count; j++)
         if ((mv[j] & SURFACE_VERTEX) && o->verts[j].y <= 0) {
-            o->verts[j].road_lift = 8;
-            o->verts[j].y += o->verts[j].road_lift;
+            o->verts[j].depth_offset[1] += 8;
+            o->verts[j].y += 8;
         }
     free(mv);
 }
