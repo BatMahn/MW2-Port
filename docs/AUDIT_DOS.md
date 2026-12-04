@@ -1871,8 +1871,12 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   it inside the collision damage call (0x209f0), using the last placed
   hull. Detaching after updating the hull gave the two parts different
   kicks on tick 41692. Using the collision pose restores both kicks to
-  body 0 and its bounce on tick 41860 (0x2ba36). The 245-second replay
-  now matches 13,731 draws before an AI manoeuvre choice differs on tick 43078.
+  body 0 and its bounce on tick 41860 (0x2ba36). When the Firemoth runs out
+  of weapons, DOS clears the previous aiming and steering inputs (0x22b0d)
+  and carries its current target into the flee state (0x2c8e2). Keeping
+  the scenario target available to the flee controller restores the route
+  past the firebase and the other units' recorded decisions. The 245-second
+  replay matches 13,820 draws before a targeting delay differs on tick 43288.
   A retry of native `MAR2SCN1` yielded a matching capture through tick 3830,
   where the DOS run hits invalid memory accesses. The fixture has an empty
   EN01STAR.BWD even though the scene targets that star. An earlier abort

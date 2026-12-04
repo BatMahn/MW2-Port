@@ -1323,7 +1323,9 @@ static int pick_enemy(const msim *s, int i, float *ex, float *ez, float *ey, flo
         /* Let the controller handle the loss of its assigned target before it acquires another. */
         if (msim_dos_int) return 0;
     }
-    if (s->minds && s->minds[i].tgt == -2 && (s->minds[i].state == AI_TARGET || s->minds[i].state == AI_ATTACK) &&
+    if (s->minds && s->minds[i].tgt == -2 &&
+        (s->minds[i].state == AI_TARGET || s->minds[i].state == AI_ATTACK ||
+         (msim_dos_int && s->minds[i].state == AI_FLEE && s->minds[i].target)) &&
         ((s->minds[i].node_tgt >> 16) == 1 || (s->minds[i].node_tgt >> 16) == 4)) {
         /* a node task's nav point or thing as the target +0x14e (0x10014ba0 kinds 1 / 2 / 8): aimed at and fired on like a
          * unit (0x100231a0, 0x100232b0's window by its distance); destroyed -> none (condition 6 / 0x10013c40 flag 4).
