@@ -98,7 +98,7 @@ static int mech3d_load_repr(prj_archive *a, const char *record, int repr, mech3d
     prj_record rec;
     bwd_chunk *chunks = NULL;
     node *nodes = NULL, *root_set = NULL;
-    int n, k, set = 0, prev = 0x7fff, poly_type, rc = -1, i;
+    int n, k, set = 0, marked_sets = 0, poly_type, rc = -1, i;
 
     memset(out, 0, sizeof *out);
     if (prj_read_named(a, "BWD", record, &rec) != PRJ_OK) return -1;
@@ -110,13 +110,16 @@ static int mech3d_load_repr(prj_archive *a, const char *record, int repr, mech3d
     bwd_chunks(rec.data, rec.size, chunks, n);
 
     out->unit_class = 1;
-    for (k = 0; k < n; k++)
+    for (k = 0; k < n; k++) {
         if (strcmp(chunks[k].tag, "GP") == 0 && chunks[k].size >= 4)
             out->unit_class = (int16_t)(chunks[k].data[2] | chunks[k].data[3] << 8);
+        if (mech3d_dos_hips && strcmp(chunks[k].tag, "REPR") == 0)
+            marked_sets = 1;
+    }
 
-    /* Skeleton sets, sized by DTBL: the first holds N nodes (DTBL word 2), each
-     * further detail level N-1 (they share the root), and the last, reduced set
-     * whatever remains. Verified against every mech record's OBJ total. */
+    /* DOS advances the detail level at each REPR marker. TURRETB and TURRETI
+     * list two sets under one marker, so the later meshes replace the earlier ones.
+     * The count-based loader uses DTBL's node count and a shared root. */
     {
         int per = 0, seen = 0, set_size;
         for (k = 0; k < n; k++)
@@ -124,14 +127,18 @@ static int mech3d_load_repr(prj_archive *a, const char *record, int repr, mech3d
                 per = chunks[k].data[4] | (chunks[k].data[5] << 8);
         if (per <= 1) goto done;
         set_size = per;
+        if (marked_sets) set = -1;
         for (k = 0; k < n; k++) {
             bwd_obj o;
             node *dst = NULL;
+            if (marked_sets && strcmp(chunks[k].tag, "REPR") == 0) { set++; continue; }
             if (bwd_obj_decode(&chunks[k], &o) != 0) continue;
-            if (seen == set_size) { set++; seen = 0; set_size = per - 1; }
-            seen++;
+            if (!marked_sets) {
+                if (seen == set_size) { set++; seen = 0; set_size = per - 1; }
+                seen++;
+            }
             if (o.index < 0 || o.index >= MAX_NODES) goto done;
-            if (set == 0) dst = root_set;
+            if (set <= 0) dst = root_set;
             else if (set == repr) dst = nodes;
             if (!dst) continue;
             dst[o.index].present = 1;
@@ -147,10 +154,10 @@ static int mech3d_load_repr(prj_archive *a, const char *record, int repr, mech3d
             dst[o.index].model = o.model;
         }
     }
-    (void)prev;
     out->repr_count = set + 1;
-    if (repr < 0 || repr > set) goto done;
-    if (repr == 0) memcpy(nodes, root_set, MAX_NODES * sizeof *nodes);
+    /* Unspecified DOS exterior levels retain the full-detail meshes. */
+    if (repr < 0 || (repr > set && !(marked_sets && repr <= 3))) goto done;
+    if (repr == 0 || repr > set) memcpy(nodes, root_set, MAX_NODES * sizeof *nodes);
 
     for (i = 0; i < MAX_NODES; i++) {
         prj_record mr;
@@ -315,6 +322,7 @@ typedef struct {
     uint16_t model;
     int coll;
     int objtype;
+    uint16_t draw_flags;
     int colour_task;
     int effect_pool;
     int thing, destroyed_variant;
@@ -370,6 +378,7 @@ static int world3d_append_chunks(prj_archive *a, const char *record, const bwd_c
         nodes[o.index].model = o.model;
         nodes[o.index].coll = o.coll;
         nodes[o.index].objtype = o.objtype;
+        nodes[o.index].draw_flags = o.draw_flags;
         memcpy(nodes[o.index].scale, o.scale, sizeof o.scale);
     }
     {   /* SCRG {i16 object}: the record's scrub patch (engine 0x1003e693 -> 0x100113f0, DOS 0x4ed5b -> 0x1f120) */
@@ -403,6 +412,7 @@ static int world3d_append_chunks(prj_archive *a, const char *record, const bwd_c
          * as in PINKHELO, whose wreck fragments hang from that root. */
         p->coll = dummy ? -1 : nodes[i].coll;
         p->objtype = nodes[i].objtype;
+        p->dos_draw_flags = nodes[i].draw_flags;
         snprintf(p->rec, sizeof p->rec, "%.10s", record);
         p->obj_index = i;
         p->parent_obj = nodes[i].parent;
@@ -799,8 +809,9 @@ int world3d_actors(prj_archive *a, const char *scene, world_actor **actors, int 
                     find_formation(a, &m, ov && *ov ? ov : star[g.table][0] ? star[g.table] : "star", &f);
                     if (!f.found && ov && *ov) find_formation(a, &m, star[g.table][0] ? star[g.table] : "star", &f);
                 }
-                /* group heading = the start nav's heading; formation slots and facings are relative to it */
-                yaw = nav.heading + (f.found ? f.leader_yaw : 0);
+                /* DOS places the formation leader at the heading of its start marker. */
+                const float leader_yaw = nav.heading + (!mech3d_dos_hips && f.found ? f.leader_yaw : 0);
+                yaw = leader_yaw;
                 if (slot > 0) {
                     float hx = cosf(nav.heading * 3.14159265f / 180.0f), hz = sinf(nav.heading * 3.14159265f / 180.0f), ox, oz;
                     if (f.found && slot - 1 < f.count) {
@@ -834,10 +845,10 @@ int world3d_actors(prj_archive *a, const char *scene, world_actor **actors, int 
                     ac->friendly = (m.records[i].external && strcasecmp(m.records[i].name, "USERSTAR") == 0) || (nstar_set && ac->alliance == 0);
                     ac->leader = slot == 0;
                     {   /* slot relative to the leader's facing, for the AI to hold while moving */
-                        float lh = (nav.heading + (f.found ? f.leader_yaw : 0)) * 3.14159265f / 180.0f;
+                        float lh = leader_yaw * 3.14159265f / 180.0f;
                         ac->form_x = cosf(lh) * fx - sinf(lh) * fz;
                         ac->form_z = sinf(lh) * fx + cosf(lh) * fz;
-                        ac->form_yaw = yaw - (nav.heading + (f.found ? f.leader_yaw : 0));
+                        ac->form_yaw = yaw - leader_yaw;
                     }
                     snprintf(ac->group, sizeof ac->group, "%s", m.records[i].name);
                     snprintf(ac->skel, sizeof ac->skel, "%s", skel);
@@ -1052,6 +1063,7 @@ static void solve_nodes(const mech3d *m, const anim_set *anim, float t,
     /* DOS places the first articulated node at the controller centre. Turret
      * rigs use this placement even when they have no animation bindings. */
     const int dos_hips = fixed && (m->bind_count > 0 || m->unit_class == 3) && m->centre_h > 0;
+    const int place_at_centre = dos_hips || (fixed && m->unit_class == 3);
     static const float I[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     if (fixed) {
         root = dos_matrix_rotation(0, dos_pose_angle(m->heading), 0);
@@ -1075,7 +1087,7 @@ static void solve_nodes(const mech3d *m, const anim_set *anim, float t,
             const int torso = m->twist_node >= 0 && m->skel_index[i] == m->twist_node;
             const int weapon = m->pitch_node >= 0 && m->skel_index[i] == m->pitch_node;
             for (int k = 0; k < 3; k++) lpos[k] = (float)m->skel_offset[i][k];
-            if (dos_hips && pi >= 0 && (m->skel_parent[pi] < 0 || m->skel_parent[pi] == m->skel_index[pi]))
+            if (place_at_centre && pi >= 0 && (m->skel_parent[pi] < 0 || m->skel_parent[pi] == m->skel_index[pi]))
                 lpos[0] = lpos[1] = lpos[2] = 0;
             if (fixed) {
                 local = dos_matrix_torso(torso ? dos_pose_angle(m->tilt) : 0,
@@ -1259,12 +1271,12 @@ int mech3d_mount_slot(int loc)
     return loc >= 0 && loc < 8 ? loc : -1;
 }
 
-void mech3d_pose(mech3d *m, const anim_set *anim, float t)
+static void pose_parts(mech3d *m, const anim_set *anim, float t, int before_controller)
 {
     float wrot[MECH3D_MAX_NODES][9], wpos[MECH3D_MAX_NODES][3];
     int done[MECH3D_MAX_NODES], i, k;
     dos_matrix fixed[MECH3D_MAX_NODES];
-    solve_nodes(m, anim, t, wrot, wpos, done, fixed, 0);
+    solve_nodes(m, anim, t, wrot, wpos, done, fixed, before_controller);
     m->pose_anim = anim; m->pose_t = t;
     m->eye_ok = 0;
     m->mount_ok = 0;
@@ -1299,6 +1311,16 @@ void mech3d_pose(mech3d *m, const anim_set *anim, float t)
                 break;
             }
     }
+}
+
+void mech3d_pose(mech3d *m, const anim_set *anim, float t)
+{
+    pose_parts(m, anim, t, 0);
+}
+
+void mech3d_dos_pose_before_controller(mech3d *m, const anim_set *anim, float t)
+{
+    pose_parts(m, anim, t, 1);
 }
 
 int mech3d_dos_pre_move_eye(const mech3d *m, const int32_t origin[3],
@@ -1945,15 +1967,12 @@ static void wp_place_parts(world3d_paths *P, mech3d *world, int only_rec, int on
 static void vehicle_decals(wtb_object *o)
 {
     enum { DECAL_OFFSET = 1, SURFACE_VERTEX = 2 };
-    static const wtb_object *done[256];
-    static int nd;
     float ctr[3] = {0, 0, 0};
     unsigned char *mv;
     int i, k, j, e, c;
-    if (!o || o->vert_count < 3) return;
-    for (i = 0; i < nd; i++) if (done[i] == o) return;
-    if (nd < 256) done[nd++] = o;
+    if (!o || o->vert_count < 3 || o->vehicle_decals_applied) return;
     if (!(mv = calloc((size_t)o->vert_count, 1))) return;
+    o->vehicle_decals_applied = 1;
     for (i = 0; i < o->vert_count; i++) { ctr[0] += (float)o->verts[i].x; ctr[1] += (float)o->verts[i].y; ctr[2] += (float)o->verts[i].z; }
     for (c = 0; c < 3; c++) ctr[c] /= (float)o->vert_count;
     for (i = 0; i < o->poly_count; i++) {
@@ -2006,10 +2025,13 @@ static void vehicle_decals(wtb_object *o)
             break;
         }
     }
-    /* Lift only surfaces above the roads, which the ground-plane rule lifts 4 cm.
-     * Standalone point polygons such as DropShip running lights keep their authored positions. */
+    /* Retain the road clearance for depth-buffered looks. The DOS raster uses
+     * the unlifted height for projection and the polygon normal. */
     for (j = 0; j < o->vert_count; j++)
-        if ((mv[j] & SURFACE_VERTEX) && o->verts[j].y <= 0) o->verts[j].y += 8;
+        if ((mv[j] & SURFACE_VERTEX) && o->verts[j].y <= 0) {
+            o->verts[j].road_lift = 8;
+            o->verts[j].y += o->verts[j].road_lift;
+        }
     free(mv);
 }
 
@@ -2170,7 +2192,9 @@ world3d_paths *world3d_paths_load(prj_archive *a, const char *scene, mech3d *wor
                 P->part_rec[q] = i; P->part_node[q] = pp->obj_index;
                 pp->moving = 1;
                 if (pp->model.object_count > 0) {
-                    if (mech3d_dos_hips && pp->coll == 6 && !pp->dos_sphere[3])
+                    if (mech3d_dos_hips && !pp->dos_sphere[3] &&
+                        (pp->coll == 6 || (!pp->model.extended && pp->model.object_count > 1 &&
+                                           wtb_dos_lod_distance(pp->model.objects) > 0)))
                         mech3d_dos_model_sphere(&pp->model.objects[0], pp->dos_sphere);
                     vehicle_decals(&pp->model.objects[0]);
                 }

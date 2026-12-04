@@ -16,6 +16,7 @@ layout(set = 2, binding = 2) uniform sampler2D u_ptab;
 V_LOCATIONS
 #if DOS_LOOK
 VLOC(13) flat in ivec4 v_dos_corners[3];
+#define v_tic intBitsToFloat(v_dos_extra.xyz)
 #endif
 layout(location = 0) out vec4 o_color;
 
@@ -285,7 +286,7 @@ void main() {
       if (u_dos == 1 && v_cockpit > 0) {
         int pit = min(v_cockpit - 1, 127);
         f = float(u_pit_light4[pit >> 2][pit & 3]);
-      } else if (u_dos == 1 && u_dos_smooth == 0 && u_dos_near > 0 && (kind == 2 || kind == 3)) {
+      } else if (u_dos == 1 && u_dos_smooth == 0 && u_dos_near > 0 && kind >= 1 && kind <= 3) {
         f = float(v_dos_light);
       } else {
         vec3 light = normalize(u_dos_lpos - (u_dos_dir != 0 ? vec3(0.0) : v_world));

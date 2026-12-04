@@ -313,7 +313,7 @@ static void upload_texture(glr *r, int slot, const texture *t)
 
 /* An object's bounding sphere in GL coordinates (engine 0x10029060: the centre of its vertices' box, the radius the
  * farthest vertex from it), for the view-distance cull */
-static void part_sphere(const mech3d_part *part, float out[4])
+static void part_sphere(const mech3d_part *part, int dos, float out[4])
 {
     const wtb_object *o = &part->model.objects[0];
     float mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f}, r2 = 0, (*w)[3];
@@ -322,7 +322,7 @@ static void part_sphere(const mech3d_part *part, float out[4])
     out[0] = out[1] = out[2] = out[3] = 0;
     if (o->vert_count <= 0 || !(w = malloc((size_t)o->vert_count * sizeof *w))) return;
     for (k = 0; k < o->vert_count; k++) {
-        float vx = (float)o->verts[k].x, vy = (float)o->verts[k].y, vz = (float)o->verts[k].z;
+        float vx = (float)o->verts[k].x, vy = (float)(dos ? wtb_dos_vertex_y(&o->verts[k]) : o->verts[k].y), vz = (float)o->verts[k].z;
         if (part->has_rot) {
             const float *R = part->rot;
             w[k][0] = R[0] * vx + R[1] * vy + R[2] * vz + (float)part->pos[0];
@@ -418,7 +418,7 @@ void glr_dos_normal_corners(const wtb_object *o, const wtb_poly *q, int *a, int 
     if (n <= 3) return;
     for (k = n - 1; k >= 0; k--) {   /* 0x38183: ebx the corner after idx[k] */
         const wtb_vertex *p = &o->verts[q->idx[(k + 1) % n]], *s = &o->verts[q->idx[k]];
-        int dx = abs(p->x - s->x), dy = abs(p->y - s->y), dz = abs(p->z - s->z), t, l;
+        int dx = abs(p->x - s->x), dy = abs(wtb_dos_vertex_y(p) - wtb_dos_vertex_y(s)), dz = abs(p->z - s->z), t, l;
         if (dx < dy) { t = dx; dx = dy; dy = t; }
         if (dx < dz) { t = dx; dx = dz; dz = t; }
         l = (dx * 4 + dy + dz) >> 2;
@@ -431,9 +431,11 @@ void glr_dos_normal_corners(const wtb_object *o, const wtb_poly *q, int *a, int 
         uint64_t m;
         int e = 0;
         if (q->idx[i] == *a || q->idx[i] == *b) continue;
-        x = (int64_t)(P1->y - P0->y) * (C->z - P1->z) - (int64_t)(C->y - P1->y) * (P1->z - P0->z);
+        const int edge_y = wtb_dos_vertex_y(P1) - wtb_dos_vertex_y(P0);
+        const int corner_y = wtb_dos_vertex_y(C) - wtb_dos_vertex_y(P1);
+        x = (int64_t)edge_y * (C->z - P1->z) - (int64_t)corner_y * (P1->z - P0->z);
         y = (int64_t)(P1->z - P0->z) * (C->x - P1->x) - (int64_t)(C->z - P1->z) * (P1->x - P0->x);
-        z = (int64_t)(P1->x - P0->x) * (C->y - P1->y) - (int64_t)(C->x - P1->x) * (P1->y - P0->y);
+        z = (int64_t)(P1->x - P0->x) * corner_y - (int64_t)(C->x - P1->x) * edge_y;
         m = (uint64_t)(x < 0 ? -x : x) | (uint64_t)(y < 0 ? -y : y) | (uint64_t)(z < 0 ? -z : z);
         while (m >> (e + 1)) e++;
         if (e > best) { best = e; *c = q->idx[i]; }
@@ -584,6 +586,8 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
         }
         for (pi = 0; pi < m->part_count; pi++) {
             const mech3d_part *part = &m->parts[pi];
+            /* DOS projects flat scenery at its authored height. */
+            const int32_t world_y = part->pos[1] - (r->dos ? part->ground_draw_lift : 0);
             /* TEXTURES TITANIUM: a world object's Titanium model in place of its own; a Titanium mech's parts (ti) */
             const wtb_model *model = r->ti_slots && part->ti_model ? part->ti_model : glr_visual_model(r, part);
             const int ti = r->ti_slots && (part->ti || part->ti_model);
@@ -617,7 +621,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
              * bit 0x800) -> class 2; other objects (type 0 rocks, buildings) keep their textures */
             int notex_cls = (li == 1 && part->objtype == 0) || (part->objtype & 0x300) || (part->objtype & 0xf0) == 0x50 ? 1
                           : (part->objtype & 0x800) ? 2 : 0;
-            if (pass == 1) { part_sphere(part, psph); if (sky) psph[3] = 0; if (mw2_development_env("MW2_DEBUG_SPH")) fprintf(stderr, "sph li%d %s %x %d %.0f %.0f %.0f %.0f\n", li, part->model_name, part->objtype, part->parent_obj, (double)psph[0], (double)psph[1], (double)psph[2], (double)psph[3]); }   /* tests */
+            if (pass == 1) { part_sphere(part, r->dos, psph); if (sky) psph[3] = 0; if (mw2_development_env("MW2_DEBUG_SPH")) fprintf(stderr, "sph li%d %s %x %d %.0f %.0f %.0f %.0f\n", li, part->model_name, part->objtype, part->parent_obj, (double)psph[0], (double)psph[1], (double)psph[2], (double)psph[3]); }   /* tests */
             for (k = 0; k < o->poly_count; k++) {
                 const wtb_poly *q = &o->polys[k];
                 wtb_poly wall_corner;
@@ -639,6 +643,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                 int slot = q->color & 0xFF, batch = GLR_SLOTS;
                 float ground_lift = 0.0f;
                 float decal_offset[3] = {0, 0, 0};
+                unsigned dos_depth_mode = part->dos_draw_flags & (DOS_DEPTH_AVERAGE | DOS_DEPTH_NEAREST);
                 if (q->n < 3) continue;
                 /* Titanium (mercsw 0x10053280, the draw by colour kind in the normal view): kind 2 has no case there - not drawn
                  * (lattices, rotor blades, shields, the hex glass) unless its object's texture switch is off (then the kind 1
@@ -664,7 +669,8 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                             const wtb_vertex *vv[2] = {va, vb};
                             int w2;
                             for (w2 = 0; w2 < 2; w2++) {
-                                float x = (float)vv[w2]->x, y = (float)vv[w2]->y, z = (float)vv[w2]->z, *o3 = d + w2 * 3;
+                                float x = (float)vv[w2]->x, y = (float)(r->dos ? wtb_dos_vertex_y(vv[w2]) : vv[w2]->y);
+                                float z = (float)vv[w2]->z, *o3 = d + w2 * 3;
                                 if (part->has_rot) {
                                     const float *R = part->rot;
                                     o3[0] = R[0] * x + R[1] * y + R[2] * z + (float)part->pos[0];
@@ -728,33 +734,35 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                     if (pass == 0) { count[bb0 + bs] += 6; continue; }
                     {
                         const wtb_vertex *vf = &o->verts[ft], *vt = &o->verts[tp];
-                        float dx = (float)(vt->x - vf->x), dy = (float)(vt->y - vf->y), dz = (float)(vt->z - vf->z);
+                        const int foot_y = r->dos ? wtb_dos_vertex_y(vf) : vf->y;
+                        const int top_y = r->dos ? wtb_dos_vertex_y(vt) : vt->y;
+                        float dx = (float)(vt->x - vf->x), dy = (float)(top_y - foot_y), dz = (float)(vt->z - vf->z);
                         float h = sqrtf(dx * dx + dy * dy + dz * dz), foot[3], col[3] = {1, 1, 1};
                         static const int BBK[6] = {0, 1, 2, 0, 2, 3};   /* the engine's corners: two triangles */
                         static const int CORNER[6] = {0, 1, 2, 0, 1, 2}, MASK[6] = {5, 5, 5, 3, 3, 3};
                         if (part->has_rot) {
                             const float *R = part->rot;
-                            float vx = (float)vf->x, vy = (float)vf->y, vz = (float)vf->z;
+                            float vx = (float)vf->x, vy = (float)foot_y, vz = (float)vf->z;
                             foot[0] = R[0] * vx + R[1] * vy + R[2] * vz + (float)part->pos[0];
                             foot[1] = R[3] * vx + R[4] * vy + R[5] * vz + (float)part->pos[1];
                             foot[2] = -(R[6] * vx + R[7] * vy + R[8] * vz + (float)part->pos[2]);
                         } else {
                             float cy = cosf(part->yaw * 3.14159265f / 180.0f), sy = sinf(part->yaw * 3.14159265f / 180.0f);
                             foot[0] = cy * (float)vf->x + sy * (float)vf->z + (float)part->pos[0];
-                            foot[1] = (float)(vf->y + part->pos[1]);
+                            foot[1] = (float)(foot_y + part->pos[1]);
                             foot[2] = -(-sy * (float)vf->x + cy * (float)vf->z + (float)part->pos[2]);
                         }
                         float top[3];
                         if (part->has_rot) {
                             const float *R = part->rot;
-                            float vx = (float)vt->x, vy = (float)vt->y, vz = (float)vt->z;
+                            float vx = (float)vt->x, vy = (float)top_y, vz = (float)vt->z;
                             top[0] = R[0] * vx + R[1] * vy + R[2] * vz + (float)part->pos[0];
                             top[1] = R[3] * vx + R[4] * vy + R[5] * vz + (float)part->pos[1];
                             top[2] = -(R[6] * vx + R[7] * vy + R[8] * vz + (float)part->pos[2]);
                         } else {
                             float cy = cosf(part->yaw * 3.14159265f / 180.0f), sy = sinf(part->yaw * 3.14159265f / 180.0f);
                             top[0] = cy * (float)vt->x + sy * (float)vt->z + (float)part->pos[0];
-                            top[1] = (float)(vt->y + part->pos[1]);
+                            top[1] = (float)(top_y + part->pos[1]);
                             top[2] = -(-sy * (float)vt->x + cy * (float)vt->z + (float)part->pos[2]);
                         }
                         if (r->dos && !model->extended) { col[0] = 4; col[1] = 0; col[2] = 255; }   /* DOS: the texels unshaded */
@@ -832,8 +840,9 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                     glr_dos_normal_corners(o, q, &na, &nb, &nc);
                     v0 = &o->verts[na]; v1 = &o->verts[nb]; v2 = &o->verts[nc];
                 }
-                e1[0] = (float)(v1->x - v0->x); e1[1] = (float)(v1->y - v0->y); e1[2] = (float)(v1->z - v0->z);
-                e2[0] = (float)(v2->x - v0->x); e2[1] = (float)(v2->y - v0->y); e2[2] = (float)(v2->z - v0->z);
+                const int y0 = r->dos ? wtb_dos_vertex_y(v0) : v0->y;
+                e1[0] = (float)(v1->x - v0->x); e1[1] = (float)((r->dos ? wtb_dos_vertex_y(v1) : v1->y) - y0); e1[2] = (float)(v1->z - v0->z);
+                e2[0] = (float)(v2->x - v0->x); e2[1] = (float)((r->dos ? wtb_dos_vertex_y(v2) : v2->y) - y0); e2[2] = (float)(v2->z - v0->z);
                 face[0] = e1[1] * e2[2] - e1[2] * e2[1];
                 face[1] = e1[2] * e2[0] - e1[0] * e2[2];
                 face[2] = e1[0] * e2[1] - e1[1] * e2[0];
@@ -844,7 +853,11 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                     else if (strcmp(part->model_name, "DW1DECLR") == 0) offset = 12.0f;
                     if (offset > 0.0f) {
                         float len = sqrtf(face[0] * face[0] + face[1] * face[1] + face[2] * face[2]);
-                        if (len > 0.0f) for (int c = 0; c < 3; c++) decal_offset[c] = face[c] * (-offset / len);
+                        if (len > 0.0f) {
+                            for (int c = 0; c < 3; c++) decal_offset[c] = face[c] * (-offset / len);
+                            /* Keep the lifted insignia in front of the hull's depth plane. */
+                            dos_depth_mode = DOS_DEPTH_NEAREST;
+                        }
                     }
                 }
                 int wface = 0;   /* face[] already in world (game) coordinates */
@@ -935,11 +948,11 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                     poly_col[1] = (float)pidx;
                     poly_col[2] = 255;
                 }
-                {   /* a polygon lying in the ground plane (a building's shadow or footing at y 0) flickered against the
-                     * ground: raised 3 cm */
+                if (!r->dos && !part->has_rot) {
+                    /* Keep the legacy 3D editions' footings clear of the ground fill. */
                     int k3, gnd = 1;
-                    for (k3 = 0; k3 < q->n && gnd; k3++) { long wy = (long)o->verts[q->idx[k3]].y + part->pos[1]; if (wy > 2 || wy < -2) gnd = 0; }
-                    ground_lift = gnd && !part->has_rot ? 3.0f : 0.0f;
+                    for (k3 = 0; k3 < q->n && gnd; k3++) { long wy = (long)o->verts[q->idx[k3]].y + world_y; if (wy > 2 || wy < -2) gnd = 0; }
+                    ground_lift = gnd ? 3.0f : 0.0f;
                 }
                 ti_flat = ti && batch == GLR_SLOTS && (((q->color >> 12) & 7) <= 1 || ((q->color >> 12) & 7) == 4 || tk2);
                 /* a Titanium effect card (FIR*, SMO*, JET*, DEATH*: the only models with a textured kind 5-7 and light
@@ -998,7 +1011,8 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                         const wtb_vertex *v = &o->verts[q->idx[tri[a]]];
                         float *f = buf + pos[batch] * FLOATS_PER_VERTEX;
                         float nx, ny, nz, rx, rz;
-                        float vx = (float)v->x + decal_offset[0], vy = (float)v->y + decal_offset[1], vz = (float)v->z + decal_offset[2];
+                        float vx = (float)v->x + decal_offset[0], vz = (float)v->z + decal_offset[2];
+                        float vy = (float)(r->dos ? wtb_dos_vertex_y(v) : v->y) + decal_offset[1];
                         int c;
                         memcpy(sph + pos[batch] * 4, psph, sizeof psph);
                         /* rotate (full matrix when posed, else yaw), place, then GL z = -game z */
@@ -1010,7 +1024,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                         if (part->has_rot) {
                             const float *R = part->rot;
                             f[0] = R[0] * vx + R[1] * vy + R[2] * vz + (float)part->pos[0];
-                            f[1] = R[3] * vx + R[4] * vy + R[5] * vz + (float)part->pos[1];
+                            f[1] = R[3] * vx + R[4] * vy + R[5] * vz + (float)world_y;
                             f[2] = -(R[6] * vx + R[7] * vy + R[8] * vz + (float)part->pos[2]);
                             f[3] = R[0] * nx + R[1] * ny + R[2] * nz;
                             f[4] = R[3] * nx + R[4] * ny + R[5] * nz;
@@ -1020,7 +1034,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                             rx = cy * vx + sy * vz;
                             rz = -sy * vx + cy * vz;
                             f[0] = rx + (float)part->pos[0];
-                            f[1] = vy + (float)part->pos[1] + ground_lift;
+                            f[1] = vy + (float)world_y + ground_lift;
                             f[2] = -(rz + (float)part->pos[2]);
                             f[3] = cy * nx + sy * nz;
                             f[4] = ny;
@@ -1058,6 +1072,10 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                         if (part->tint) { f[8] = (float)((part->tint >> 16) & 0xff) / 255.0f; f[9] = (float)((part->tint >> 8) & 0xff) / 255.0f; f[10] = (float)(part->tint & 0xff) / 255.0f; }
                         else if (ti_flat && tk4) for (c = 0; c < 3; c++) f[8 + c] = (float)palette[v->a & 0xff][c] / 255.0f;   /* 0x100535d2 */
                         else for (c = 0; c < 3; c++) f[8 + c] = poly_col[c];
+                        /* The low fraction of the DOS material kind carries the BWD depth mode.
+                         * All sixteenths stay within the same kind when rounded to an integer. */
+                        if (r->dos && !part->tint)
+                            f[8] += (float)dos_depth_mode / 16.0f;
                         /* a palette-coloured polygon (untextured, 3D editions): its index + 1 for the palette fades; a
                          * textured one: minus its texture switch class (notex_class) */
                         f[11] = batch >= GLR_SLOTS && !part->tint && !(r->dos && !model->extended) ? (float)((ti_flat && tk4 ? v->a & 0xff : pidx) + 1) : batch < GLR_SLOTS ? (float)-notex_cls : 0.0f;
@@ -2546,10 +2564,12 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
             U3(r->F.u_dos_ry, (float)((double)R[1][0] / 134217728.0), (float)((double)R[1][1] / 134217728.0), (float)((double)R[1][2] / 134217728.0));
             U3(r->F.u_dos_rz, (float)((double)R[2][0] / 134217728.0), (float)((double)R[2][1] / 134217728.0), (float)((double)R[2][2] / 134217728.0));
             U2(r->F.u_dos_ps, sh2[0], sh2[1]);
+            r->F.u_dos_tex_scale = (uint32_t)((uint64_t)zoom * hw);
+            U2(r->F.u_dos_depth, -proj[10], 4.0f * proj[14]);
             if (primary) {   /* the HUD's markers use the main camera, even after an inset draws */
                 memcpy(r->dos_R, R, sizeof r->dos_R);
                 r->dos_sh[0] = sh2[0]; r->dos_sh[1] = sh2[1]; r->dos_vw = w; r->dos_vh = h; r->dos_ok = 1;
-                r->dos_zhw = (uint32_t)((uint64_t)zoom * hw);
+                r->dos_zhw = r->F.u_dos_tex_scale;
                 memcpy(r->dos_eye, eye, sizeof r->dos_eye);
             }
             if (r->pit_n > 0) {   /* the cockpit set's draw order */

@@ -44,7 +44,9 @@ int dos_multiply30(int value, int weight) {
 
 dos_texture_vertex dos_texture_point(ivec3 camera, ivec2 uv, bool affine) {
   if (affine) return dos_texture_vertex(dos_screen_point(camera), ivec3(uv, camera.z));
-  int q = int(dos_word_div(uvec2(0u, 160u), uint(camera.z)));
+  // MW2.EXE 0x3bdd7 divides (zoom * half-width) << 16 by camera depth.
+  uint scale = u_dos_tex_scale;
+  int q = int(dos_word_div(uvec2(scale << 16, scale >> 16), uint(camera.z)));
   return dos_texture_vertex(dos_screen_point(camera), ivec3(dos_multiply30(uv.x, q), dos_multiply30(uv.y, q), q));
 }
 
@@ -142,14 +144,15 @@ void dos_texture_corners(int vertex, int material) {
     if (p.y >= int(u_vp.y)) sides |= 8;
   }
   if (sides != 0 && material != 7) count = dos_clip_texture(poly, count, sides);
-  if (count < 3 || count > 5) return;
+  if (count < 3 || count > 6) return;
 
   // Negative counts reuse the cockpit slots for textured polygons. The
   // low three bits hold the corner count and the next two hold the mode.
   v_cockpit_count = -(count + ((material - 5) << 3));
   for (int i = 0; i < 3; i++) v_dos_corners[i] = dos_pack_texture(poly[i]);
   if (count >= 4) v_sphere_bits = dos_pack_texture(poly[3]);
-  if (count == 5) v_i0 = dos_pack_texture(poly[4]);
+  if (count >= 5) v_i0 = dos_pack_texture(poly[4]);
+  if (count == 6) v_dos_extra = dos_pack_texture(poly[5]);
 }
 #else
 dos_texture_vertex dos_unpack_texture(ivec4 packed_point) {
@@ -183,10 +186,11 @@ ivec2 dos_texture_block(ivec3 left, ivec3 right, int width, int x, bool exact) {
 
 bool dos_texture_uv(out vec2 uv) {
   int count = (-v_cockpit_count) & 7;
-  dos_texture_vertex poly[5];
+  dos_texture_vertex poly[6];
   for (int i = 0; i < 3; i++) poly[i] = dos_unpack_texture(v_dos_corners[i]);
   if (count >= 4) poly[3] = dos_unpack_texture(v_sphere_bits);
-  if (count == 5) poly[4] = dos_unpack_texture(v_i0);
+  if (count >= 5) poly[4] = dos_unpack_texture(v_i0);
+  if (count == 6) poly[5] = dos_unpack_texture(v_dos_extra);
   ivec2 pixel = ivec2(floor(glFragCoord.xy)) - ivec2(u_vpo);
   int row = int(u_vp.y) - 1 - pixel.y, bottom = 0;
   for (int i = 0; i < count; i++) bottom = max(bottom, poly[i].xy.y);

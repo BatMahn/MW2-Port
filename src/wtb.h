@@ -44,7 +44,13 @@ typedef struct {
     int32_t  x, y, z;
     uint16_t a, b;         /* DOS: unknown; 3D editions: texel u, v */
     float    normal[3];    /* 3D editions only (smooth shading) */
+    uint8_t  road_lift;    /* added to y for the depth-buffered road clearance */
 } wtb_vertex;
+
+static inline int32_t wtb_dos_vertex_y(const wtb_vertex *vertex)
+{
+    return vertex->y - vertex->road_lift;
+}
 
 typedef struct {
     uint16_t color;
@@ -63,6 +69,7 @@ typedef struct {
     int         vert_count;
     wtb_poly   *polys;
     int         poly_count;
+    int         vehicle_decals_applied;
 } wtb_object;
 
 typedef struct {
@@ -81,5 +88,6 @@ int  wtb_parse(const uint8_t *data, size_t len, wtb_model *out);
 void wtb_free(wtb_model *m);
 /* A scenery model's DOS LOD threshold, or -1 for an ordinary object. */
 int  wtb_dos_lod_distance(const wtb_object *object);
+int  wtb_dos_lod_index(const wtb_model *model, int64_t depth, int32_t scale);
 
 #endif

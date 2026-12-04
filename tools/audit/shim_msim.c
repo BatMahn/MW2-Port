@@ -456,7 +456,7 @@ int shim_dos_terrain_child(const int32_t limits[4], int quadrant, int32_t result
     return child >= 0;
 }
 
-void shim_player_scenery_shots(int out[4])
+void shim_player_scenery_shots(int out[6])
 {
     wtb_vertex vertices[4] = {
         {.x = -1000, .y = -1000}, {.x = 1000, .y = -1000},
@@ -477,7 +477,7 @@ void shim_player_scenery_shots(int out[4])
     const float origin[3] = {0, 0, 2000}, delta[3] = {0, 0, 4000}, direction[3] = {0, 0, 1};
     msim_camera view = {.eye = {0, 0, 2000}, .yaw = 180, .lod_scale = 1,
                         .near_clip = 160, .far_clip = 40000, .focal_x = 65536, .focal_y = 87380};
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 3; i++) {
         msim_camera_lods(s, &view);
         int unit = -2, group = 0, part = -1;
         float contact[3], distance;
@@ -485,7 +485,7 @@ void shim_player_scenery_shots(int out[4])
                      ? (int)contact[2] : -1;
         out[i * 2 + 1] = dos_aim_contact(s, -1, origin, direction, &unit, &part, &distance) && part == 0
                          ? (int)distance : -1;
-        view.yaw = 0;
+        view.yaw = i == 0 ? 0 : 180;
     }
     terrain_free(s->terrain);
     free(s);

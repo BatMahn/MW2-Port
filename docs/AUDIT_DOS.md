@@ -354,10 +354,52 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
 - Seven additional driven replays match all 6,352 random draws across
   BROWSCN1, JILLSCN1, KIM_SCN1, PUCESCN1, TAN_SCN1, TNJ1SCN1 and TNW1SCN1.
   Each capture includes movement, target selection and firing.
-- The stationary random-draw sweep matches all 49 scenarios at 640 × 480
-  and 48 of 49 at 320 × 200. Bone Machine matches all 4,123 draws at 640 × 480
-  and the first 4,006 draws at 320 × 200. The VGA replay first differs on a
-  projectile impact on tick 21348.
+- Bone Machine's northwest turret spawns facing its start marker's heading.
+  Its first joint sits at the controller centre even when the centre height is
+  zero. DOS uses the BWD's REPR markers to select meshes, so the later gun
+  replaces the earlier one in detail level 2. The VGA replay now reproduces the
+  Summoner's 15-point hit on the turret's right gun on tick 21348.
+  The stationary sweep matches all 49 scenarios in each mode, with 54,946
+  random draws at 640 × 480 and 55,805 at 320 × 200.
+- Player movement uses the DOS integer sphere test (0x1c579) before the wall
+  intersection. A rebound that rounds to zero displacement counts as a failed
+  retry (0x1fdc8), which doubles the reflected velocity. The driven Bone Machine
+  replay matches all 819 sampled player positions and 2,621 random draws.
+- The player reticle ray (0x275e6) runs after the player moves and before
+  NPC movement. In BLONSCN1 the allied Kit Fox's ground query then leaves
+  its roof normal for the player's next terrain check. All 819 sampled
+  positions and headings match in BLONSCN1. The 34 driven replays match
+  27,035 sampled player positions and headings and all 43,603 random draws.
+- Collision damage can detach a part after the animation tasks and before
+  the movement controller commits the new root. On the Falcon Trial
+  (MARYSCN1), the Firemoth arm detaches at the recorded position
+  (−31180, 4903, 36815) on tick 10974 with the same nine integer rotation
+  entries. The arm pitch uses the animated eye and joint at the previous
+  root and the newly updated convergence distance.
+- The cockpit collision representation starts at the player's spawn transform.
+  In Aquiline Fire the first reticle ray starts at (127500, 931, 57188) and
+  retains the initial 500 m convergence. Both pulse contacts on tick 6804
+  match the original.
+- DOS sighting selection returns without a target when a star has no active
+  mission node (0x22224). In both versions of Cadet Training lesson 2, the
+  instructor finishes its route to Navpoint Gamma and coasts to a stop.
+  The driven captures now reproduce all 191 random draws in each scenario.
+  Both extended runs match 224 draws through the debrief and both result files
+  byte for byte.
+- DOS turret controllers can make ten selection attempts per update (0x2eb6c).
+  A turret aborts a round when the selected gun has no projectile mount
+  (0x52646), then clears its trigger latch and recycles the weapon. The small
+  turrets in Cadet Training lesson 5 mount the right guns only. The driven
+  Jade Falcon and Wolf runs match all 2,856 and 3,371 random draws respectively
+  through tick 23970.
+- All 49 scenarios in the stationary sweep now have driven comparisons.
+  Across five short arena replays (BRO2, CIN2, FUC2, MAR2 and RUS2),
+  pressing 0 at the exit prompt reproduces all 565 sampled positions and
+  headings through the last complete update. The four available DOS mission
+  reports and all five career records match byte for byte. The unmodified
+  DOS executable stalls after writing the MAR2 career record in that
+  capture. The cleanup-only probe below also recovers a matching report
+  from the earlier MAR2 abort.
 
 - The DOS drive servo steps in 16.16 cm/tick and keeps the signed residual when integer division yields zero.
   The movement demand is zero strictly between -32 and 32 as at 0x26ae0. The cockpit readout also includes the
@@ -504,6 +546,10 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   per pixel because an MSAA resolve can mix markers into a spurious index.
   The viewport mask includes all 52 native entries on both Vulkan and OpenGL
   1.2. All 2,704 palette entry updates match on each backend.
+  With the rear camera inset running, DOS keeps the cockpit strut's alternating
+  indices 0x4d and 0x4c through 53 palette updates. The port restores the
+  main actor layer after the inset replaces it, so the strut and exterior
+  objects remain drawn in the main viewport while both views fade.
 - OpenGL 1.2 now clips cockpit struts at the same 32 cm plane used to sort
   them. It clips their original 16.16 colours before applying the polygon
   shade level, then draws the original inclusive spans. It measures lighting
@@ -646,6 +692,97 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   boundary. In a 640 × 480 Umber Wall replay, the type-7 step raised
   total wall time from 4.27–4.47 to 4.86–4.92 seconds on llvmpipe and
   from 8.50–8.74 to 9.14–9.16 seconds on lavapipe.
+- The perspective mapper divides the active camera's zoom times half-width,
+  shifted left by 16 bits, by camera depth (0x3bdd7, camera field +0x94).
+  At 1× zoom the old fixed numerator matched only the 320 × 200 camera.
+  A native 4× zoom capture matches the calculation at all 424 sampled corners.
+  The corrected numerator adds 38 and 237 exact Umber Wall pixels on
+  OpenGL at 640 × 480 and 1024 × 768, and 37 and 238 on Vulkan. The VGA
+  frame is unchanged on both backends. At 4× zoom the SVGA frame gains
+  550 matches on OpenGL and 543 on Vulkan. The Umber Wall sequence checks
+  one hull sample at each zoom level.
+- DOS orders ordinary world faces by their farthest camera-space corner
+  (0x3e4d8 and 0x3d040). All 644 recorded polygon keys in Umber Wall,
+  Pyre Light and Rust Heart match this rule, including the far-priority
+  bit on Rust Heart's sky objects. The port uses one depth per face for
+  the DOS rasterization path while retaining geometric depth at the
+  near clipping plane. The sky and cockpit retain their separate passes.
+  At Umber Wall pixel (151, 139), the hull faces have sort keys 33,982
+  and 28,903. Both backends now draw index 0xc2 over 0xc4, matching DOS.
+  The change restores a net 593 and 312 indexed pixels on OpenGL and
+  Vulkan at 640 × 480, and 1,290 and 744 at 1024 × 768. All eleven sampled
+  frames improve on both backends. The Umber Wall sequence verifies the
+  overlapping hull faces along with the crest and zoom samples.
+- The BWD OBJ draw flags can choose the mean or nearest corner depth
+  (0x4e1a2, 0x3e46c and 0x3e4a6). All 2,370 keys traced across ten more
+  missions match their authored mode, including 98 mean and 37 nearest
+  keys. The port uses those flags for world faces. Aquiline Fire gains
+  91 exact OpenGL pixels and 84 Vulkan pixels at 640 × 480. The other
+  nine sampled frames are unchanged. Faces with a recessed insignia
+  that the port already lifts off its hull use the nearest corner for
+  depth. Both of the Hermione's insignia remain visible in the close-up
+  sequence on OpenGL and Vulkan.
+- The DOS scenery detail rule also applies to path-carried models. At the
+  SVGA opening of Umber Wall, the Hovertrain uses the middle representation,
+  whose side panel reaches (346, 250) and draws index 0x90. The port now
+  selects each carriage using its posed centre, the camera depth and the
+  authored WTB thresholds. At 320 × 200, 640 × 480 and 1024 × 768, the
+  matching pixel counts gain 35, 40 and 49 on OpenGL and 34, 43 and 49
+  on Vulkan. The SVGA opening test checks the carriage panel.
+- The road-clearance lift raised two corners of a carried Umber Wall ramp
+  by 8 cm. At (278, 208), DOS lights the V_BARMC triangle with a cosine
+  of −33 and shade level 5, while the lift produced −47 and level 4 in the
+  port. The DOS renderer now uses the unlifted vertices for projection,
+  face normals and bounds. The SVGA replay checks the restored shade at
+  (256, 227). At VGA, SVGA and XGA respectively, the three Umber Wall
+  captures gain a net 2, 16 and 34 indexed matches on OpenGL and −1, 1 and
+  29 on Vulkan. Two previously matching OpenGL pixels at VGA, one at XGA
+  and one Vulkan pixel at VGA differ after the correction.
+- A first Wolf Trial wall crosses the viewport with projected rows −3,563
+  through 1,774. DOS draws its visible Gouraud spans, including index
+  0x61 at (615, 86). OpenGL now walks the viewport rows and clips the
+  horizontal runs without rejecting the face by its projected size.
+  This restores 10,919 indexed pixels at 640 × 480 and 150,088 at
+  1024 × 768 with no lost matches. The VGA frame is unchanged.
+- Flat-lit faces use the same reduced-precision lighting routine as
+  textured and Gouraud faces (0x3e086). Plum Wine's flat face at (466, 258)
+  now draws DOS index 0xd6. The 640 × 480 captures gain a net 2,519
+  OpenGL matches and 2,273 Vulkan matches there. Two pixels per backend
+  that matched by the previous calculation now differ from the reference.
+  The first Falcon Cadet Training capture gains 34 matches on each backend.
+  Plum Wine also gains 535 OpenGL and 472 Vulkan matches at 320 × 200, and
+  a net 6,615 and 5,920 at 1024 × 768.
+- The Hazen Arena facing in the first Falcon Trial starts with four
+  corners and has six after viewport clipping. Vulkan now keeps all six
+  for the exact perspective mapper, which restores 575 VGA, 5,942 SVGA
+  and 7,568 XGA pixels without losing an existing match. The opening
+  surface replay checks the Wolf Trial wall, Plum Wine's flat shade and
+  the Hazen Arena texels.
+- In Blade Splint, both raster paths select shade level 3 for the flame
+  card at (217, 232). Resizing its 96 × 84 texture to 128 × 128 changed the
+  indexed texels on OpenGL. Drivers that support the original texture
+  dimensions now upload them directly. On OpenGL 1.2 the exact scanline
+  mapper uses a padded backing and splits spans at the authored repeat
+  boundary. Both paths recover 3,604 SVGA pixels with no losses in the
+  paired frame. The opening surface replay checks two of the flame texels.
+  Mesa forced to OpenGL 1.2 uploads the flame as a 128 × 128 padded
+  texture. A separate graphics readback matches 6,912 synthetic texel
+  samples per path, including repeats in both directions.
+- The DOS flat fill at 0x59180 includes both ends of each scanline. An
+  OpenGL probe using those inclusive spans restores 455 pixels in Blade
+  Splint and 509 in Hazen Arena. In the latter it also loses 52 matches:
+  two faces at (89, 331) share sort key 15,324, and DOS paints 0xc2 over
+  0xc1. The probe leaves 0xc1 visible. The flat-fill change needs the
+  original ordering for overlapping faces at that depth.
+- Rust Heart's shoreline projects from the authored ground plane. One corner
+  of its textured quad has camera coordinates (8444, −3724, 20011) and
+  projects to (944, 479) at 1024 × 768. The port's four-centimetre lift put
+  that vertex at camera Y −3708. Using the authored height adds a net
+  525 OpenGL and 367 Vulkan matches at 1024 × 768 after the reciprocal
+  correction, and 182 and 132 at 640 × 480. The first Cadet Training and
+  Wolf Trial frames and the Sable Flame frame are unchanged by the height
+  correction, and the ORANSCN1 frame gains matches on both backends.
+  The Rust Heart sequence checks palette index 0xba at (982, 488).
 - The largest terrain shade mismatch in the Pyre Light abort captures came
   from the light calculation at 0x3e086. The triangle that reaches VGA
   (304, 71) and (292, 92) has the same projected corners in both engines.
@@ -1351,10 +1488,22 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   16.16 bearing error (0x2e060). The Summoner turns right at tick 21044 and
   matches the firing decision at tick 21120. The sighting check narrows GPS
   ranges to signed 16-bit metres (0x2242f). The Wolf Nova star retains its
-  nav order during startup on tick 21158. The later VGA projectile impact
-  on tick 21348 is the first remaining difference in the stationary sweep.
-  A retry of native `MAR2SCN1` yielded a matching capture
-  through tick 3830, where the DOS run hits invalid memory accesses. In Scorching Sand the Jenners now apply the descent jet before
+  nav order during startup on tick 21158. The later VGA projectile hits
+  the northwest turret's right gun on tick 21348 at its DOS pose and detail level.
+  A retry of native `MAR2SCN1` yielded a matching capture through tick 3830,
+  where the DOS run hits invalid memory accesses. The fixture has an empty
+  EN01STAR.BWD even though the scene targets that star. An earlier abort
+  with that fixture hits an invalid scene node (0x5db1168 at 0x1f8a0) on
+  tick 1764 with the VGA, SVGA and 1024 × 768 drivers. Supplying the
+  populated Instant Action stars reproduces the same fault in all three
+  modes. The DOS run writes the career file before the fault. At tick 1764,
+  a test-only emulator probe lets the cleanup loop at 0x1fb6c treat its
+  out-of-range list head as empty. The frame schedule, player route, random
+  draws and hit trace match the unmodified run through that point. The
+  original result writer then produces MW2CAR.CFG and MW2MSN.CFG.
+  Both match the port byte for byte with the same configured stars and
+  abort at 320 × 200, 640 × 480 and 1024 × 768. The port exits cleanly.
+  In Scorching Sand the Jenners now apply the descent jet before
   writing the navigation inputs (0x2251b and 0x2dac0). The paired executable test covers both
   velocity thresholds, the altitude ceiling, and the held jet input. DOS terrain-height queries
   divide the signed plane offset before subtracting it from the vertex height (0x3a3aa). This

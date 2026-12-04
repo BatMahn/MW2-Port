@@ -34,6 +34,7 @@ typedef struct {
     wtb_model model;
     int32_t   model_scale[3]; /* applied at world load, reused with a replacement render mesh */
     int       dos_draw_object; /* selected scenery detail within model, for DOS drawing */
+    uint16_t  dos_draw_flags;  /* the scene object's authored draw flags */
     int       flat;          /* draw untextured, in each polygon's palette colour (cockpit frame) */
     int       objtype;       /* world objects: OBJ type word (bwd_obj.objtype); 0 for mech parts */
     int       parent_obj;    /* world objects: the OBJ parent's index in the same record (-1 none) */
@@ -164,6 +165,7 @@ struct anim_set_s;
  * position/rotation (rest pose if anim is NULL). */
 #include "anim.h"
 void mech3d_pose(mech3d *m, const anim_set *anim, float t);
+void mech3d_dos_pose_before_controller(mech3d *m, const anim_set *anim, float t);
 /* Seed the local rotations once when the model joins the mission. */
 void mech3d_dos_rotate(int32_t r[9], unsigned *left, unsigned *phase, int32_t pitch, int32_t yaw, int32_t roll);
 void mech3d_dos_anim_init(mech3d *m, const anim_set *anim, struct anim_player *player, unsigned *phase);

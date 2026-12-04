@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.39 (2026-12-03)
+
+- **Bone Machine.** Restore the northwest turret's spawn heading, joint placement and gun collision detail. The Wolf Summoner now hits the right gun on the original VGA update. Use the DOS integer sphere test for player movement and recover the original rebound when the first retry rounds down to no movement. The driven firebase route matches all 819 sampled positions.
+- **Cockpit aim and collision.** Run the reticle ray before NPC movement, initialize the cockpit collision model at the spawn point and preserve the initial 500 m convergence. This restores the pulse hits in Aquiline Fire and the timing of a ground contact in Iron Piston. Detached limbs keep the pose from the original animation and movement update, including the Firemoth arm on the first Falcon Trial.
+- **Cadet Training.** In both factions' second lesson, the instructor completes its patrol and coasts to a halt at Navpoint Gamma. In lesson five, turrets can cycle back to an installed gun and cancel a round if the selected gun has no projectile mount.
+- **DOS world rendering.** Use the original zoom and resolution in perspective texture mapping. Order world faces by their authored farthest, mean or nearest depth. Select Hovertrain carriage detail at the posed camera distance and render road surfaces at their authored heights. Restore the cockpit and outside objects during the exit fade when an inset camera has been running.
+- **DOS rasterization.** Match the original lighting for flat faces on OpenGL and Vulkan. OpenGL draws Gouraud spans that cross the viewport even when the projected face is much larger than the display. Vulkan preserves all six clipped corners of textured polygons. OpenGL preserves the original dimensions and repeat period for textures such as the flame cards on Blade Splint, including on OpenGL 1.2.
+- **Replay verification.** All 49 stationary mission captures match the original random draws at 320 × 200 and 640 × 480 through the last complete captured update. The 34 driven replays match all 27,035 sampled positions and headings and 43,603 random draws. The audit records the native MAR2 crash and the test-only cleanup probe used to recover both matching result files.
+- **Windows packages.** Both release builds have development switches disabled. The release workflow checks each shipped executable and SDL DLL for debug directories, debug sections and COFF symbol tables.
+
 ## v2.38 (2026-12-03)
 
 - **Bone Machine.** Restore autonomous Falcon turret targeting during the DEFEND order and the original behavior of their limited-traverse mounts. Use DOS fixed-point obstacle bearings so the Wolf Summoner turns the correct way around the firebase. Resolve the reserves' alert ranges as DOS does so the Wolf Nova star follows its navigation order during startup.

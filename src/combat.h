@@ -109,6 +109,8 @@ typedef struct combat_unit {
     uint32_t      fire_held, fire_prev, fire_edge;   /* human: weapons whose trigger is held now / last tick / newly pressed */
     uint32_t      fire_pending;    /* presses sampled between simulation updates */
     int           dos_group_trigger;  /* any of the DOS controller's group fire inputs is held */
+    int           dos_ai_select_limit; /* weapon-selection attempts for DOS turret controllers */
+    unsigned      dos_missing_mounts;  /* turret locations with no DOS projectile origin */
     int           shutdown_pending;  /* engine flag 4: sequence started above 80, shuts down 1086 ticks later */
     int           alarm_latch;       /* engine flag 0x1000: the sequence's alarm was given; cleared at or below 65 with no
                                       * sequence pending (0x10016268; DOS 0x10d bit 0x10, 0x2530a) */
