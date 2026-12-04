@@ -1095,6 +1095,29 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   probe in this frame. In Irenes, it adds 29 matches and exposes
   one remaining Gouraud overlap at (1,350). The Irenes root
   itself matches the native key of 466,524.
+- In the Irenes opening, all 533 retained sort keys agree with DOS.
+  At (1,350), DOS writes 0x61 from a Gouraud quad and then 0x60
+  from a triangle. Vulkan computes the triangle's span origin at
+  column 1, but the floating-point raster geometry first covers
+  column 2. The world vertex shader now projects ranked Gouraud
+  faces to the same DOS pixel grid as the fragment spans and keeps
+  their depth ranks at homogeneous w = 1 through viewport clipping.
+  Conservative bounds cover acute corners where the miter reaches
+  its length limit. This includes Armor Veil's triangle spanning
+  rows 249 and 250, whose bottom edge DOS fills completely.
+- Silent Thunder's opening sort includes the DropShip running
+  lights, nodes 6 and 7 in PINKDRP1. They are animated point
+  polygons on DUMMY models. Queue them at their path-carried
+  positions in the scenery order, before the ship's hull faces.
+  The port reproduces the native keys of 42,699 exactly and 18,259
+  within four depth units. One light's live X position differs by
+  one centimetre. Including the two points restores the order of
+  the faces at key 338,093 around column 360. The point sprites
+  still have their own draw pass.
+- The two changes gain 1,510 exact palette indices across 49 SVGA
+  openings, 248 at the six VGA and XGA probe frames, and 22 in four
+  moving-camera frames, with no losses in those comparisons. The
+  Irenes sample matches and Armor Veil's SVGA frame is exact.
 - Plum Wine's DropShip hull has a face whose projected corners lie
   on a diagonal at SVGA. At XGA they are (542,166), (528,181),
   (520,189) and (538,171), giving a signed doubled area of 10 square pixels

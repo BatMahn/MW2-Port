@@ -339,8 +339,21 @@ void main() {
         high = max(high, Q[i]);
       }
       vec2 extent = high - low;
+      const float edge_pad = 3.0, miter_limit = 24.0;
+      bool ranked_gouraud = u_dos == 1 && pit == 0 && span_kind == 3 && a_tic.w == 1.0;
+      bool capped_miter = false;
+      if (ranked_gouraud && !collapsed_edge) {
+        // The miter length squared is 2 * edge_pad² / (1 + dot).
+        // A capped miter may miss the end of an inclusive DOS span.
+        const float limit_dot = 2.0 * edge_pad * edge_pad / (miter_limit * miter_limit) - 1.0;
+        for (int i = 0; i < n; i++) {
+          vec2 incoming = normalize(Q[i] - Q[(i + n - 1) % n]);
+          vec2 outgoing = normalize(Q[(i + 1) % n] - Q[i]);
+          if (dot(incoming, outgoing) < limit_dot) { capped_miter = true; break; }
+        }
+      }
       if (u_dos == 1 && near_plane > 0 && pit == 0 && span_kind == 3 && a_texsel != 0.0 &&
-          !collapsed_edge && extent.y >= 3.0 && area >= 0.0 && area <= extent.y) {
+          !collapsed_edge && area >= 0.0 && (capped_miter || (extent.y >= 3.0 && area <= extent.y))) {
         // A subpixel-thin face can still cover a sample on each DOS scanline.
         // Give the fragment stage conservative coverage for its integer spans.
         gl_Position = t < 2 ? dos_cockpit_span_position(Q, n, n > 3, t, cn)
@@ -350,9 +363,12 @@ void main() {
         float sg = area > 0.0 ? 1.0 : -1.0;
         vec2 n1 = length(e1) > 1e-4 ? sg * vec2(e1.y, -e1.x) / length(e1) : vec2(0.0), n2 = length(e2) > 1e-4 ? sg * vec2(e2.y, -e2.x) / length(e2) : vec2(0.0);
         vec2 m = n1 + n2; float d = 1.0 + dot(n1, n2);
-        vec2 off = d > 1e-3 ? 3.0 * m / d : 3.0 * m;
-        if (length(off) > 24.0) off = off / length(off) * 24.0;
-        gl_Position.xy += off / h * gl_Position.w;
+        vec2 off = d > 1e-3 ? edge_pad * m / d : edge_pad * m;
+        if (length(off) > miter_limit) off = off / length(off) * miter_limit;
+        // Match the fragment span's integer projection. A unit w keeps the
+        // assigned depth rank exact through viewport clipping and rasterization.
+        if (ranked_gouraud) gl_Position = vec4((Q[j] + off) / h, a_tic.x, 1.0);
+        else gl_Position.xy += off / h * gl_Position.w;
       }
     }
   }

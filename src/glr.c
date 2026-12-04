@@ -598,6 +598,22 @@ static void dos_record_face(glr_dos_face *face, const mech3d_part *part,
 }
 
 #if !defined(MW2_RB_GL12)
+static void dos_record_corner(float corner[3], const mech3d_part *part, const wtb_vertex *vertex, float cy, float sy)
+{
+    const float x = (float)wtb_vertex_x(vertex, 1), y = (float)wtb_vertex_y(vertex, 1), z = (float)wtb_vertex_z(vertex, 1);
+    if (part->has_rot) {
+        const float *rot = part->rot;
+        for (int axis = 0; axis < 3; axis++)
+            corner[axis] = rot[3 * axis] * x + rot[3 * axis + 1] * y + rot[3 * axis + 2] * z;
+    } else {
+        corner[0] = cy * x + sy * z;
+        corner[1] = y;
+        corner[2] = -sy * x + cy * z;
+    }
+    for (int axis = 0; axis < 3; axis++) corner[axis] += (float)part->pos[axis];
+    corner[2] = -corner[2];
+}
+
 /* DOS queues the authored triangle before drawing a camera-facing sprite.
  * Retain both windings here so the normal view test picks the original one. */
 static void dos_record_sprite(glr_dos_face *face, const mech3d_part *part, int pi,
@@ -606,22 +622,8 @@ static void dos_record_sprite(glr_dos_face *face, const mech3d_part *part, int p
     const wtb_poly *poly = &object->polys[polygon];
     const float cy = cosf(part->yaw * 3.14159265f / 180.0f), sy = sinf(part->yaw * 3.14159265f / 180.0f);
     dos_record_face(face, part, pi, polygon, 3, -1, part->dos_draw_flags);
-    for (int i = 0; i < 3; i++) {
-        const wtb_vertex *vertex = &object->verts[poly->idx[i]];
-        const float x = (float)wtb_vertex_x(vertex, 1), y = (float)wtb_vertex_y(vertex, 1), z = (float)wtb_vertex_z(vertex, 1);
-        float *corner = face->corner[i];
-        if (part->has_rot) {
-            const float *rot = part->rot;
-            for (int axis = 0; axis < 3; axis++)
-                corner[axis] = rot[3 * axis] * x + rot[3 * axis + 1] * y + rot[3 * axis + 2] * z;
-        } else {
-            corner[0] = cy * x + sy * z;
-            corner[1] = y;
-            corner[2] = -sy * x + cy * z;
-        }
-        for (int axis = 0; axis < 3; axis++) corner[axis] += (float)part->pos[axis];
-        corner[2] = -corner[2];
-    }
+    for (int i = 0; i < 3; i++)
+        dos_record_corner(face->corner[i], part, &object->verts[poly->idx[i]], cy, sy);
     float first[3], second[3];
     for (int i = 0; i < 3; i++) {
         first[i] = face->corner[1][i] - face->corner[0][i];
@@ -667,8 +669,12 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
         if (li != GLR_ACTORS && li != scene_layer(r, part, sky)) continue;
         if (pm->object_count <= 0) continue;   /* (a Titanium object with no model) */
         o = &pm->objects[r->dos && li != GLR_ACTORS && pm == &part->model ? part->dos_draw_object : 0];
-        for (k = 0; k < o->poly_count; k++)
+        for (k = 0; k < o->poly_count; k++) {
             if (o->polys[k].n >= 3) cap += (size_t)(o->polys[k].n - 2) * 3 + (((o->polys[k].color >> 12) & 7) == 3 ? 6 : 0);
+#if !defined(MW2_RB_GL12)
+            else if (r->dos && part->dos_scene_order && o->polys[k].n == 1) dos_points++;
+#endif
+        }
     }
     buf = malloc((cap ? cap : 1) * FLOATS_PER_VERTEX * sizeof *buf);
     sph = malloc((cap ? cap : 1) * 4 * sizeof *sph);
@@ -745,6 +751,18 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
             if (pass == 1) { part_sphere(part, r->dos, psph); if (sky) psph[3] = 0; if (mw2_development_env("MW2_DEBUG_SPH")) fprintf(stderr, "sph li%d %s %x %d %.0f %.0f %.0f %.0f\n", li, part->model_name, part->objtype, part->parent_obj, (double)psph[0], (double)psph[1], (double)psph[2], (double)psph[3]); }   /* tests */
             for (k = 0; k < o->poly_count; k++) {
                 const wtb_poly *q = &o->polys[k];
+#if !defined(MW2_RB_GL12)
+                /* Running lights occupy their original slot in the DOS world sort.
+                 * The point renderer still draws their pixels separately. */
+                if (pass == 1 && dos_faces && part->dos_scene_order && q->n == 1 && q->idx[0] < o->vert_count) {
+                    glr_dos_face *point = &dos_faces[dos_count++];
+                    const float angle = part->yaw * 3.14159265f / 180.0f;
+                    dos_record_face(point, part, pi, k, 1, -1, part->dos_draw_flags);
+                    dos_record_corner(point->corner[0], part, &o->verts[q->idx[0]], cosf(angle), sinf(angle));
+                    if (o->vert_count == 1) memcpy(point->sphere, point->corner[0], sizeof point->corner[0]);
+                    else memcpy(point->sphere, psph, sizeof point->sphere);
+                }
+#endif
                 wtb_poly wall_corner;
                 if (trial_wall && k == 3 && o->poly_count == 6 && q->n == 3 &&
                     o->polys[5].n == 4 && q->idx[0] == o->polys[5].idx[2] &&
@@ -2122,7 +2140,7 @@ static int dos_submission_order(const void *a, const void *b)
     const glr_dos_face *xf = x->face, *yf = y->face;
     /* The DUMMY roots stay at the end of the submitted list, in reverse
      * placement order, through swaps of their actor's outside model. */
-    const int xp = xf->count == 1, yp = yf->count == 1;
+    const int xp = xf->count == 1 && !xf->scene_order, yp = yf->count == 1 && !yf->scene_order;
     if (xp != yp) return xp - yp;
     if (xp) return yf->part - xf->part;
     /* Moving and camera-facing scenery keep their positions in the list,

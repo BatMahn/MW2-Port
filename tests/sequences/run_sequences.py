@@ -9877,6 +9877,33 @@ def dos_opening_surface_raster(c):
 
 
 @sequence
+def dos_opening_ranked_gouraud(c):
+    """Check ranked Gouraud edges and terrain tied around moving point lights."""
+    tick = 812
+    frames = ' '.join(map(str, range(168, tick + 43, 14)))
+    cases = (
+        # The last triangle in this overlap paints the near-left edge.
+        ('IRENSCN1', '0', ((1, 350, (0, 0, 0)), (2, 350, (4, 4, 8)))),
+        # Armor Veil's narrow terrain spans reach the edge of the sky.
+        ('PUCESCN1', '1', ((51, 243, (0, 77, 113)), (540, 250, (0, 81, 121)))),
+        # The DropShip's two point lights influence the order of terrain faces.
+        ('PINKSCN1', '1', ((341, 16, (36, 4, 12)), (542, 93, (24, 0, 12)))),
+    )
+    for mission, clan, samples in cases:
+        run = c.run(f'_{mission}', secs=5, throttle=0, mech=None, mission=mission, dos_look=True, size='640x480',
+                    shots=[((tick - 21) / 182, 'opening')], env={'MW2_TEST_FRAME_TICKS': frames,
+                        'MW2_RENDER': '640x480', 'MW2_CLAN': clan, 'SDL_AUDIODRIVER': 'none'})
+        if 'gpu: OpenGL (' in run.out:
+            c.note('The OpenGL backend uses a different world sort and span path.')
+            return
+        width, _, pixels = ppm(run.shots['opening'])
+        for x, y, expected in samples:
+            offset = (y * width + x) * 3
+            sample = tuple(pixels[offset:offset + 3])
+            c(sample == expected, f'{mission} matches the DOS span at ({x}, {y})', str(sample))
+
+
+@sequence
 def dos_cadet_collinear_face_order(c):
     """Collinear faces use the DOS fallback normal in the GPU world sort."""
     tick = 812
