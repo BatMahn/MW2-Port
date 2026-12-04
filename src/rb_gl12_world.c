@@ -1118,7 +1118,7 @@ static int dos_tex_clip(const dos_tex_point *v, int n, dos_tex_point *out, int a
 }
 
 typedef struct {
-    int y0, y1;
+    int y0, y1, direction;
     dos_tex_point start, slope;
 } dos_tex_edge;
 
@@ -1146,6 +1146,40 @@ static dos_tex_point dos_tex_row(const dos_tex_edge *edge, int y)
     point.depth += edge->slope.depth * elapsed;
     for (int k = 0; k < 3; k++) point.attr[k] += edge->slope.attr[k] * elapsed;
     return point;
+}
+
+/* The affine mapper walks in both directions from the last top corner.
+ * The first edges skip horizontal segments. Later ones consume a row. */
+static void dos_affine_edges(const dos_tex_point *v, int n, int bottom, dos_tex_edge edges[24])
+{
+    int top = 0;
+    for (int i = 1; i < n; i++)
+        if (v[i].y <= v[top].y) top = i;
+    for (int direction = -1; direction <= 1; direction += 2) {
+        int index = top, row = v[top].y, first = 1;
+        for (int i = 0; i < n && row < bottom; i++) {
+            const int next = (index + n + direction) % n;
+            const dos_tex_point a = v[index], b = v[next];
+            dos_tex_edge *edge = &edges[direction == 1 ? index : next];
+            index = next;
+            int height = b.y - a.y;
+            if (first && (height == 0 || (a.y < 0 && b.y <= 0))) {
+                row = b.y;
+                continue;
+            }
+            first = 0;
+            if (height == 0) height = 1;
+            edge->direction = direction;
+            edge->y0 = row;
+            edge->y1 = height < 0 ? bottom : row + height;
+            edge->start = a;
+            edge->start.x = a.x * 65536 + 0x8000;
+            edge->slope.x = (b.x - a.x) * 65536 / height;
+            edge->slope.depth = (b.depth - a.depth) / (double)height;
+            for (int k = 0; k < 3; k++) edge->slope.attr[k] = (b.attr[k] - a.attr[k]) / height;
+            row = edge->y1;
+        }
+    }
 }
 
 static int64_t dos_tex_project(const dos_tex_point *v, int k)
@@ -1295,18 +1329,30 @@ static int dos_textured_spans(const wv *v0, gl12_key key, int material)
         if (v[j].y > bottom) bottom = v[j].y;
     }
     dos_tex_edge edges[24];
-    for (int j = 0; j < n; j++) edges[j] = dos_tex_make_edge(v[j], v[(j + 1) % n]);
-    for (int y = top < 0 ? 0 : top; y <= bottom && y < h; y++) {
-        const int choose_y = y == bottom ? y - 1 : y;
+    const int first_row = top < 0 ? 0 : top;
+    const int last_row = bottom < h ? bottom : h - 1;
+    if (material == 7) {
+        memset(edges, 0, (size_t)n * sizeof *edges);
+        dos_affine_edges(v, n, bottom, edges);
+    } else {
+        for (int j = 0; j < n; j++) edges[j] = dos_tex_make_edge(v[j], v[(j + 1) % n]);
+    }
+    const int last_edge_row = material == 7 && last_row > first_row ? last_row : bottom;
+    for (int y = first_row; y <= last_row; y++) {
+        const int choose_y = y == last_edge_row ? y - 1 : y;
         dos_tex_point edge[2];
-        int count = 0;
+        int direction[2], count = 0;
         for (int j = 0; j < n && count < 2; j++) {
             const dos_tex_edge *e = &edges[j];
-            if (choose_y >= e->y0 && choose_y < e->y1) edge[count++] = dos_tex_row(e, y);
+            if (choose_y >= e->y0 && choose_y < e->y1) {
+                direction[count] = e->direction;
+                edge[count++] = dos_tex_row(e, y);
+            }
         }
         if (count < 2) continue;
-        dos_tex_point l = edge[edge[0].x > edge[1].x];
-        const dos_tex_point r = edge[edge[0].x <= edge[1].x];
+        const int swap = edge[0].x > edge[1].x || (edge[0].x == edge[1].x && direction[0] < direction[1]);
+        dos_tex_point l = edge[swap];
+        const dos_tex_point r = edge[!swap];
         const int x0 = l.x >> 16, width = (r.x >> 16) - x0 + 1;
         if (x0 >= w || x0 + width <= 0 || width <= 0 || l.attr[2] <= 0 || r.attr[2] <= 0) continue;
         const double d_depth = (r.depth - l.depth) / (double)width;

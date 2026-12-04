@@ -1024,11 +1024,39 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   Both backends gain 1,100 exact indices in the paired opening
   frame without losing any. This recovers 807 of the earlier 809
   losses in Bronze Anvil. The 49-mission Vulkan opening sweep gains
-  those same 1,100 matches with no losses. The two remaining Bronze
-  Anvil losses come from a type-7 affine hull polygon. The two Jade
-  Falcon cadet losses also trace through the type-7 affine mapper.
-  The opening replay tests two opaque rotor pixels and a transparent
-  pixel against the DOS frame.
+  those same 1,100 matches with no losses. The opening replay tests
+  two opaque rotor pixels and a transparent pixel against the DOS frame.
+- The type-7 affine mapper at 0x5b549 walks both edges from the last
+  top vertex. It skips horizontal edges during setup and advances
+  later horizontal edges for one row. In Bronze Anvil a seven-corner
+  gunship hull face reaches x=537 on row 211. Skipping its horizontal
+  edge ended the span at x=528 and changed the texels across the row.
+  Both exact paths now reproduce that edge progression. The edge
+  coordinates and UV accumulators match all 42 traced rows in Bronze
+  Anvil and the fifth Jade Falcon cadet exercise. Both backends gain
+  31 Bronze Anvil matches, including the remaining hull pixels at
+  (512,211) and (513,211), which are covered by the opening replay.
+  The 49-mission Vulkan sweep gains 34 exact matches and loses one
+  at (1,242) in the fifth Jade Falcon cadet exercise. The four
+  moving-view captures gain one match and lose none.
+- The remaining two earlier losses in the fifth Jade Falcon cadet
+  exercise are an equal-depth order difference. DOS sorts the two
+  faces at key 17,148 with the five-corner face first. The Vulkan
+  queue reverses them. Both use the same projected coordinates and
+  affine UVs. The Vulkan queue has 250 entries and the DOS queue
+  has 247. Two port-only triangles are exactly edge-on. The later
+  native face at that key projects to a line. Rejecting exact-zero
+  facing dots in the ranking probe restores the two earlier cadet
+  pixels and (1,242), but the same change loses 168 matches in the
+  first Jade Falcon lesson. The two faces are collinear in the
+  model. MW2.EXE 0x3a658 returns (-1,-1,-1) as their fixed-point
+  normal, then rotates it to (1,-1,-1) on this unit. At 0x3e25d
+  their facing dot is negative in lesson 1 and positive in lesson 5.
+  The production queue retains its prior facing test while the
+  fallback and the remaining extra face are verified. Applying the
+  current OpenGL tie depths to every tied texture span leaves the
+  two cadet pixels incorrect and loses 266 Falcon Trial matches.
+  The production OpenGL queue keeps its existing tie-depth scope.
 - Plum Wine's DropShip hull has a face whose projected corners lie
   on a diagonal at SVGA. At XGA they are (542,166), (528,181),
   (520,189) and (538,171), giving a signed doubled area of 10 square pixels
