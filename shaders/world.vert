@@ -480,6 +480,8 @@ void main() {
   if (u_dos == 1 && a_tic.w == 1.0 && gl_Position.w > 0.0 &&
       abs(gl_Position.z) <= gl_Position.w)
     gl_Position.z = a_tic.x * gl_Position.w;
+  // The CPU rejected the object's DOS bounding sphere.
+  if (u_dos == 1 && a_tic.w == 2.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
 #endif
   // the depth: GL's window z (z / w x 0.5 + 0.5, its viewport transform for the depth range 0..1) times w - SDL_GPU's
   // clip z runs 0..w and its rasterizer divides by w again, giving GL's depth back to within the last bit

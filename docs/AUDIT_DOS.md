@@ -1064,10 +1064,30 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   reports 158 cm. The native horizontal plane divides
   (72,446 × 65,536 − 72,141 × 65,536) by 92,681, placing the
   centre 215 cm outside the plane. Removing only that entry in
-  the probe restores the sample and six more matches. The OpenGL
-  path still needs its own textured tie handling. Extending its
-  current tie depths to every tied texture span leaves the lesson 5
-  pixels incorrect and loses 266 Falcon Trial matches.
+  the probe restores the sample and six more matches. The Vulkan
+  renderer now applies the original side-plane sphere tests
+  before sorting and discards the rejected polygons at draw time.
+  The calculation matches both 800-entry tables used to normalise
+  the planes. The 49-mission SVGA sweep gains those seven matches
+  with no losses. The twelve VGA, SVGA and XGA captures and the
+  four moving-view captures are byte-identical to their controls.
+  The cadet replay checks the restored pixel at (298,313).
+- An OpenGL probe using the Vulkan queue and its ranked depths
+  gains 35,695 exact indices and loses 508 over the 49 openings.
+  It recovers the cadet overlaps and gains 28,543 matches in
+  Marooned. Most losses are shared with the current Vulkan
+  output. In the Jills of Duty opening, both traces contain all
+  twelve faces at key 390,040, but order the two Gouraud faces
+  on column 409 differently. The queue agrees on 335 of 339
+  native keys, including the first 315 in insertion order.
+  The remaining differences are three missing navigation point
+  objects and a four-unit depth difference in one face. The
+  three point centres match the scenario's X and Z positions.
+  Their height offset changes from 332 cm on tick 168 to
+  314 cm on tick 812. Inserting just those three captured keys
+  restores 58 indices in a Vulkan probe, including all 48
+  locations lost by the OpenGL ranking probe in this frame.
+  Production still needs the live point positions and order.
 - Plum Wine's DropShip hull has a face whose projected corners lie
   on a diagonal at SVGA. At XGA they are (542,166), (528,181),
   (520,189) and (538,171), giving a signed doubled area of 10 square pixels
