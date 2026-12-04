@@ -919,12 +919,22 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   culling by object sphere gains 889 and loses 35 against the same
   baseline. The losses are all on one row of the Falcon Trial XGA
   capture: (332,388) through (366,388) change from index 0x63 to
-  0x61. Four additional SVGA captures switching off OBJECT or
+  0x61. DOS writes 0x63 in the Gouraud span from material 0x4069.
+  That triangle projects to (245,389), (370,388) and (240,376)
+  and sorts at key 389,460 with other terrain faces. Four additional
+  SVGA captures switching off OBJECT or
   TERRAIN textures on Plum Wine and Falcon Trial gain 410 exact
-  pixels with no losses. Four attempted moving-view captures are
-  inconclusive because the cockpit heading differs at readback.
-  These comparisons used an audit build; the extension still needs
-  a matched moving-view check and the XGA raster discrepancy traced.
+  pixels with no losses. A native trace at 14-tick intervals found
+  that the cockpit retains 11/18 of the remaining yaw error per
+  sample during the key hold and after release. In the Plum Wine
+  replay, its heading is 165.31 degrees at the capture, while the
+  port has already centred at 175 degrees. With the original camera
+  position and angles applied to both Vulkan probes at readback,
+  four moving-view captures gain 542 exact pixels and lose 214.
+  Scorching Sand contributes 172 losses, mainly at the left terrain
+  edge. Falcon Trial contributes 42, all in one vertical column.
+  The ranked extension remains in the audit build while these
+  overlaps and the XGA raster discrepancy are traced.
 - Plum Wine's DropShip hull has a face whose projected corners lie
   on a diagonal at SVGA. At XGA they are (542,166), (528,181),
   (520,189) and (538,171), giving a signed doubled area of 10 square pixels
