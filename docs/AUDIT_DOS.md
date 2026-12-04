@@ -1880,8 +1880,12 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   unarmed Firemoth take the new order as a follower on tick 43274.
   The follower check at 0x244ac reads the AI record, while the leader
   check at 0x24505 uses the combat record. Preserving that eligibility
-  assigns the reserve leader on tick 43288. The replay matches 14,000
-  draws before an extra port sound pitch roll on tick 43722.
+  assigns the reserve leader on tick 43288. On tick 43722 the port
+  attempted to move the fixed northwest turret and kicked its loose weapon.
+  Keeping the turret on its gun servos restores the original sound and
+  firing sequence. All 14,501 draws match in the 245-second replay at
+  14 ticks per update. The separate 120-second schedule with 19-tick
+  updates after startup matches all 4,123 draws.
   A retry of native `MAR2SCN1` yielded a matching capture through tick 3830,
   where the DOS run hits invalid memory accesses. The fixture has an empty
   EN01STAR.BWD even though the scene targets that star. An earlier abort
@@ -2102,8 +2106,12 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   from its controller centre at 100 m altitude (0x52557), out of the
   500 m audio range. Using the port's ground reference put it just inside
   range and consumed an extra sound pitch roll. Measuring from the same
-  centre as DOS brings the replay to 11,328 matching draws. The original
-  next bounces a physics body on tick 53452 (0x2ba36).
+  centre as DOS carries the match through that shot. Later, clearance added
+  for depth-buffered rendering raised the Hovertrain's aiming midpoint by
+  5 cm. Using its authored vertices for the DOS target point restores the
+  LRM launch pitch on tick 52934 and the fragment bounce on tick 53452
+  (0x2ba36). The first 12,418 draws match before the port bounces a fragment
+  on tick 55958.
   The earlier comparison at 19 ticks matches through its 120-second endpoint.
 - **Bronze Anvil Gauss mount.** Ground vehicles also use convergence pitch at their
   weapon joint (0x276a9) and half the aim pitch at the sight pivot (0x27710). This puts

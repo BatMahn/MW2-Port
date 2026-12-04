@@ -1560,7 +1560,10 @@ static int thing_point(const msim *s, int b, float p[3])
         float c[3];
         int v, j;
         for (v = 0; v < o->vert_count; v++) {
-            const float q[3] = {(float)o->verts[v].x, (float)o->verts[v].y, (float)o->verts[v].z};
+            const wtb_vertex *vertex = &o->verts[v];
+            const float q[3] = {(float)wtb_vertex_x(vertex, msim_dos_int),
+                                (float)wtb_vertex_y(vertex, msim_dos_int),
+                                (float)wtb_vertex_z(vertex, msim_dos_int)};
             for (j = 0; j < 3; j++) { if (q[j] < mn[j]) mn[j] = q[j]; if (q[j] > mx[j]) mx[j] = q[j]; }
         }
         if (msim_dos_int) {
@@ -2970,6 +2973,9 @@ static void actor_move(msim *s, int i, float dt, int dos_ticks, int starting, in
             if (model < i) dos_actor_pose(s, model);
         }
     }
+    /* The DOS turret controller applies the gun servos without a walking
+     * update. A fixed turret cannot kick loose parts while aiming. */
+    if (msim_dos_int && fixed_unit(ac)) return;
     {
         float kmh, rate, h, spd, top = ac->speed * s->units[i].speed_gain;
         /* the throttle -> speed chain (msim_drive_step: servos +0x44 / +0x24 and the velocity approach, 0x1001a180 /
