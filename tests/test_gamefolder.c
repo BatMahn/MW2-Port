@@ -82,6 +82,35 @@ int main(int argc, char **argv)
     snprintf(b, sizeof b, "%s/gone", base);
     CHECK(!portcfg_game_in(b, out, sizeof out), "a missing folder refused");
 
+    {
+        portcfg c;
+        char disc[PORTCFG_PATH + sizeof "/CD"];
+        mk(base, "MW2-game/CD/keating");
+        snprintf(b, sizeof b, "%s/MW2-game/install/", base);
+        snprintf(disc, sizeof disc, "%s/CD", w);
+        portcfg_defaults(&c);
+        snprintf(c.install, sizeof c.install, "%s", b);
+        CHECK(portcfg_resolve(&c, NULL, NULL) == 0 && strcmp(c.cd, disc) == 0,
+              "install override finds the sibling disc (%s)", c.cd);
+        CHECK(strcmp(c.install, b) == 0, "install override remains the save directory");
+
+        portcfg_defaults(&c);
+        snprintf(c.game, sizeof c.game, "%s", b);
+        CHECK(portcfg_resolve(&c, NULL, NULL) == 0 && strcmp(c.cd, disc) == 0,
+              "a remembered install folder finds the sibling disc (%s)", c.cd);
+
+        portcfg_defaults(&c);
+        snprintf(c.game, sizeof c.game, "%s", w);
+        CHECK(portcfg_resolve(&c, NULL, NULL) == 0 && strcmp(c.cd, disc) == 0,
+              "the game root accepts an uppercase CD folder (%s)", c.cd);
+
+        portcfg_defaults(&c);
+        snprintf(c.install, sizeof c.install, "%s", b);
+        snprintf(c.cd, sizeof c.cd, "%s/disc.iso", base);
+        CHECK(portcfg_resolve(&c, NULL, NULL) == 0 && strcmp(c.cd + strlen(base), "/disc.iso") == 0,
+              "the explicitly selected disc takes precedence (%s)", c.cd);
+    }
+
     {   /* the 3D looks need 3d/models.prj (player report v1.0.1: no 3d/ folder drew bare grey geometry): without it only
          * the DOS look (no3d, ENHANCED / 3DFX / ATI refused); with it the 3D looks again */
         portcfg c;

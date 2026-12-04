@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.40 (2026-12-03)
+
+- **Cadet Training speech.** Find the original CD beside the selected `install/` folder, so instructor voices in `cd/keating/` play even when the port remembers the install directory instead of the parent game folder. An explicitly configured disc or ISO still takes precedence.
+- **Windows packages.** Build with development switches disabled and check the packaged executables and SDL libraries for debug directories, debug sections and COFF symbol tables.
+
 ## v2.39 (2026-12-03)
 
 - **Bone Machine.** Restore the northwest turret's spawn heading, joint placement and gun collision detail. The Wolf Summoner now hits the right gun on the original VGA update. Use the DOS integer sphere test for player movement and recover the original rebound when the first retry rounds down to no movement. The driven firebase route matches all 819 sampled positions.

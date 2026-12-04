@@ -1599,13 +1599,18 @@ def mission_startup(c):
 @sequence
 def cadet_training_voice_case_insensitive(c):
     """Cadet Training reads its instructor voice from the disc even when extracted with lowercase filenames."""
-    with tempfile.TemporaryDirectory(dir=OUT) as disc:
-        keating = os.path.join(disc, 'keating')
-        os.mkdir(keating)
+    with tempfile.TemporaryDirectory(dir=OUT) as game:
+        install = os.path.join(game, 'install')
+        keating = os.path.join(game, 'cd', 'keating')
+        os.mkdir(install)
+        os.makedirs(keating)
         os.symlink(os.path.join(DISC, 'KEATING', 'TRN1_01S.SFL'), os.path.join(keating, 'trn1_01s.sfl'))
-        r = c.run(secs=3, env={'MW2_CD_DIR': disc, 'MW2_SFX_LOG': '1'}, mission='TNJ1SCN1')
+        cfg = os.path.join(game, 'mw2port.cfg')
+        with open(cfg, 'w') as f:
+            f.write('game=%s\n' % install)
+        r = c.run(secs=3, env={'MW2_CONFIG': cfg, 'MW2_SFX_LOG': '1'}, mission='TNJ1SCN1')
     played = re.findall(r'SFXLOG ([\d.]+) pcm \d+ vol [\d.]+ voice', r.out)
-    c(played and 1.9 < float(played[0]) < 2.2, 'instructor voice starts at 2 s', str(played))
+    c(played and 1.9 < float(played[0]) < 2.2, 'instructor speaks at 2 s using the sibling disc', str(played))
 
 
 @sequence

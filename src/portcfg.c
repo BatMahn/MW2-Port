@@ -211,6 +211,26 @@ int portcfg_game_in(const char *dir, char *out, size_t n)
     return 1;
 }
 
+/* A selected install/ directory can be part of the normal game layout. */
+static void find_sibling_disc(portcfg *c)
+{
+    const char *install = c->install;
+    size_t end = strlen(install);
+    while (end && (install[end - 1] == '/' || install[end - 1] == '\\')) end--;
+    size_t start = end;
+    while (start && install[start - 1] != '/' && install[start - 1] != '\\') start--;
+    if (end - start != 7 || strncasecmp(install + start, "install", 7) != 0) return;
+
+    char parent[PORTCFG_PATH], disc[PORTCFG_PATH];
+    if (start) snprintf(parent, sizeof parent, "%.*s", (int)start, install);
+    else strcpy(parent, ".");
+    if (find_ci(parent, "cd", disc, sizeof disc) && is_dir(disc)) {
+        char *resolved = realpath(disc, NULL);
+        snprintf(c->cd, sizeof c->cd, "%s", resolved && strlen(resolved) < sizeof c->cd ? resolved : disc);
+        free(resolved);
+    }
+}
+
 int portcfg_resolve(portcfg *c, const char *exe_dir, const char *hint)
 {
     char p[PORTCFG_PATH * 2];
@@ -242,8 +262,8 @@ int portcfg_resolve(portcfg *c, const char *exe_dir, const char *hint)
     if (c->game[0]) {   /* the folder's parts, unless overridden */
         snprintf(p, sizeof p, "%s/install", c->game);
         if (!c->install[0]) snprintf(c->install, sizeof c->install, "%s", is_dir(p) ? p : c->game);   /* a plain install is its own */
-        snprintf(p, sizeof p, "%s/cd", c->game);
-        if (!c->cd[0] && is_dir(p)) snprintf(c->cd, sizeof c->cd, "%s", p);
+        if (!c->cd[0] && find_ci(c->game, "cd", p, sizeof p) && is_dir(p))
+            snprintf(c->cd, sizeof c->cd, "%s", p);
         snprintf(p, sizeof p, "%s/music", c->game);
         if (!c->music[0] && is_dir(p)) snprintf(c->music, sizeof c->music, "%s", p);
 #ifndef MW2_CLASSIC_MAC
@@ -266,6 +286,8 @@ int portcfg_resolve(portcfg *c, const char *exe_dir, const char *hint)
         snprintf(p, sizeof p, "%s/titanium", c->game);   /* the Titanium edition's 16-bit files */
         if (!c->titanium[0] && is_dir(p)) snprintf(c->titanium, sizeof c->titanium, "%s", p);
     }
+    if (!c->cd[0]) find_sibling_disc(c);
+
     /* without the 3D editions' files: the DOS archive (models only, untextured) */
     if (!c->models[0] && c->install[0]) {
         if (!find_ci(c->install, "MW2.PRJ", c->models, sizeof c->models) && c->cd[0]) {
