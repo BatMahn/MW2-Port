@@ -861,12 +861,29 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   entering ahead of the scrub. The same allocation persists through the
   tick-812 capture. The native LOD pass at 0x37580 uses eye (0,0,0) and
   scale 2.0 at tick 0 in Cadet Training, Scorching Sand and the first
-  Falcon Trial. It uses the posed cockpit eye at tick 168. The port
-  initially registers both training enemies at full detail during its
-  first aim update, then changes the far enemy to representation 2.
-  That moves its faces ahead of the close enemy even though DOS keeps
-  the initial far representation. The mixed-material pass still needs
-  to model representation changes and scrub links in one draw order.
+  Falcon Trial. It uses the posed cockpit eye at tick 168. Replaying the
+  captured eye and unit positions through the port's LOD selector
+  matches all 60 choices across the three missions. Mission load now
+  runs the origin pass before the first aim update. This stops the
+  training mission from creating the far enemy at full detail and
+  reinserting its model after the close enemy. Thirteen gameplay and
+  rendering sequences passed on each backend. The first 17 seconds of
+  all 49 stationary replay openings match all 6,579 random draws at
+  both 320 × 200 and 640 × 480. In the flat-face queue the LOD correction
+  gains four OpenGL matches in Falcon Trial captures and two Vulkan
+  matches, and loses three OpenGL matches in Cadet Training.
+- A live OpenGL mixed-material probe uses the scene loader order, the
+  initial unit representations and the scrub subtree insertion order.
+  It recreates all 370 entries in the first Falcon training mission
+  in the original order from live scene data, including both collinear
+  faces, and matches the frame rendered with the recorded list. In six
+  640 × 480 captures it gains 472 exact pixels and loses nine against
+  v2.42. Across the twelve VGA, SVGA and XGA captures it gains 883 and
+  loses 144. The VGA Plum Wine loss is clustered along the DropShip's
+  diagonal, and the larger XGA Falcon Trial cluster swaps palette
+  ramps 0x6x and 0x7x. The mixed-material path still needs those
+  overlaps resolved and verification with moving cameras, terrain
+  texture settings and Vulkan.
 - Plum Wine's DropShip hull has a face whose projected corners lie
   on a diagonal at SVGA. At XGA they are (542,166), (528,181),
   (520,189) and (538,171), giving a signed doubled area of 10 square pixels

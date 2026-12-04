@@ -482,6 +482,7 @@ typedef struct {
     int32_t near_clip, focal_x, focal_y;
 } msim_camera;
 
+void msim_dos_initial_lods(msim *s);
 void msim_camera_lods(msim *s, const msim_camera *camera);
 void msim_dos_target_display_lod(msim *s, int actor);
 void msim_dos_satellite_lods(msim *s, const float eye[3]);

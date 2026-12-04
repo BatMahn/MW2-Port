@@ -6492,6 +6492,7 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
     g_mech = m;                 /* keep: posed every frame while walking */
     if (g_world && g_sim_ok) {
         msim_set_world(&g_sim, &g_mech);
+        if (msim_dos_int) msim_dos_initial_lods(&g_sim);
         /* The DOS loader creates objects inside terrain blocks after it
          * finishes loading the scene. Preserve that order across layers. */
         for (int i = 0; i < g_sim.clist_seq_n; i++) {

@@ -4487,6 +4487,15 @@ static void collision_lods(msim *s, const float eye[3], float scale)
     if (s->player_col_repr)
         s->player_col_repr = pose_collision_lod(s, s->actor_count, s->player_col_repr, s->player_skel, &s->pl_mech);
 }
+void msim_dos_initial_lods(msim *s)
+{
+    /* The load-time 0x37580 pass uses an unposed camera. The first
+     * mission update can then replace only the representations that change. */
+    const float initial_eye[3] = {0.0f, 0.0f, 0.0f};
+    collision_lods(s, initial_eye, 2.0f);
+    dos_sync_hull_order(s);
+}
+
 void msim_camera_lods(msim *s, const msim_camera *camera)
 {
     memcpy(s->cam_eye, camera->eye, sizeof s->cam_eye);
