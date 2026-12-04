@@ -2084,8 +2084,13 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   port combined the translations in floating point, putting the target
   1 cm east. That difference shifted the first torso demand on tick
   11746 and moved the gunship past the 10° firing cutoff on tick 21518.
-  With fixed-point block placement, 5,333 draws match through the
-  next difference, an extra port sound pitch roll on tick 33782.
+  Fixed-point block placement carries the match through the firing check.
+  On tick 33782 the original measures the second gunship's shot sound
+  from its controller centre at 100 m altitude (0x52557), out of the
+  500 m audio range. Using the port's ground reference put it just inside
+  range and consumed an extra sound pitch roll. Measuring from the same
+  centre as DOS brings the replay to 11,328 matching draws. The original
+  next bounces a physics body on tick 53452 (0x2ba36).
   The earlier comparison at 19 ticks matches through its 120-second endpoint.
 - **Bronze Anvil Gauss mount.** Ground vehicles also use convergence pitch at their
   weapon joint (0x276a9) and half the aim pitch at the sight pivot (0x27710). This puts
