@@ -2251,6 +2251,10 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   A skeleton can identify its root as its own parent. The detachment walk no longer revisits
   that root as a sibling of its child. This fixes the stack overflows in the headless
   Iron Piston and Jills of Duty runs. Both finish with zero fallbacks under the sanitizers.
+- The objective sweep now computes the scripted pilot's DOS aim from the posed eye offset.
+  The fixed body height aimed too high at the small Cadet gauntlet targets after the simulation
+  switched to the live eye. Both gauntlets complete in 57 seconds. All 59 scenes complete with
+  zero fallbacks under AddressSanitizer and UndefinedBehaviorSanitizer.
 - The animation task sets the slow-drive flag before movement. The unit controller reads it at
   `0x27f1a`, after movement, and sets the servo period to 91 ticks. Applying it during the
   animation task slowed a unit one movement update early. The Bronze Anvil and Umber Wall
