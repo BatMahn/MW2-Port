@@ -933,8 +933,33 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   four moving-view captures gain 542 exact pixels and lose 214.
   Scorching Sand contributes 172 losses, mainly at the left terrain
   edge. Falcon Trial contributes 42, all in one vertical column.
-  The ranked extension remains in the audit build while these
-  overlaps and the XGA raster discrepancy are traced.
+- The Falcon Trial XGA row has two faces with key 389,460. The
+  port and DOS sort them in the same order. The later textured
+  quad starts at pixel (370,388) in DOS, while Vulkan's projected
+  triangle covers pixels farther left. Rejecting pixels outside
+  the computed DOS span recovers all 35 samples, but leaves gaps
+  where the GPU triangle fails to cover the full span. Giving the
+  packed texture faces conservative bounds and letting the
+  fragment shader enforce DOS coverage gains 3,194 exact pixels
+  without losses across the twelve stationary captures. The same
+  change gains 1,605 without losses across the four moving-view
+  captures, compared with the ranked probe's hardware coverage.
+- The native Scorching Sand and Falcon Trial moving captures each
+  put one left-arm polygon into the world sort in addition to the
+  cockpit pass. Its keys are 2,096 and 2,098. Keeping the separately
+  drawn arm in the world sort restores its effect on equal-depth
+  terrain faces. Including the entire cockpit in that sort also
+  adds instrument frame polygons that DOS queues only in its
+  cockpit pass. With only the arm members, both replays recover
+  the affected overlaps. Sampling the native camera before the
+  port's detail selection also changes which scenery mesh
+  Scorching Sand uses in the replay. Together, the changes gain
+  4,048 exact pixels with no losses across the stationary set
+  and 2,226 with no losses across the moving set, compared with
+  the unranked port captures. In three lavapipe replay pairs,
+  enabling the rank and span paths throughout the run adds
+  roughly 4–8% wall time on average. These are software Vulkan
+  timings. The Vulkan changes remain in the audit build.
 - Plum Wine's DropShip hull has a face whose projected corners lie
   on a diagonal at SVGA. At XGA they are (542,166), (528,181),
   (520,189) and (538,171), giving a signed doubled area of 10 square pixels
