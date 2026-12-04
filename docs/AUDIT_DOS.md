@@ -820,6 +820,28 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   monotonic depth slots there, the probe covers (546, 245) with 0xd4
   while the DOS ground remains visible at that pixel. Coverage and
   queue membership still need correction for the mixed-material path.
+- The Plum Wine overlap at (546,245) was traced to the terrain tile
+  T_1GPLBC. DOS excludes that tile in the object sphere test at 0x3f500
+  before its faces reach the sort. Removing it from the mixed-material
+  queue restores the ground at the sample. Applying this rejection to
+  the shipped flat-face queue alone leaves all twelve captured RGB
+  viewports byte-identical on both OpenGL and Vulkan.
+- At Cadet Training's 640 × 480 opening view on tick 812, DOS sorts 370
+  faces, including 37 authored scrub sprite triangles. Recording the
+  sprite triangles and accounting for two collinear Mad Dog head faces
+  identifies all 370 port counterparts, with seventeen terrain faces
+  differing by up to three units in their projected camera coordinates.
+  The insertion order still differs. The native scrub tiles are in
+  forward order between two Mad Dog representations and the navpoint
+  models follow the terrain. With the whole captured order applied
+  before the port's depth sort, OpenGL matches 306,584 of 307,200 pixels,
+  gaining 195 matches and losing one against the released flat-face
+  queue. In particular, faces 0x48e980 and 0x48e95c share depth 552,068.
+  DOS draws them in that order, which leaves palette index 0xd0 at
+  (270,205). The port's reconstructed mixed-material queue reverses
+  them and leaves 0xd2. The captured-order run supplies the DOS order
+  only for diagnosis. The renderer still needs to recreate the live
+  ordering when the scene changes.
 - Plum Wine's DropShip hull has a face whose projected corners lie
   on a diagonal at SVGA. At XGA they are (542,166), (528,181),
   (520,189) and (538,171), giving a signed doubled area of 10 square pixels
