@@ -6762,10 +6762,10 @@ static void clist_build(terrain_t *t, const mech3d *w, const int *seq, int nseq)
         if (!c->moving && (c->type == 2 || c->type == 5 || c->type == 7)) {
             c->p0 = t->ncp;
             c->np = clist_append_faces(t, p);
-            if (msim_dos_int && !p->model.extended &&
-                (c->type == 7 || (c->type == 5 && p->model.object_count > 1)))
-                clist_scenery_lods(t, w, c, p);
         }
+        if (msim_dos_int && !c->moving && !p->model.extended &&
+            (c->type == 7 || p->model.object_count > 1))
+            clist_scenery_lods(t, w, c, p);
         t->nco++;
     }
     if (seq && nseq == w->part_count) {   /* list order: the last created first (msim clist_seq; ties keep world order) */
@@ -7540,7 +7540,7 @@ static int32_t dos_scan_segment(const msim *s, int owner, const dos_shot_segment
         } else if (c->type == 2 || c->type == 7) {
             scenery_faces faces = clist_faces(s, t, c, 0);
             /* DOS uses the selected scenery representation for projectiles and convergence. */
-            if (owner == -1 && !projectile && !probe && !s->cam_ok && c->lod_count)
+            if (owner == -1 && !projectile && !probe && !s->cam_ok && c->type == 7 && c->lod_count)
                 faces = (scenery_faces){c->unposed_first, c->unposed_count, 0};
             entry = dos_shot_mesh(s, t, c, g, faces, point, hit_normal);
         } else if (entry == 0) {
