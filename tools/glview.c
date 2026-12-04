@@ -2194,9 +2194,10 @@ static int jolt_step(int32_t now, float off[4])
 {
     int c;
     if (!g_jolt.active) { off[0] = off[1] = off[2] = off[3] = 0.0f; return 0; }
-    g_jolt.acc += (int32_t)lrintf((float)(now - g_jolt.prev) * 0.182f);
+    /* Preserve sub-tick frame times until they add up to a keyframe. */
+    g_jolt.acc += now - g_jolt.prev;
     g_jolt.prev = now;
-    if (g_jolt.acc >= g_jolt.dur[g_jolt.cur]) {
+    if (g_jolt.acc * 0.182f >= g_jolt.dur[g_jolt.cur]) {
         g_jolt.acc = 0;
         if (++g_jolt.cur >= g_jolt.n) { g_jolt.active = 0; off[0] = off[1] = off[2] = off[3] = 0.0f; return 0; }
         jolt_key(g_jolt.cur, now);
@@ -6126,6 +6127,7 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
         g_sim.on_dos_world_sound = obj_sounds;
         g_sim.on_player_down = on_player_down;
         g_sim.on_player_impact = on_player_impact;
+        memset(&g_jolt, 0, sizeof g_jolt);
         memset(&g_dos_jolt, 0, sizeof g_dos_jolt);
         memset(g_jolt_view, 0, sizeof g_jolt_view);
         g_dos_last_cockpit = 0;
@@ -10443,6 +10445,7 @@ int main(int argc, char **argv)
                      * whenever the view is the cockpit, whatever the zoom (user report against DOS 1.1: the frame stays
                      * while zoomed; the port had dropped it from an earlier capture) */
                     int q;
+                    const unsigned fly = mech3d_fly_mask(g_sim.player_unit.loc_gone);
                     if (g_plpit_ok && g_cockpit_frame == 0) {
                         /* back faces culled by vertex winding, as the hardware draws any object (the same test as the
                          * DOS reference fit, 0.60 overlap: the polygon's plane offset from the eye negative): per frame,
@@ -10455,7 +10458,7 @@ int main(int argc, char **argv)
                             const wtb_object *o;
                             mech3d_part pp;
                             int k3, n = 0;
-                            if (!src->model.object_count) continue;
+                            if (!src->model.object_count || mech3d_fly_loc(&g_plpit, q, fly)) continue;
                             const wtb_model *visual = glr_visual_model(r, src);
                             o = &visual->objects[0];
                             /* The single-face leg proxies in the Mad Dog cockpit set are collision geometry. */
@@ -10497,7 +10500,9 @@ int main(int argc, char **argv)
                         if (g_pit_for != g_frame_mech) { build_pit(); g_pit_for = g_frame_mech; }
                         for (k2 = 0; k2 < g_pit_n; k2++)
                             for (q = 0; q < g_pl.part_count; q++)
-                                if (g_pl.parts[q].node == g_pit[k2].node && strcmp(g_pl.parts[q].model_name, g_pit[k2].model_name) == 0) {
+                                if (g_pl.parts[q].node == g_pit[k2].node &&
+                                    strcmp(g_pl.parts[q].model_name, g_pit[k2].model_name) == 0 &&
+                                    !mech3d_fly_loc(&g_pl, q, fly)) {
                                     mech3d_part pp = g_pl.parts[q];
                                     pp.model = g_pit[k2].model;
                                     pp.flat = 0;

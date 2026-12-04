@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.42 (2026-12-04)
+
+- **Ready Rooms.** Play the opening Mech Lab animation once in both Wolf and Jade Falcon Ready Rooms, then switch to the looping clip.
+- **3D cockpit view.** Advance landing jolts using elapsed time at high refresh rates so the cockpit returns to its original aim after a fall. Centre-view works again after landing.
+- **Cockpit damage.** Hide a detached arm from the cockpit model as soon as it breaks off. The separate arm still flies away and remains visible outside the cockpit.
+- **Falcon Trials.** Show the lowest floor's hexagonal outlines in red in Image Enhancement on OpenGL and Vulkan. The normal view retains the blue outlines.
+- **Mech Lab variants.** Customize a stock or existing user variant to create a copy in the next free User Variant slot. Detect existing variants in long install paths and protect them from being overwritten.
+- **Mech Lab weapon selection.** After deleting a weapon, select the weapon at the top of the remaining list. Clear the selection when no weapons remain.
+- **Windows packages.** Build with development switches disabled and check the packaged executables and SDL libraries for debug directories, debug sections and COFF symbol tables.
+
 ## v2.41 (2026-12-03)
 
 - **DOS world rendering.** Draw flat world faces using the original inclusive pixel spans at 320 × 200, 640 × 480 and 1024 × 768 on OpenGL and Vulkan. Use the original object insertion and depth-sort order to resolve overlapping flat faces at equal depth. Skip faces that project to zero height.

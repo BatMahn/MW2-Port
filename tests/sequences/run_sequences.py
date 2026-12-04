@@ -1646,6 +1646,17 @@ def touchdown(c):
 
 
 @sequence
+def enhanced_landing_jolt_at_high_refresh(c):
+    """A landing recovers even when each rendered frame is shorter than half a DOS tick."""
+    r = c.run(secs=4, throttle=0, mission='YELLSCN1', dump='/0.1', env={'MW2_TEST_FPS': '500'},
+              keys=[(3.45, 'kp5')])
+    pitch = [state['campitch'] for state in r.states if 2.3 < state['t'] < 3.3]
+    c(pitch and min(pitch) < -10 and max(pitch) > 1, 'the landing camera pitches down and back up', str(pitch))
+    c(r.at(3.4).get('campitch') == r.at(3.7).get('campitch') == 0,
+      'the cockpit levels out before centre-view and stays level after it')
+
+
+@sequence
 def training_shell_launch(c):
     """the same through the real launch path: the shell's Cadet Training (screen 14, Jade Falcon) launches TNJ1 (TEST ONLY
     MW2_SHELL_TRAIN=1 presses NAV COMPUTER) with MW2_SIM running this glview; the stale USERSTAR.BWD on disk stays
@@ -9844,6 +9855,17 @@ def dos_opening_surface_raster(c):
 
 
 @sequence
+def falcon_trial_hex_grid_enhancement(c):
+    """Hazen Arena's hex grid remains visible with the red world outline in Image Enhancement."""
+    r = c.run(secs=2, throttle=0, mission='CINDSCN1', size='640x480', mech=None, dos_look=True, nostart=True,
+              shots=[(1.8, 'floor')], env={'MW2_CLAN': '1', 'MW2_VISION': '2',
+                                           'MW2_EYE_PITCH': '-55', 'MW2_START': '10000,0,-1600'})
+    red = count_px(r.shots['floor'], lambda red, green, blue: (red == 60) & (green == 0) & (blue == 0),
+                   (85 / 640, 70 / 480, 550 / 640, 320 / 480))
+    c(red > 150, 'the arena floor shows the red hexagon edges', str(red))
+
+
+@sequence
 def fixed_resolution_fits_small_window(c):
     """Fixed-resolution views must retain both sides of the scene in a smaller drawable."""
     for mode, size, dimensions in (('1024x768', '480x360', (480, 360)),
@@ -10425,6 +10447,77 @@ def falcon_ready_room_open_frame(c):
         expected = {(41, 188): (65, 65, 69), (41, 218): (40, 40, 48), (36, 318): (52, 81, 65)}
         actual = {p: tuple(pixels[(p[1] * width + p[0]) * 3:][:3]) for p in expected}
         c(actual == expected, 'the glass stays open on room entry and after Star Config', str(actual))
+
+
+@sequence
+def ready_room_mech_lab_animation(c):
+    """Both Ready Rooms play the opening grid once and then repeat the second clip."""
+    from PIL import Image
+    d = os.path.join(OUT, c.name)
+    game = os.path.join(d, 'game')
+    os.makedirs(game, exist_ok=True)
+    disc = os.path.join(os.path.dirname(GAME.rstrip('/')), 'MECH2')
+    for name, source in (('DATABASE.MW2', disc), ('MW2.PRJ', disc), ('SMK', DISC)):
+        target = os.path.join(game, name)
+        if not os.path.lexists(target):
+            os.symlink(os.path.join(source, name), target)
+    registry = bytearray(1200)
+    for base in (0, 600):
+        struct.pack_into('<5i', registry, base, 1, 1, 1, 0, 0)
+        registry[base + 40:base + 45] = b'Test\0'
+    with open(os.path.join(game, 'MW2REG.CFG'), 'wb') as f:
+        f.write(registry)
+    shell = os.path.join(os.path.dirname(GLVIEW), 'mw2shell')
+    if not os.path.isfile(shell):
+        c.note('mw2shell not built: skipped')
+        return
+    for clan, loop_length, box in ((0, 16, (303, 329, 575, 445)), (1, 14, (277, 341, 549, 441))):
+        images = []
+        for frame in (1, 13, 14, 13 + loop_length):
+            path = os.path.join(d, f'grid-{clan}-{frame}.ppm')
+            env = _shell_env(d, MW2_SHELL_CLAN=clan, MW2_SHELL_SCREEN=11,
+                             MW2_SHELL_FRAMES=frame, MW2_SHELL_SHOT=path)
+            subprocess.run([shell, game], env=env, check=True, capture_output=True, timeout=20 * TSCALE)
+            with Image.open(path) as image:
+                images.append(image.crop(box).tobytes())
+        c(images[0] != images[1] and images[1] != images[2] and images[1] == images[3],
+          f'clan {clan}: opening transitions to a moving, repeating Mech Lab grid')
+
+
+@sequence
+def lab_creates_numbered_copies_and_moves_weapon_selection(c):
+    """Customizing a stock or custom loadout saves a new file, and Delete Weapon selects the top remaining row."""
+    d = os.path.join(OUT, c.name)
+    game = os.path.join(d, 'game-data-with-a-long-absolute-path', 'install')
+    mek_dir = os.path.join(game, 'mek')
+    os.makedirs(mek_dir, exist_ok=True)
+    disc = os.path.join(os.path.dirname(GAME.rstrip('/')), 'MECH2')
+    for name, source in (('DATABASE.MW2', disc), ('MW2.PRJ', disc), ('SMK', DISC)):
+        target = os.path.join(game, name)
+        if not os.path.lexists(target):
+            os.symlink(os.path.join(source, name), target)
+    shell = os.path.join(os.path.dirname(GLVIEW), 'mw2shell')
+    if not os.path.isfile(shell):
+        c.note('mw2shell not built: skipped')
+        return
+    previous = {}
+    for number, (source, clicks) in enumerate((
+            ('mdg00std', '65,429'), ('mdg00std', '65,429'),
+            ('mdg00usr', '229,101;230,223;230,223;65,429'))):
+        env = _shell_env(d, MW2_SHELL_LAB_EDIT=source, MW2_SHELL_FRAMES=5, MW2_LAB_PAGE=7,
+                         MW2_LAB_CLICKS=clicks, MW2_SHELL_SHOT=os.path.join(d, f'lab-{number}.ppm'))
+        subprocess.run([shell, game], env=env, check=True, capture_output=True, timeout=20 * TSCALE)
+        for path, data in previous.items():
+            with open(path, 'rb') as f:
+                c(f.read() == data, f'{os.path.basename(path)} is preserved when customizing {source}')
+        variant = os.path.join(mek_dir, f'mdg{number:02d}usr.mek')
+        if not c(os.path.isfile(variant), f'customizing {source} creates User Variant #{number + 1}'):
+            return
+        with open(variant, 'rb') as f:
+            previous[variant] = f.read()
+    source, _, copy = previous.values()
+    c(struct.unpack_from('<I', copy, 16)[0] == struct.unpack_from('<I', source, 16)[0] - 2,
+      'a second Delete Weapon click removes the newly selected top weapon')
 
 
 @sequence
