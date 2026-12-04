@@ -2044,7 +2044,7 @@ static void aim_trace(const msim *s, const msim_shot *sh, const char *what, cons
 static int missile_fx(int weapon) { int v = combat_weapon_visual(weapon); return v >= 0 && ((v & 0xff) == 3 || (v & 0xff) == 4); }
 /* effect types whose live effect damages the units round it (0x1025b180: +0x18 of the 0x1025b168 rows) */
 static const unsigned char AREA_TYPE[32] = {0,0,0,1, 1,0,1,1, 0,0,0,0, 1,1,0,0, 0,1,0,1, 1,1,1,0, 0,0,0,0, 0,0,0,0};
-static void blow_off_unit(msim *s, int unit);
+static void blow_off_unit(msim *s, int unit, int keep_pose);
 static mech3d *player_hull(msim *s);
 static unsigned char pose_collision_lod(msim *s, int slot, unsigned char repr, const char *skel, const mech3d *base);
 static void effect(msim *s, int type, const float p[3], int chunks)
@@ -2126,7 +2126,7 @@ static void units_in_radius(msim *s, const float pos[3], float r, float base)
         /* the head: half (3Dfx 0x10046700: / DAT_102485f8 = 2.0); a quarter in DOS (MW2.EXE 0x517c0: 0x26270(iVar4 >> 2, 1)) */
         combat_damage_at(cu, msim_dos_int ? d / 4.0f : d / 2.0f, 1, &s->rng);
         for (int l = 2; l <= 8; l++) combat_damage_at(cu, d, l, &s->rng);
-        if (msim_dos_int) blow_off_unit(s, u);
+        if (msim_dos_int) blow_off_unit(s, u, 0);
     }
 }
 static void part_vertex(const mech3d_part *p, const wtb_vertex *v, float out[3]);
@@ -2316,14 +2316,14 @@ static void dos_blow_off_remaining(msim *s, int unit, const mech3d *model, unsig
         blow_off_part(s, unit, model, q, mask, old);
 }
 
-static void blow_off(msim *s, int unit, unsigned mask, unsigned old)
+static void blow_off(msim *s, int unit, unsigned mask, unsigned old, int keep_pose)
 {
     const mech3d *m = unit < 0 ? &s->pl_mech : &s->actors[unit].mech;
     if (msim_dos_int) {
         /* 0x1e850 detaches the live shape, including the player's cockpit arm meshes. */
         m = unit < 0 ? player_hull(s) : msim_unit_hull(s, unit);
     }
-    if (msim_dos_int && unit >= 0 && (mask & ~old)) {
+    if (msim_dos_int && unit >= 0 && (mask & ~old) && !keep_pose) {
         /* Movement has already updated the root and servos. Keep the current
          * local animation keys and detach from their new world transform. */
         mech3d *mech = &s->actors[unit].mech;
@@ -2358,7 +2358,7 @@ static void blow_off(msim *s, int unit, unsigned mask, unsigned old)
     for (int q = 0; q < m->part_count && s->debris_count < MSIM_MAX_DEBRIS; q++)
         blow_off_part(s, unit, m, q, mask, old);
 }
-static void blow_off_unit(msim *s, int unit)
+static void blow_off_unit(msim *s, int unit, int keep_pose)
 {
     if (!s->fly_seen || (unit >= 0 && !s->armed[unit])) return;
     const combat_unit *cu = unit < 0 ? &s->player_unit : &s->units[unit];
@@ -2366,14 +2366,14 @@ static void blow_off_unit(msim *s, int unit)
     const unsigned mask = mech3d_fly_mask(cu->loc_gone);
     unsigned *seen = &s->fly_seen[unit + 1];
     if (mask != *seen) {
-        blow_off(s, unit, mask, *seen);
+        blow_off(s, unit, mask, *seen, keep_pose);
         *seen = mask;
     }
 }
 
 static void blow_offs(msim *s)
 {
-    for (int u = -1; u < s->actor_count; u++) blow_off_unit(s, u);
+    for (int u = -1; u < s->actor_count; u++) blow_off_unit(s, u, 0);
 }
 
 static void dos_debris_centre(const msim_debris *d, int32_t centre[3])
@@ -3296,6 +3296,9 @@ static void actor_move(msim *s, int i, float dt, int dos_ticks, int starting, in
                                 bearing = (float)(normal_yaw - heading - twist) / 65536.0f;
                             } else bearing = atan2f(-wn[0], -wn[2]) * 57.29578f - (ac->mech.heading + m->twist);
                             combat_collision(&s->units[i], sp3, wn[1], bearing, &s->rng);
+                            /* 0x209f0 detaches a damaged location while the
+                             * collision still uses the last placed hull. */
+                            if (msim_dos_int) blow_off_unit(s, i, 1);
                         }
                         msim_impact_damage(s, i, sp3);
                     }
@@ -5686,7 +5689,7 @@ static void dos_player_aim_step(msim *s, player_aim_line *line, int first_frame)
     /* The animation tasks run before movement. Collision damage at 0x20a29
      * detaches limbs from that pose at the previous root. */
     dos_pose_player_before_controller(s, first_frame);
-    blow_off_unit(s, -1);
+    blow_off_unit(s, -1, 0);
     if (s->player_unit.destroyed || !s->player_aim_free) {
         player_combat_pose(s);
         return;
@@ -6092,7 +6095,7 @@ static void projectile_step(msim *s, float ticks, int dos_ticks)
             }
             /* DOS 0x25740 detaches destroyed locations in the damage call,
              * before the impact effect can reserve its own body slots. */
-            if (msim_dos_int) blow_off_unit(s, hit_unit);
+            if (msim_dos_int) blow_off_unit(s, hit_unit, 0);
             s->hits++;
             if (hit_unit >= 0) {   /* career counters (MW2CAR.CFG) */
                 /* each counter is a triple: enemy, neutral, friendly (engine 0x102441d5 / d7 / d9) */
