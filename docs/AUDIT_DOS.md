@@ -2248,6 +2248,9 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   check uses the integer distance estimate instead of Euclidean distance.
 - `0x25740` detaches destroyed locations during the damage call. The port now creates those
   bodies before allocating an impact's effects or moving on to the next splash recipient.
+  A skeleton can identify its root as its own parent. The detachment walk no longer revisits
+  that root as a sibling of its child. This fixes the stack overflows in the headless
+  Iron Piston and Jills of Duty runs. Both finish with zero fallbacks under the sanitizers.
 - The animation task sets the slow-drive flag before movement. The unit controller reads it at
   `0x27f1a`, after movement, and sets the servo period to 91 ticks. Applying it during the
   animation task slowed a unit one movement update early. The Bronze Anvil and Umber Wall

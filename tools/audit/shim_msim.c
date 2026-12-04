@@ -851,10 +851,13 @@ int shim_dos_detached_pose(const int32_t origin[3], int32_t out[5])
     s.actors = &actor;
     s.planet.gravity_g = 1.0f;
     mech->parts = &limb;
-    mech->part_count = mech->skel_count = 1;
-    mech->skel_index[0] = 1;
-    mech->skel_parent[0] = -1;
-    mech->skel_offset[0][2] = 200;
+    mech->part_count = 1;
+    mech->skel_count = 2;
+    mech->skel_index[0] = 0;
+    mech->skel_parent[0] = 0;
+    mech->skel_index[1] = 1;
+    mech->skel_parent[1] = 0;
+    mech->skel_offset[1][2] = 200;
     int saved = mech3d_dos_hips;
     mech3d_dos_hips = 1;
     mech3d_pose(mech, NULL, 0);
