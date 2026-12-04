@@ -618,13 +618,31 @@ static void end_manoeuvre(ai_mind *m, int *flank_slots)
     m->man_phase = 0;
 }
 
-void ai_dos_after_fire(ai_mind *m, int *flank_slots)
+static void unarmed_response(ai_mind *m, const ai_view *v, int can_jump)
 {
-    if (!m->dos_jump_followup) return;
-    m->dos_jump_followup = 0;
-    if (ai_rand(m, 4) == 0) {
-        m->forced_man = 5;
-        if (m->man == 9) end_manoeuvre(m, flank_slots);
+    if (ai_rand(m, 4) != 0 && can_jump) {
+        m->forced_man = 4;
+        m->queue5 = 1;
+    } else {
+        m->forced_man = ai_rand(m, 2) == 0 ? -2 : 6;
+        /* DOS 0x2c72f sets the charge permission only for class 1 and pilot level 1. */
+        if (v->pilot_level >= 2 || (ai_dos_int && m->cls != 1)) m->forced_man = -2;
+    }
+}
+
+void ai_dos_after_fire(ai_mind *m, const ai_view *v)
+{
+    if (m->dos_jump_followup) {
+        m->dos_jump_followup = 0;
+        if (ai_rand(m, 4) == 0) {
+            m->forced_man = 5;
+            if (m->man == 9) end_manoeuvre(m, v->flank_slots);
+        }
+    }
+    if (m->dos_unarmed_response) {
+        unarmed_response(m, v, m->dos_unarmed_response == 2);
+        m->dos_unarmed_response = 0;
+        if (m->man >= 0) end_manoeuvre(m, v->flank_slots);
     }
 }
 
@@ -906,13 +924,10 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R,
      * (0: 10 under 45 m) is replaced - +0x174 is not tested */
     jumping = m->man == 4 || m->man == 5 || m->man == 9 || m->man == 11;   /* +0x196 */
     if (v->moving && v->out_of_weapons && !jumping && m->man != 6 && m->state != AI_FLEE) {
-        if (ai_rand(m, 4) != 0 && m->prev_man != 5 && jets_ok(v, 40.0f)) { m->forced_man = 4; m->queue5 = 1; }   /* +0x184 = 1 */
-        else {
-            unsigned r2 = ai_rand(m, 2);
-            m->forced_man = r2 == 0 ? -2 : 6;
-            /* DOS 0x2c72f sets the charge permission only for class 1 and pilot level 1. */
-            if (v->pilot_level >= 2 || (ai_dos_int && m->cls != 1)) m->forced_man = -2;
-        }
+        const int can_jump = m->prev_man != 5 && jets_ok(v, 40.0f);
+        /* DOS 0x2c4d0 decides how to leave after the manoeuvre's fire check. */
+        if (ai_dos_int) m->dos_unarmed_response = can_jump ? 2 : 1;
+        else unarmed_response(m, v, can_jump);
     }
     if (ai_dos_int) { if (m->cls == 1 && v->contact && !m->reverse && !m->jump_man && m->man != 10) done = 1; }   /* DOS 0x2c587 -> 0x2e820: class 1 only */
     else if (v->contact && !m->reverse && !jumping && m->man != 10) done = 1;   /* 0x10020e00 */

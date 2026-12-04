@@ -1886,6 +1886,12 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   firing sequence. All 14,501 draws match in the 245-second replay at
   14 ticks per update. The separate 120-second schedule with 19-tick
   updates after startup matches all 4,123 draws.
+  Extending the 19-tick schedule at 320 × 200 exposed a false contact with
+  the road's `S_BRADRD` sphere on tick 24787. DOS compares the whole-centimetre
+  octagonal distance with the sum of the radii (0x20634). The Euclidean distance
+  put the Summoner inside the sphere and ended its flank manoeuvre early.
+  The original road crossing and subsequent controller decisions now match
+  all 12,007 draws in the 245-second capture.
   A retry of native `MAR2SCN1` yielded a matching capture through tick 3830,
   where the DOS run hits invalid memory accesses. The fixture has an empty
   EN01STAR.BWD even though the scene targets that star. An earlier abort
@@ -2125,7 +2131,10 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   wreck matches all three recorded launch positions and velocities. Removing
   the early bounce on tick 61740 carries the match through all 15,406 draws in
   the 410-second SVGA capture.
-  The separate replay at 19 ticks matches through its 120-second endpoint.
+  At 320 × 200 with 19-tick updates after startup, the gunship finishes its
+  firing check before rolling to leave the attack after it loses its weapons
+  (0x2e892 then 0x2c51f and 0x2c55c). Preserving that order on tick 54560
+  matches all 12,343 draws through the end of the alternate capture.
 - **Bronze Anvil Gauss mount.** Ground vehicles also use convergence pitch at their
   weapon joint (0x276a9) and half the aim pitch at the sight pivot (0x27710). This puts
   the Wolf Tank's Gauss launch at (−20903, 346, 285) on tick 1960 and brings the impact

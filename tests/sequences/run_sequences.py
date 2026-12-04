@@ -10672,7 +10672,7 @@ def bone_machine_native_turret_targeting(c):
 @sequence
 def bone_machine_native_avoidance_and_reserves(c):
     """The Summoner takes the DOS turn and the Wolf reserves follow their nav order."""
-    end = 21158
+    end = 24825
     ticks = [*range(168, 3108, 14), *range(3108, end + 1, 19)]
     run = c.run(secs=end / 182 + 0.01, throttle=0, mission='FUCHSCN1', dos_look=True,
                 mech='maddog/mdg00std', size='320x200', dump='/0.001',
@@ -10683,6 +10683,10 @@ def bone_machine_native_avoidance_and_reserves(c):
     x, z, heading = (state.get(k, 0) for k in ('w_x', 'w_z', 'w_hd'))
     c(abs(x + 9693) <= 2 and abs(z - 12206) <= 2 and abs(heading % 360 - 164.3) < 0.2,
       'the Summoner turns right around the firebase obstruction', str((x, z, heading)))
+    expected = {24768: (-4205, -5437), 24787: (-4154, -5520), 24806: (-4109, -5606)}
+    actual = {tick: (s.get('w_x'), s.get('w_z')) for s in run.states
+              if (tick := s['now'] * 182 // 1000) in expected}
+    c(actual == expected, 'the Summoner crosses the road at the recorded DOS positions', str(actual))
     c(not re.search(r'^group_assign .* table 3 ', run.out, re.M),
       'the Wolf Nova star receives no sighting on the turret while powering up')
 

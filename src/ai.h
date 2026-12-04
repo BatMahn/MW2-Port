@@ -154,6 +154,7 @@ struct ai_mind {
     int   dos_next_fire;     /* absolute deadline at object +0x156 (DOS 0x2e860) */
     int   dos_fire_at_waypoint; /* the circling route was rebuilt this update */
     int   dos_jump_followup;   /* roll for manoeuvre 5 after weapon selection */
+    int   dos_unarmed_response; /* after firing, 1 can retreat or charge, 2 can also jump */
     float dos_fire_point[3];    /* snapshot before steering can advance the route */
     float weave, weave_ticks;/* attack manoeuvre 3 */
     int   man, prev_man, forced_man;   /* attack manoeuvre (engine +0x170 / +0x172 / +0x174), -1 none */
@@ -255,6 +256,6 @@ extern int ai_dos_int;
 float ai_nav_turn(float err);
 /* one AI step: evaluate the current state's rules, then move per state. dt in seconds. */
 void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int dos_ticks);
-void ai_dos_after_fire(ai_mind *m, int *flank_slots);
+void ai_dos_after_fire(ai_mind *m, const ai_view *v);
 
 #endif

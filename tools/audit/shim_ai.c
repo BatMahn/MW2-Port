@@ -32,7 +32,7 @@ int shim_dos_fire_deadline(int now, int ticks, int deadline, int target, int *dr
     return m.dos_next_fire;
 }
 
-void shim_dos_empty_weapons(int cls, int level, int jets, unsigned first, unsigned second, int out[3])
+void shim_dos_empty_weapons(int cls, int level, int jets, unsigned first, unsigned second, int out[4])
 {
     struct ammo_rolls rolls = {{first, second}, 0};
     ai_mind m = {.cls = cls, .state = AI_ATTACK, .man = 0, .prev_man = -1, .forced_man = -1,
@@ -42,6 +42,8 @@ void shim_dos_empty_weapons(int cls, int level, int jets, unsigned first, unsign
     float range = 0, dist = 0, weave = 0;
     int avoiding = 0;
     attack_manoeuvre(&m, &view, 6, &range, &dist, &weave, &avoiding);
+    out[3] = rolls.used;
+    ai_dos_after_fire(&m, &view);
     out[0] = m.forced_man;
     out[1] = m.queue5;
     out[2] = rolls.used;

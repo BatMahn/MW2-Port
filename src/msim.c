@@ -1832,6 +1832,8 @@ static void dos_ai_weapon_step(msim *s, int i, float dt, int ticks, int starting
 static float drive_servo(float cur, float tgt, float T, float ticks);
 static void dos_convergence_point(const float eye[3], const float dir[3], int32_t range, float point[3]);
 static int32_t approx_len3_dos(int32_t a, int32_t b, int32_t c);
+static int32_t dos_contact_delta(const float p[3], const float q[3], int32_t d[3]);
+static void contact_normal(const float p[3], const float q[3], float d, float n[3]);
 static int dos_contact_enabled(const combat_unit *mover);
 static int can_move(const msim *s, float x0, float z0, float x, float z, float y, float dy, float h, float r,
                     int npc);
@@ -4135,7 +4137,7 @@ void msim_step(msim *s, int32_t dt_ms)
         }
         if (msim_dos_int) {
             dos_ai_fire_decision(s, i, &v, enemy_who);
-            ai_dos_after_fire(m, v.flank_slots);
+            ai_dos_after_fire(m, &v);
             dos_ai_weapon_step(s, i, dt, dos_ticks, starting);
             /* DOS 0x27f1a samples the key's drive flag after this frame's move. */
             if (s->anim_pl && s->anim_pl[i].dos_drive_slow) m->drive_slow = 1;
@@ -7711,7 +7713,14 @@ static int sphere_push(const msim *s, const float start[3], const float c[3], fl
         if (o->type != 6 || !cobj_now(s, o, box, sph)) continue;
         if (t->thing_of && o->part < t->nparts && t->thing_of[o->part] >= 0 && s->bld[t->thing_of[o->part]].hp <= 0) continue;
         d[0] = c[0] - sph[0]; d[1] = c[1] - sph[1]; d[2] = c[2] - sph[2];
-        dl = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]); rr = R + sph[3];
+        if (msim_dos_int) {
+            int32_t delta[3];
+            dl = (float)dos_contact_delta(c, sph, delta);
+            rr = (float)((int32_t)R + (int32_t)sph[3]);
+        } else {
+            dl = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            rr = R + sph[3];
+        }
         if (!(dl < rr)) continue;
         const mech3d_part *part = &s->world->parts[o->part];
         if ((part->objtype & 0xf0) == 0x50) return 0;
@@ -7721,9 +7730,18 @@ static int sphere_push(const msim *s, const float start[3], const float c[3], fl
             float dx = start[0] - sph[0], dy = start[1] - sph[1], dz = start[2] - sph[2];
             if (dx * dx + dy * dy + dz * dz < sph[3] * sph[3]) continue;
         }
-        if (dl < 1e-7f) { n[0] = 0; n[1] = 0; n[2] = 1.0f; }
-        else { n[0] = d[0] / dl; n[1] = d[1] / dl; n[2] = d[2] / dl; }
-        out[0] = sph[0] + n[0] * rr; out[1] = sph[1] + n[1] * rr; out[2] = sph[2] + n[2] * rr;
+        if (msim_dos_int) {
+            /* 0x20776 projects onto the sphere in whole centimetres. */
+            contact_normal(c, sph, dl, n);
+            for (int axis = 0; axis < 3; axis++) {
+                const int32_t normal = (int32_t)lrintf(n[axis] * 65536.0f);
+                out[axis] = (float)((int32_t)lrintf(sph[axis]) + dos_projectile_mul(normal, (int32_t)rr));
+            }
+        } else {
+            if (dl < 1e-7f) { n[0] = 0; n[1] = 0; n[2] = 1.0f; }
+            else for (int axis = 0; axis < 3; axis++) n[axis] = d[axis] / dl;
+            for (int axis = 0; axis < 3; axis++) out[axis] = sph[axis] + n[axis] * rr;
+        }
         *ci = k;
         return 1;
     }
@@ -8464,7 +8482,13 @@ static int world_impact3(const msim *s, msim *movement, float x0, float z0, floa
         raw[2] = dos_vel ? dos_vel[1] : (int32_t)lrintf((cs * *speed - sn * side) * (65536.0f / 182.0f));
         v = approx_len3_dos(raw[0], raw[1], raw[2]) / 65536.0f;
     }
-    if (kind == 2) {
+    if (kind == 2 && msim_dos_int) {
+        bx = g_push[0]; by = g_push[1] - H; bz = g_push[2];
+        /* 0x2080a negates the speed before the signed threshold check.
+         * The normal is scaled by the resulting 16.16 value of -4. */
+        for (k = 0; k < 3; k++)
+            vel[k] = dos_projectile_mul((int32_t)lrintf(n[k] * 65536.0f), -4) / 65536.0f;
+    } else if (kind == 2) {
         float m = v * 0.25f, kk = m > 8.0f ? -0.5f : 0.5f;
         bx = g_push[0]; by = *dy == 0.0f ? y : g_push[1] - H; bz = g_push[2];
         for (k = 0; k < 3; k++) vel[k] = n[k] * m * kk;

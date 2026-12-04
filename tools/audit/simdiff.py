@@ -2430,7 +2430,7 @@ def dos_empty_weapons_manoeuvre(rep, rnd, n):
     e.w32(ctrl + 0x88, 1)
     e.stub(0x2e240, ret=1)
     shim = lib('ai').shim_dos_empty_weapons
-    out = (ctypes.c_int * 3)()
+    out = (ctypes.c_int * 4)()
     frame = mw2emu.STACK_TOP - 0x800
     e.w32(frame - 8, ctrl)
     for cls in (1, 2, 4, 5, 8):
@@ -2448,7 +2448,7 @@ def dos_empty_weapons_manoeuvre(rep, rnd, n):
                 rolls = [first, second]
                 e.stub(RAND, lambda em: rolls.pop(0) % em.reg('eax'))
                 e.run(0x2c4d0, 0x2c587, esi=unit, ebp=frame)
-                native = [e.rs32(unit + 0x16e), e.r32(unit + 0x17e), 2 - len(rolls)]
+                native = [e.rs32(unit + 0x16e), e.r32(unit + 0x17e), 2 - len(rolls), 0]
                 shim(cls, level, jets, first, second, out)
                 rep.check(native == list(out), 'class %d level %d jets %d rolls %s: DOS %s port %s' %
                           (cls, level, jets, (first, second), native, list(out)))
