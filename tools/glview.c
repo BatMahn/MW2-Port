@@ -6508,6 +6508,7 @@ static int load(glr *r, SDL_Window *win, prj_archive *ma, prj_archive *ta, int a
         for (int i = 0; i < g_sim.clist_seq_n; i++) {
             const int sequence = g_sim.clist_seq[i];
             if (sequence) g_mech.parts[i].dos_scene_order = g_mech.part_count + sequence;
+            if (g_mech.parts[i].scrg) g_mech.parts[i].dos_draw_sequence = g_sim.clist_next;
         }
     }
     if (g_world && g_sim_ok && (g_sim.bld_count > 0 || g_sim.paths || (ati == 3 && g_sim.clist_seq_n))) {

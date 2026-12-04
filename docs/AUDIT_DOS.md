@@ -957,9 +957,22 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   4,048 exact pixels with no losses across the stationary set
   and 2,226 with no losses across the moving set, compared with
   the unranked port captures. In three lavapipe replay pairs,
-  enabling the rank and span paths throughout the run adds
+  enabling the rank and span paths throughout the run added
   roughly 4–8% wall time on average. These are software Vulkan
-  timings. The Vulkan changes remain in the audit build.
+  timings.
+- The SDL GPU renderer now uses ranked world depths at the three
+  original DOS raster sizes with original DOS shading. It takes
+  the scrub root from the SCRG record and keeps clipped textured
+  spans within their original coverage. Using the production path
+  repeats the 4,048 stationary and 2,226 moving-view gains, with no
+  exact pixel losses against the unranked renderer. Four additional
+  captures with OBJECT or TERRAIN textures disabled gain 838 exact
+  pixels with no losses. The corresponding OpenGL 1.2 captures
+  match the prior renderer byte for byte with the same replay setup.
+  The Falcon Trial XGA regression checks the textured edge and the
+  neighbouring shaded triangle on both backends. The DOS opening,
+  camera inset, effects and Bone Machine checks pass on Vulkan
+  with the production queue active.
 - Plum Wine's DropShip hull has a face whose projected corners lie
   on a diagonal at SVGA. At XGA they are (542,166), (528,181),
   (520,189) and (538,171), giving a signed doubled area of 10 square pixels

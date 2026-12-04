@@ -26,6 +26,10 @@ uint dos_word_div(uvec2 numerator, uint divisor) {
   return estimate - adjust;
 }
 
+// Packed into the negative corner count, above the texture mode bits.
+const int DOS_TEXTURE_BOUNDS = 32;
+const int DOS_TEXTURE_MODE_MASK = 24;
+
 struct dos_texture_vertex {
   ivec2 xy;
   ivec3 uvq;
@@ -153,6 +157,26 @@ void dos_texture_corners(int vertex, int material) {
   if (count >= 4) v_sphere_bits = dos_pack_texture(poly[3]);
   if (count >= 5) v_i0 = dos_pack_texture(poly[4]);
   if (count == 6) v_dos_extra = dos_pack_texture(poly[5]);
+
+  if (a_tic.w != 1.0) return;
+  v_cockpit_count -= DOS_TEXTURE_BOUNDS;
+  if (triangle != start) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+  // The fragment shader supplies the DOS scanline coverage. Give the first
+  // fan triangle enough area to include every pixel in the projected bounds.
+  ivec2 low = poly[0].xy, high = low;
+  for (int i = 1; i < count; i++) {
+    low = min(low, poly[i].xy);
+    high = max(high, poly[i].xy);
+  }
+  vec2 pixel = vec2(low), extent = vec2(high - low + 1);
+  int corner = vertex - start;
+  if (corner == 1) pixel.x += 2.0 * extent.x;
+  if (corner == 2) pixel.y += 2.0 * extent.y;
+  vec2 screen = pixel / u_vp * 2.0 - 1.0;
+  gl_Position = vec4(screen.x, -screen.y, a_tic.x, 1.0);
 }
 #else
 dos_texture_vertex dos_unpack_texture(ivec4 packed_point) {
@@ -213,8 +237,9 @@ bool dos_texture_uv(out vec2 uv) {
   int start = left.x >> 16, width = (right.x >> 16) - start + 1, x = pixel.x - start;
   if (x < 0 || x >= width || min(left.w, right.w) <= 0) return false;
 
-  if (v_cockpit_count <= -8) {
-    int divisor = v_cockpit_count <= -16 ? max(width - 1, 1) : width;
+  int mode = (-v_cockpit_count) & DOS_TEXTURE_MODE_MASK;
+  if (mode != 0) {
+    int divisor = mode == 16 ? max(width - 1, 1) : width;
     ivec2 coordinate = left.yz + x * ((right.yz - left.yz) / divisor) + 0x8000;
     uv = vec2(coordinate >> 16) + 0.5;
     return true;
