@@ -2572,17 +2572,18 @@ typedef struct {
 /* a part's vertex in the world (as msim's part_vertex) */
 static void sat_vertex(const mech3d_part *p, const wtb_vertex *v, float out[3])
 {
-    const float y = (float)(g_tex_kind == 3 ? wtb_dos_vertex_y(v) : v->y);
+    const int dos = g_tex_kind == 3;
+    const float x = (float)wtb_vertex_x(v, dos), y = (float)wtb_vertex_y(v, dos), z = (float)wtb_vertex_z(v, dos);
     if (p->has_rot) {
         const float *R = p->rot;
-        out[0] = R[0] * v->x + R[1] * y + R[2] * v->z + (float)p->pos[0];
-        out[1] = R[3] * v->x + R[4] * y + R[5] * v->z + (float)p->pos[1];
-        out[2] = R[6] * v->x + R[7] * y + R[8] * v->z + (float)p->pos[2];
+        out[0] = R[0] * x + R[1] * y + R[2] * z + (float)p->pos[0];
+        out[1] = R[3] * x + R[4] * y + R[5] * z + (float)p->pos[1];
+        out[2] = R[6] * x + R[7] * y + R[8] * z + (float)p->pos[2];
     } else {
         float c = cosf(p->yaw * 3.14159265f / 180.0f), sn = sinf(p->yaw * 3.14159265f / 180.0f);
-        out[0] = c * v->x + sn * v->z + (float)p->pos[0];
+        out[0] = c * x + sn * z + (float)p->pos[0];
         out[1] = y + (float)p->pos[1];
-        out[2] = -sn * v->x + c * v->z + (float)p->pos[2];
+        out[2] = -sn * x + c * z + (float)p->pos[2];
     }
 }
 static const mech3d *sat_src(int k)   /* -2 the world, -1 the player's mech, else unit k */
@@ -2598,9 +2599,9 @@ static const wtb_object *sat_dos_scenery(const mech3d_part *part, int range)
     const wtb_object *first = &model->objects[0];
     if (model->extended || model->object_count < 2 || first->vert_count <= 0) return first;
     if (wtb_dos_lod_distance(first) <= 0) return first;
-    int32_t low = wtb_dos_vertex_y(&first->verts[0]), high = low;
+    int32_t low = wtb_vertex_y(&first->verts[0], 1), high = low;
     for (int i = 1; i < first->vert_count; i++) {
-        const int32_t y = wtb_dos_vertex_y(&first->verts[i]);
+        const int32_t y = wtb_vertex_y(&first->verts[i], 1);
         if (y < low) low = y;
         if (y > high) high = y;
     }
@@ -5971,7 +5972,7 @@ static void carried_attachments(int q, mech3d_part *cp, const float eye[3])
             C[q].grp[k] = (signed char)id[a];
             {
                 const wtb_vertex *v = &o->verts[k];
-                const float wv[3] = {(float)v->x, (float)(dos ? wtb_dos_vertex_y(v) : v->y), (float)v->z};
+                const float wv[3] = {(float)wtb_vertex_x(v, dos), (float)wtb_vertex_y(v, dos), (float)wtb_vertex_z(v, dos)};
                 for (c = 0; c < 3; c++) { if (wv[c] < mn[id[a]][c]) mn[id[a]][c] = wv[c]; if (wv[c] > mx[id[a]][c]) mx[id[a]][c] = wv[c]; }
             }
         }
@@ -6003,8 +6004,8 @@ static void carried_attachments(int q, mech3d_part *cp, const float eye[3])
                 float wv[3], d[3], l, f, lv[3];
                 if (C[q].grp[k] != g) continue;
                 const wtb_vertex *v = &o->verts[k];
-                const float y = (float)(dos ? wtb_dos_vertex_y(v) : v->y);
-                for (e = 0; e < 3; e++) wv[e] = R[e * 3] * (float)v->x + R[e * 3 + 1] * y + R[e * 3 + 2] * (float)v->z + (float)cp->pos[e];
+                const float x = (float)wtb_vertex_x(v, dos), y = (float)wtb_vertex_y(v, dos), z = (float)wtb_vertex_z(v, dos);
+                for (e = 0; e < 3; e++) wv[e] = R[e * 3] * x + R[e * 3 + 1] * y + R[e * 3 + 2] * z + (float)cp->pos[e];
                 for (e = 0; e < 3; e++) d[e] = wv[e] - eye[e];
                 l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
                 if (l < 2.0f * pull) continue;
@@ -6012,7 +6013,7 @@ static void carried_attachments(int q, mech3d_part *cp, const float eye[3])
                 for (e = 0; e < 3; e++) d[e] = eye[e] + d[e] * f - (float)cp->pos[e];
                 for (e = 0; e < 3; e++) lv[e] = R[e] * d[0] + R[3 + e] * d[1] + R[6 + e] * d[2];   /* R transposed (a rotation) */
                 C[q].buf[k].x = (int32_t)lrintf(lv[0]); C[q].buf[k].y = (int32_t)lrintf(lv[1]); C[q].buf[k].z = (int32_t)lrintf(lv[2]);
-                if (dos) C[q].buf[k].road_lift = 0;
+                if (dos) memset(C[q].buf[k].depth_offset, 0, sizeof C[q].buf[k].depth_offset);
                 any = 1;
             }
         }

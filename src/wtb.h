@@ -44,12 +44,22 @@ typedef struct {
     int32_t  x, y, z;
     uint16_t a, b;         /* DOS: unknown; 3D editions: texel u, v */
     float    normal[3];    /* 3D editions only (smooth shading) */
-    uint8_t  road_lift;    /* added to y for the depth-buffered road clearance */
+    int8_t   depth_offset[3];  /* clearance added by the depth-buffered vehicle renderer */
 } wtb_vertex;
 
-static inline int32_t wtb_dos_vertex_y(const wtb_vertex *vertex)
+static inline int32_t wtb_vertex_x(const wtb_vertex *vertex, int dos)
 {
-    return vertex->y - vertex->road_lift;
+    return vertex->x - (dos ? vertex->depth_offset[0] : 0);
+}
+
+static inline int32_t wtb_vertex_y(const wtb_vertex *vertex, int dos)
+{
+    return vertex->y - (dos ? vertex->depth_offset[1] : 0);
+}
+
+static inline int32_t wtb_vertex_z(const wtb_vertex *vertex, int dos)
+{
+    return vertex->z - (dos ? vertex->depth_offset[2] : 0);
 }
 
 typedef struct {

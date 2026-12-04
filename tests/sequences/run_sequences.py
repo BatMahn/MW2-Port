@@ -9841,6 +9841,8 @@ def dos_opening_surface_raster(c):
         ('PLUMSCN1', '1', '640x480', ((466, 258, (40, 44, 8)), (413, 246, (40, 32, 8)))),
         ('CINDSCN1', '1', '640x480', ((356, 275, (8, 12, 12)), (267, 275, (12, 16, 20)))),
         ('TEALSCN1', '0', '640x480', ((217, 232, (255, 203, 130)), (195, 224, (219, 105, 40)))),
+        # The gunship rotors are coplanar in DOS and use both transparent and opaque texels.
+        ('BRONSCN1', '1', '640x480', ((60, 39, (81, 117, 117)), (283, 18, (28, 28, 28)), (528, 193, (28, 28, 28)))),
         # XGA catches both the textured span edge and its overlap with the shaded terrain.
         ('CINDSCN1', '1', '1024x768', ((349, 388, (12, 16, 20)), (665, 388, (12, 16, 20)),
                                     (355, 389, (4, 4, 8)), (665, 265, (4, 4, 8)), (560, 264, (0, 0, 0)))),
