@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add project metadata for recomp.board with the port's release status, platforms, and game data requirements.
+
 ## v2.44 (2026-12-04)
 
 - **Bone Machine.** Keep fixed turrets on their gun servos and aim at the original vehicle bounds. The Summoner uses the DOS sphere-contact calculation when it crosses the road by the firebase, so a false collision no longer interrupts its flanking manoeuvre.

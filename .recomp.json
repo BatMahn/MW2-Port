@@ -1,0 +1,18 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "MechWarrior 2: 31st Century Combat",
+  "wikidata": "Q2734410",
+  "project": "MW2-Port",
+  "system": ["PC (DOS)", "PC (Windows)"],
+  "type": "port",
+  "status": "released",
+  "targets": ["Windows", "Linux", "macOS"],
+  "approach": "Native reimplementation based on the original DOS executables and Windows 3D editions' combat DLLs.",
+  "links": [
+    {
+      "label": "Game data setup",
+      "url": "https://github.com/BatMahn/MW2-Port/blob/main/FOLDER_SETUP.md"
+    }
+  ],
+  "notes": "Requires the original 1995 DOS CD and installed game files. A classic PowerPC Mac build is available in alpha."
+}
