@@ -2110,9 +2110,13 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   for depth-buffered rendering raised the Hovertrain's aiming midpoint by
   5 cm. Using its authored vertices for the DOS target point restores the
   LRM launch pitch on tick 52934 and the fragment bounce on tick 53452
-  (0x2ba36). The first 12,418 draws match before the port bounces a fragment
-  on tick 55958.
-  The earlier comparison at 19 ticks matches through its 120-second endpoint.
+  (0x2ba36). A later gunship collision detaches two pieces from the last
+  placed hull on tick 55328 (0x27212). The port had moved the hull 175 cm
+  east before detaching them. Detaching during the damage call restores
+  both kicks on tick 55426, the bounce from body 4 on tick 55902, and all
+  840 Gaussian draws through tick 56126. The regular random stream now
+  matches its first 12,963 draws, until the next firing decision on tick 57316.
+  The separate replay at 19 ticks matches through its 120-second endpoint.
 - **Bronze Anvil Gauss mount.** Ground vehicles also use convergence pitch at their
   weapon joint (0x276a9) and half the aim pitch at the sight pivot (0x27710). This puts
   the Wolf Tank's Gauss launch at (−20903, 346, 285) on tick 1960 and brings the impact

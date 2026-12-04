@@ -3203,8 +3203,11 @@ static void actor_move(msim *s, int i, float dt, int dos_ticks, int starting, in
                             m->speed = spd = (n[0] * sinf(h) + n[2] * cosf(h)) * bs * 182.0f;   /* along the heading */
                             if (s->bump_with) s->bump_with[i] = -(hit + 2);
                         } else {
-                            if (s->collision_damage)   /* every contact tick, the mover only (0x10019d6a -> 0x1000c160) */
+                            if (s->collision_damage) {   /* every contact tick, the mover only (0x10019d6a -> 0x1000c160) */
                                 combat_collision_unit(&s->units[i], dv, n, ac->mech.heading + m->twist, hit == -1 ? s->player_unit.tons : s->units[hit].tons, &s->rng);
+                                /* DOS 0x27212 applies the hit before placing the mover's hull. */
+                                if (msim_dos_int) blow_off_unit(s, i, 1);
+                            }
                             if (s->bump_with && s->bump_with[i] != hit + 2) {
                                 /* DOS 0x2722e reserves the collision cue for the local player. */
                                 if (!msim_dos_int && s->on_sound && dv > 0.5f) {
