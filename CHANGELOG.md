@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.43 (2026-12-04)
+
+- **DOS model detail at mission start.** Select the initial model representations before the first simulation updates. Use the original VGA, SVGA and XGA detail scales, and keep the initial selections until the posed camera is available. Select scenery detail independently of collision shape so buildings use the original visual models. This restores details and face ordering in Scorching Sand and Plum Wine.
+- **DOS world draw order.** Preserve scenery insertion order when models move between render layers. Vulkan now sorts flat, Gouraud and textured world faces together at the original raster sizes, including moving objects, scrub and cockpit arms where they take part in the world sort. Use the original facing rule for collinear faces. Keep invisible actor root points in the sort using their live positions, which restores terrain shading along a seam in Jills of Duty.
+- **DOS texture rendering.** Clip perspective textures in the original viewport edge order and support larger polygons. Follow the original affine mapper's horizontal edges, and use the authored palette ramps when Object Textures or Terrain Textures are switched off. This restores the Falcon Trial terrain and roof at XGA and corrects gunship hull pixels in Bronze Anvil.
+- **Bronze Anvil gunships.** Use authored vehicle geometry in the DOS renderer so rotor transparency and texture samples line up with the original. The depth-buffered 3D looks retain their decal offsets and road clearance.
+- **DOS object visibility on Vulkan.** Cull objects outside the original horizontal and vertical view planes before sorting and drawing. This corrects a distant target's effect on overlapping faces in Jade Falcon cadet lesson five.
+- **Replay verification.** Added checks for the Falcon Trial roof, Bronze Anvil gunships, Jills of Duty terrain and Jade Falcon cadet draw order. The 49-mission opening comparison and the moving-camera captures are recorded in the DOS audit. The Bone Machine replays continue to pass.
+- **Windows packages.** Build both Windows editions with development switches disabled. Verify that the packaged executables and SDL libraries have no debug directories, debug sections or COFF symbol tables.
+
 ## v2.42 (2026-12-04)
 
 - **Ready Rooms.** Play the opening Mech Lab animation once in both Wolf and Jade Falcon Ready Rooms, then switch to the looping clip.
