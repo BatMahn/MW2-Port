@@ -3319,20 +3319,26 @@ def umber_hovertrain_running_lights(c):
 @sequence
 def umber_star_two_retaliation_priority(c):
     """The first Star 2 mech attacked responds, and its mate stays on the Hovertrain."""
-    for first, second in ((1, 2), (2, 1)):
+    for first, second, bearing in ((1, 2, 0), (2, 1, 90)):
         for actor in (first, second):
-            env = {'MW2_TEST_NODE_OK': '2:4:2', 'MW2_TEST_PLACE_PLAYER': '3:338000:25000',
-                   'MW2_TEST_THREAT': f'4:{first},5:{second}', 'MW2_WATCH_ACTOR': str(actor)}
+            env = {'MW2_TEST_NODE_OK': '2:4:2', 'MW2_TEST_AIM': f'{first},7000,0,{bearing}',
+                   'MW2_TEST_WATCH': f'2:{first}', 'MW2_TEST_THREAT': f'5:{second}',
+                   'MW2_WATCH_ACTOR': str(actor), 'MW2_CLAN': '1', 'SDL_AUDIODRIVER': 'none'}
             run = c.run(f'_{first}_{actor}', secs=6, mission='UMBESCN1', dos_look=True,
-                        nostart=True, dump='/0.1', env=env)
+                        nostart=True, throttle=0, mech='maddog/mdg00std', dump='/0.1',
+                        hold=[(3.7, 4.2, 'space')], env=env)
             before = run.at(3.5)
+            hit = run.at(4.4)
             after = run.at(5.5)
             order = before.get('w_order', 0)
             c(order >> 16 == 4 and before.get('w_focus') == -2,
               f'actor {actor} starts on the convoy order', str((order, before.get('w_focus'))))
-            actual = after.get('w_focus'), after.get('w_order')
+            c(before.get('a_armor') and hit.get('a_armor') and before['a_armor'] != hit['a_armor'],
+              f'player fire damages actor {first}', str((before.get('a_armor'), hit.get('a_armor'))))
             expected = (-1 if actor == first else -2, order)
-            c(actual == expected, f'with actor {first} hit first, actor {actor} has the DOS assignment', str(actual))
+            for frame in (hit, after):
+                actual = frame.get('w_focus'), frame.get('w_order')
+                c(actual == expected, f'with actor {first} hit first, actor {actor} has the DOS assignment', str(actual))
 
 
 @sequence
