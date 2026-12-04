@@ -17,6 +17,10 @@ Open issues in the port. Technical details and evidence are in [ASSUMPTIONS.md](
   earlier abort. Both result files match the port byte for byte in all
   three modes. The 34 driven replays
   match 27,035 sampled player positions and headings and all 43,603 draws.
+  Longer 640 × 480 captures match all 14,501 draws in Bone Machine and all
+  15,406 in Umber Wall, including their late AI orders and debris physics.
+  The alternate 320 × 200 captures also match, with 12,007 draws in
+  Bone Machine and 12,343 in Umber Wall.
   The driven second Wolf Trial and fourth Cadet Training mission match all recorded draws and
   both debrief files. Ten additional driven Jade Falcon and Wolf Cadet Training
   captures match all random draws, including extended runs through both lesson 2
