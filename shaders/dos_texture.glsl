@@ -239,6 +239,35 @@ ivec2 dos_texture_block(ivec3 left, ivec3 right, int width, int x, bool exact) {
   return uv + (x - start) * (length == 16 ? delta >> 4 : delta / length);
 }
 
+// MW2.EXE 0x5b549 starts both edge walks at the last top corner.
+bool dos_affine_edge(dos_texture_vertex poly[DOS_TEXTURE_MAX_CLIPPED], int count,
+                     int top, int direction, int select_row, int row, out ivec4 edge) {
+  int index = top, start = poly[top].xy.y;
+  bool first = true;
+  for (int i = 0; i < count; i++) {
+    int next = (index + count + direction) % count;
+    dos_texture_vertex a = poly[index], b = poly[next];
+    index = next;
+    int height = b.xy.y - a.xy.y;
+    if (first && (height == 0 || (a.xy.y < 0 && b.xy.y <= 0))) {
+      start = b.xy.y;
+      continue;
+    }
+    first = false;
+    // The initial setup skips horizontal edges. An edge transition
+    // instead sets a zero-height edge's duration to one scanline.
+    if (height == 0) height = 1;
+    if (height < 0 || select_row < start + height) {
+      int elapsed = row - start;
+      int x = (a.xy.x << 16) + 0x8000 + ((b.xy.x - a.xy.x) << 16) / height * elapsed;
+      edge = ivec4(x, a.uvq + (b.uvq - a.uvq) / height * elapsed);
+      return true;
+    }
+    start += height;
+  }
+  return false;
+}
+
 bool dos_texture_uv(out vec2 uv) {
   int flags = -v_cockpit_count;
   int count = (flags & DOS_TEXTURE_EIGHTH) != 0 ? 8 : flags & 7;
@@ -255,28 +284,39 @@ bool dos_texture_uv(out vec2 uv) {
     if (count == 8) poly[7] = dos_unpack_texture(ivec4(v_cockpit, v_rank_values.yzw));
   }
   ivec2 pixel = ivec2(floor(glFragCoord.xy)) - ivec2(u_vpo);
-  int row = int(u_vp.y) - 1 - pixel.y, bottom = 0;
-  for (int i = 0; i < count; i++) bottom = max(bottom, poly[i].xy.y);
-  if (row < 0 || row > bottom) return false;
-  int edge_row = min(row, bottom - 1);
-  ivec4 edge[2];
-  int hits = 0;
+  int row = int(u_vp.y) - 1 - pixel.y, bottom = 0, top = 0;
   for (int i = 0; i < count; i++) {
-    dos_texture_vertex a = poly[i], b = poly[(i + 1) % count];
-    if (a.xy.y > b.xy.y) { dos_texture_vertex tmp = a; a = b; b = tmp; }
-    if (edge_row < a.xy.y || edge_row >= b.xy.y) continue;
-    int height = b.xy.y - a.xy.y, elapsed = row - a.xy.y;
-    int x = (a.xy.x << 16) + 0x8000 + ((b.xy.x - a.xy.x) << 16) / height * elapsed;
-    edge[hits++] = ivec4(x, a.uvq + (b.uvq - a.uvq) / height * elapsed);
-    if (hits == 2) break;
+    bottom = max(bottom, poly[i].xy.y);
+    if (poly[i].xy.y <= poly[top].xy.y) top = i;
   }
-  if (hits < 2) return false;
+  if (row < 0 || row > bottom) return false;
+  int mode = flags & DOS_TEXTURE_MODE_MASK;
+  ivec4 edge[2];
+  if (mode == 16) {
+    int first = max(poly[top].xy.y, 0), last = min(bottom, int(u_vp.y) - 1);
+    if (row < first || bottom == poly[top].xy.y) return false;
+    int select_row = max(first, min(row, last - 1));
+    if (!dos_affine_edge(poly, count, top, 1, select_row, row, edge[0]) ||
+        !dos_affine_edge(poly, count, top, -1, select_row, row, edge[1])) return false;
+  } else {
+    int edge_row = min(row, bottom - 1);
+    int hits = 0;
+    for (int i = 0; i < count; i++) {
+      dos_texture_vertex a = poly[i], b = poly[(i + 1) % count];
+      if (a.xy.y > b.xy.y) { dos_texture_vertex tmp = a; a = b; b = tmp; }
+      if (edge_row < a.xy.y || edge_row >= b.xy.y) continue;
+      int height = b.xy.y - a.xy.y, elapsed = row - a.xy.y;
+      int x = (a.xy.x << 16) + 0x8000 + ((b.xy.x - a.xy.x) << 16) / height * elapsed;
+      edge[hits++] = ivec4(x, a.uvq + (b.uvq - a.uvq) / height * elapsed);
+      if (hits == 2) break;
+    }
+    if (hits < 2) return false;
+  }
   ivec4 left = edge[0], right = edge[1];
   if (left.x > right.x) { ivec4 tmp = left; left = right; right = tmp; }
   int start = left.x >> 16, width = (right.x >> 16) - start + 1, x = pixel.x - start;
   if (x < 0 || x >= width || min(left.w, right.w) <= 0) return false;
 
-  int mode = (-v_cockpit_count) & DOS_TEXTURE_MODE_MASK;
   if (mode != 0) {
     int divisor = mode == 16 ? max(width - 1, 1) : width;
     ivec2 coordinate = left.yz + x * ((right.yz - left.yz) / divisor) + 0x8000;
