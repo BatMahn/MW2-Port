@@ -1649,7 +1649,9 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   runs the FOLLOW exit at 0x22af9 through the transition at 0x232c0. Clearing
   the temporary formation waypoint restores the attack waypoint (116918,
   -6283), the Warhammer's turn and the Rifleman's firing roll on tick 11616.
-  All 1,786 draws match through tick 11814.
+  All 1,786 draws match through tick 11814. The extended invulnerable-player
+  capture matches its first 3,620 draws. A later firing check on tick 16053
+  still differs.
 - The original debris routine (0x2b930) agreed with the port's flight and landing updates on flat,
   upward-sloping and downward-sloping terrain. A separate regression checks that a limb's
   detachment uses the latest world transform after its root has moved. The live Aquiline Fire
