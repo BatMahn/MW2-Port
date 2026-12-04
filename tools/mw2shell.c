@@ -28,6 +28,8 @@
 #include <string.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <sys/stat.h>
 #include <strings.h>
 #include <ctype.h>
@@ -2558,9 +2560,38 @@ static const char *engine_maker(int rating) { int i = (rating - 10) / 5; return 
  * "<code>NNstd" for NN 1..99 when the archive has it (0x1cf00), then the player's MEK\<code>NNusr.mek at 100 + NN - so
  * only the standard and user variants, in number order (the archive's TRN / AFU / DMG / TPE / SPC records are not
  * offered) */
+static void lab_mek_folder(char path[PORTCFG_PATH])
+{
+    if (dp_resolve_in(g_dir, "MEK", path, PORTCFG_PATH) != 0)
+        snprintf(path, PORTCFG_PATH, "%s/MEK", g_dir);
+}
+
+static int lab_save_variant(const char *code, int number, const uint8_t *data, size_t size)
+{
+    char dir[PORTCFG_PATH], path[PORTCFG_PATH + 16];
+    if (!size) return -1;
+    lab_mek_folder(dir);
+    if (mkdir(dir, 0755) != 0 && errno != EEXIST) return -1;
+    snprintf(path, sizeof path, "%s/%.3s%02dusr.mek", dir, code, number);
+    int flags = O_WRONLY | O_CREAT | O_EXCL;
+#ifdef _WIN32
+    flags |= O_BINARY;
+#endif
+    int fd = open(path, flags, 0666);
+    if (fd < 0) return -1;
+    FILE *file = fdopen(fd, "wb");
+    int ok = 0;
+    if (file) {
+        ok = fwrite(data, 1, size, file) == size;
+        if (fclose(file) != 0) ok = 0;
+    } else close(fd);
+    if (!ok) remove(path);
+    return ok ? 0 : -1;
+}
+
 static int mek_variants(const char *code, char out[][9], int max)
 {
-    char path[1100], err[256], nm[16];
+    char path[PORTCFG_PATH], err[256], nm[16];
     prj_archive *a;
     int t, i, n = 0, nn;
     if ((a = prj_open(gpath("MW2.PRJ"), err, sizeof err))) {
@@ -2578,7 +2609,7 @@ static int mek_variants(const char *code, char out[][9], int max)
         DIR *dd;
         struct dirent *de;
         memset(usr, 0, sizeof usr);
-        snprintf(path, sizeof path, "%s/MEK", g_dir);
+        lab_mek_folder(path);
         if ((dd = opendir(path))) {
             while ((de = readdir(dd))) {
                 const char *f = de->d_name;
@@ -2928,6 +2959,13 @@ static void ed_del_weapon(medit *e, int item)   /* DELETE WEAPON (0x2f230): the 
     ed_remove(e, (uint16_t)id, 99);
     memmove(d->items + item, d->items + item + 1, (size_t)(d->item_count + d->link_count - item - 1) * sizeof d->items[0]);
     d->item_count--;
+    e->sel_fit = -1;
+    for (k = 0; k < d->item_count; k++) {
+        if (d->items[k].id < 5000 && d->items[k].id / 100 < (unsigned)mek_weapon_count) {
+            e->sel_fit = k;
+            break;
+        }
+    }
     if (id >= 5000) return;
     for (k = 0; k < d->item_count; k++) if (d->items[k].id / 100 == id / 100 && d->items[k].id % 100 > id % 100) d->items[k].id--;
     for (k = d->item_count; k < d->item_count + d->link_count; k++)
@@ -3113,7 +3151,7 @@ static int run_customize(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fr
     uint8_t *diag = NULL;
     size_t diaglen = 0;
     int result = -9, f = 0, i, nn = 1;
-    char code[4], dn[64];
+    char code[4], dn[PORTCFG_PATH];
     static const char *BCL[3][6] = {{"AWOGRID", "WWOBKG", "WWOSTAR", "WWOCN", "WWOCP", "WWOVN"}, {"AJFGRID", "WJFBKG", "WJFSTAR", "WJFCN", "WJFCP", "WJFVN"},
                                     {"AIAGRID", "WIABKG1", "WIASTAR", "WIACN", "WIACP", "WIAVN"}};
     static const int BXY[3][6][2] = {{{140, 310}, {219, 429}, {407, 410}, {290, 433}, {240, 435}, {300, 429}}, {{108, 306}, {216, 434}, {369, 416}, {286, 438}, {242, 438}, {296, 434}},
@@ -3220,8 +3258,6 @@ static int run_customize(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fr
                     else if (nn >= 100) shell_message(rd, tx, headless, "Error: Too many mechs|of this variant to save.#Ok");
                     else {
                         static uint8_t buf[8192];
-                        char path[1100];
-                        FILE *fp;
                         size_t n;
                         memset(e->d.config_raw, 0, sizeof e->d.config_raw);
                         snprintf(e->d.config_name, sizeof e->d.config_name, "User Variant #%d", nn + 1);
@@ -3231,10 +3267,10 @@ static int run_customize(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fr
                             ed_renumber_links(&wd);
                             n = mek_write(&wd, buf, sizeof buf);
                         }
-                        snprintf(path, sizeof path, "%s/MEK", g_dir);
-                        mkdir(path, 0755);
-                        snprintf(path, sizeof path, "%s/MEK/%s%02dusr.mek", g_dir, code, nn);
-                        if (n && (fp = fopen(path, "wb")) && fwrite(buf, 1, n, fp) == n && fclose(fp) == 0) { snprintf(out, 16, "%s%02dusr", code, nn); result = 1; }
+                        if (lab_save_variant(code, nn, buf, n) == 0) {
+                            snprintf(out, 16, "%s%02dusr", code, nn);
+                            result = 1;
+                        }
                         else shell_message(rd, tx, headless, "Error saving 'Mech.#Ok");
                     }
                     break;
@@ -3335,10 +3371,14 @@ static int run_customize(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fr
                         if (diag) { int l = diag_hit(diag, diaglen, x, y); if (l >= 0) { shell_sound(0x50, 0x28); for (k = 0; k < 8; k++) if (ARMOR_ORDER[k] == l) e->armor_loc = k; } }   /* 0x2fb50 */
                     } else if (pg == 7 || pg == 8) {
                         int nw = 0;
-                        for (k = 0; k < e->d.item_count; k++) if (e->d.items[k].id < 5000) { if (y >= 86 + 11 * nw && y < 97 + 11 * nw) e->sel_fit = k; nw++; }
+                        for (k = 0; k < e->d.item_count && nw < 10; k++) {
+                            if (e->d.items[k].id >= 5000 || e->d.items[k].id / 100 >= (unsigned)mek_weapon_count) continue;
+                            if (y >= 86 + 11 * nw && y < 97 + 11 * nw) e->sel_fit = k;
+                            nw++;
+                        }
                         if (y >= 207 && y < 218 && x < 322 && e->sel_table >= 0) ed_add_weapon(e, TABLE_W[e->sel_table]);              /* ADD WEAPON */
                         if (y >= 207 && y < 218 && x >= 322 && e->sel_fit >= 0 && e->sel_fit < e->d.item_count) ed_add_ammo(e, e->sel_fit);   /* ADD AMMO */
-                        if (y >= 218 && y < 229 && x < 322 && e->sel_fit >= 0 && e->sel_fit < e->d.item_count) { ed_del_weapon(e, e->sel_fit); e->sel_fit = -1; }   /* DELETE WEAPON */
+                        if (y >= 218 && y < 229 && x < 322 && e->sel_fit >= 0 && e->sel_fit < e->d.item_count) ed_del_weapon(e, e->sel_fit);   /* DELETE WEAPON */
                         if (y >= 218 && y < 229 && x >= 322 && e->sel_fit >= 0 && e->sel_fit < e->d.item_count) ed_del_ammo(e, e->d.items[e->sel_fit].id);          /* DELETE AMMO */
                     } else if (pg == 10) {
                         mek_loc *L = &e->d.loc[e->crit_loc];
@@ -3538,7 +3578,7 @@ static int run_mech_lab(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fra
     lance_slot *sl = &g_star[clan].slot[slot];
     int lheld = mw2_development_env("MW2_SC_HELD") != NULL;   /* TEST ONLY: the left button held */
     int next = -1, f = 0, m = sl->mech >= 0 ? sl->mech : (clan == 1 ? 5 : 9), nv = 0, vi = 0, i, kdmt = clan >= 2 ? g_ia.tons[clan - 2] : mech_lab_kdmt(clan), reg;
-    char var[24][9], pilot[24] = "MechWarrior";
+    char var[200][9], pilot[24] = "MechWarrior";
     uint8_t *shp = NULL;
     size_t shplen = 0;
     int shpn = 0, shp_m = -1;
@@ -3570,7 +3610,7 @@ static int run_mech_lab(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fra
         mission_star ms = mission_sdsc(CAMPAIGN_SCEN[clan][g_reg[reg].rank]);
         if (ms.ok && ms.loadout[0][0] && mech_index_of(ms.loadout[0]) >= 0) { m = mech_index_of(ms.loadout[0]); snprintf(want, sizeof want, "%s", ms.loadout[0]); }
     }
-    nv = mek_variants(lance_mech_code(m), var, 24);
+    nv = mek_variants(lance_mech_code(m), var, sizeof var / sizeof *var);
     for (i = 0; i < nv; i++) if (strcasecmp(var[i], want) == 0) vi = i;
     load_bg(clan == 1 ? 21 : clan >= 2 ? 9 : 14);
     /* the button clips as in the Star Configuration (0x34557..): the original's slot 5 (STAR, here 4) paused (clans) / hidden
@@ -3581,7 +3621,7 @@ static int run_mech_lab(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fra
     if (!headless) shell_speech(LAB_VOICE[m], 0x28);   /* the chassis' name on entering (0x34441) */
     if (mw2_development_env("MW2_SHELL_LAB_CHASSIS")) {   /* TEST ONLY: the chassis by lance index, as NEXT CHASSIS would reach it */
         m = atoi(mw2_development_env("MW2_SHELL_LAB_CHASSIS")) % lance_mech_count();
-        nv = mek_variants(lance_mech_code(m), var, 24); vi = 0;
+        nv = mek_variants(lance_mech_code(m), var, sizeof var / sizeof *var); vi = 0;
         printf("lab chassis %d %s, %d variants\n", m, MECHS[m].name, nv);
     }
     while (next == -1) {
@@ -3621,7 +3661,7 @@ static int run_mech_lab(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fra
                             char path[1100];
                             snprintf(path, sizeof path, "MEK\\%s.MEK", var[vi]);
                             if (dp_resolve(path, path, sizeof path) == 0) remove(path);
-                            nv = mek_variants(lance_mech_code(m), var, 24); vi = 0;
+                            nv = mek_variants(lance_mech_code(m), var, sizeof var / sizeof *var); vi = 0;
                         }
                         load_bg(clan == 1 ? 21 : clan >= 2 ? 9 : 14);
                         continue;
@@ -3635,7 +3675,7 @@ static int run_mech_lab(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fra
                             int nch = lance_mech_count();
                             m = (m + (h == 2 ? 1 : nch - 1)) % nch;
                         }
-                        nv = mek_variants(lance_mech_code(m), var, 24); vi = 0;
+                        nv = mek_variants(lance_mech_code(m), var, sizeof var / sizeof *var); vi = 0;
                         shell_speech(LAB_VOICE[m], 0x28);
                     } else if ((h == 4 || h == 5) && nv) { shell_sound(0x65, 0x32); vi = (vi + (h == 4 ? 1 : nv - 1)) % nv; }   /* variant */
                     else if (h == 6 && have) {                                                                         /* CUSTOMIZE */
@@ -3643,7 +3683,7 @@ static int run_mech_lab(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fra
                         int r = run_customize(rd, tx, headless, frames, clan, m, var[vi], saved);
                         if (r == -3) { next = -3; break; }
                         if (r == -4) { next = g_menu_next; break; }
-                        nv = mek_variants(lance_mech_code(m), var, 24);
+                        nv = mek_variants(lance_mech_code(m), var, sizeof var / sizeof *var);
                         if (r == 1) for (i = 0; i < nv; i++) if (strcasecmp(var[i], saved) == 0) vi = i;
                         load_bg(clan == 1 ? 21 : clan >= 2 ? 9 : 14);
                     }
@@ -6394,7 +6434,10 @@ static int run_ready_room(SDL_Renderer *rd, SDL_Texture *tx, int headless, int f
             if (falcon_ready_door(rd, tx, door) < 0) { smk_close(door); return -3; }
         }
     }
+    const char *grid_loop = clan == 1 ? "AJFGRID2" : "AWOGRID2";
     grid = open_smk(clan == 1 ? "AJFGRID1" : "AWOGRID1");
+    enum { GRID_LOOP, GRID_INTRO, GRID_CHANGE, GRID_HELD } grid_state = grid ? GRID_INTRO : GRID_LOOP;
+    if (!grid) grid = open_smk(grid_loop);
     while (next == -1) {
         SDL_Event e;
         int hover = -1, trial = campaign_is_trial(clan, g_reg[reg].rank);
@@ -6450,11 +6493,23 @@ static int run_ready_room(SDL_Renderer *rd, SDL_Texture *tx, int headless, int f
         if (door) blit_smk(door, 1, 108);
         if (grid) {
             Uint64 now = SDL_GetTicks();
-            if (headless || now - last >= (Uint64)smk_frame_ms(grid) || f == 0) {
-                smk_next(grid);
+            if (grid_state != GRID_HELD && (headless || now - last >= (Uint64)smk_frame_ms(grid) || f == 0)) {
+                if (grid_state == GRID_CHANGE) {
+                    smk *loop = open_smk(grid_loop);
+                    if (loop) {
+                        smk_close(grid);
+                        grid = loop;
+                        grid_state = GRID_LOOP;
+                    } else grid_state = GRID_HELD;
+                }
+                if (grid_state != GRID_HELD) {
+                    const int frame = smk_next(grid);
+                    if (grid_state == GRID_INTRO && (frame < 0 || frame == smk_frames(grid) - 1))
+                        grid_state = GRID_CHANGE;
+                }
                 last = now;
             }
-            if (grid) blit_smk(grid, clan == 1 ? 277 : 303, clan == 1 ? 341 : 329);
+            blit_smk(grid, clan == 1 ? 277 : 303, clan == 1 ? 341 : 329);
         }
         if (tbl) {   /* the holotable clip plays once; the lab opens when it ends */
             Uint64 now = SDL_GetTicks();

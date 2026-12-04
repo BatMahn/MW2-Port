@@ -168,7 +168,7 @@ struct glr {
     int    kl_n[GLR_LAYERS], kl_cap[GLR_LAYERS];
 };
 
-#define KL_F 13   /* an outline edge: two ends, the colour, the part's sphere */
+#define KL_F 14   /* an outline edge: two ends, colour, part sphere and enhancement flag */
 
 /* The program: shaders/world.vert and world.frag (the OpenGL 3.3 program's shaders, compiled offline for every backend
  * into src/rb_shaders.c; see scripts/gen_shaders.py). Its uniforms are r->F (rb_world_frame: the camera, lights, the
@@ -684,6 +684,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                          * 10,10,10) - the DOS models had taken bits 8-15, 0x2c (15,0,0): a red mesh (user report, 1.1.37) */
                         const int ci = (q->color >> 4) & 0xff;
                         glr_dos_face *outline = dos_faces && !part->dos_pit ? &dos_faces[dos_count] : NULL;
+                        const int trial_grid = strncmp(part->model_name, "TL1HEXG", 7) == 0;
                         int e;
                         if (r->kl_n[li] + q->n > r->kl_cap[li]) {
                             int nc = r->kl_cap[li] + q->n + 1024;
@@ -719,6 +720,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                             }
                             d[6] = (float)palette[ci][0] / 255.0f; d[7] = (float)palette[ci][1] / 255.0f; d[8] = (float)palette[ci][2] / 255.0f;
                             memcpy(d + 9, psph, 4 * sizeof *d);   /* the part's sphere: the view-distance cull */
+                            d[13] = (float)trial_grid;
                             r->kl_n[li]++;
                         }
                         if (outline) {
@@ -2997,7 +2999,7 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
     }
     int outline_count = 0;
     for (int li = 0; li < GLR_LAYERS; li++) outline_count += r->kl_n[li];
-    if (outline_count > 0 && !v->solo && !v->wire) {
+    if (outline_count > 0 && !v->solo) {
         /* the colour kind 2 outlines (r->kl): each edge a ribbon facing the camera, about 1 px wide at its depth, unlit
          * in its palette colour, depth-tested with the scene */
         static float *lb;
@@ -3013,6 +3015,7 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
                     const float *d = r->kl[li2] + (size_t)e * KL_F;
                     float A[3] = {d[0], d[1], -d[2]}, B[3] = {d[3], d[4], -d[5]}, dir[3], c[3], sd[3], sl, ha, hb, da, db;
                     int c3;
+                    if (v->wire && !d[13]) continue;
                     if (v->far_cull > 0 && d[12] > 0) {
                         /* the part's view-distance cull as the batches' (the DOS 0x3f500: wholly beyond the planet's VIEW far,
                          * not drawn) - the outlines had been drawn at any distance: Sable Flame's dome showed from 1.3 km
@@ -3034,13 +3037,16 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
                         int j;
                         for (j = 0; j < 6; j++) {
                             f = env_vertex(f, q[QK[j]][0], q[QK[j]][1], q[QK[j]][2], 0, 1, 0, 0, 0);
-                            f[-5] = d[6]; f[-4] = d[7]; f[-3] = d[8];
+                            f[-5] = v->wire ? 60.0f / 255.0f : d[6];
+                            f[-4] = v->wire ? 0.0f : d[7];
+                            f[-3] = v->wire ? 0.0f : d[8];
                         }
                         nv += 6;
                     }
                 }
             if (nv) {
                 glr_bind_stream(glr_stream(lb, nv * FLOATS_PER_VERTEX));
+                if (v->wire) U4(r->D.u_wire, 0, 0, 0, 0);
                 r->D.u_unlit = 1;
                 r->D.u_textured = 0;
                 glr_draw_arrays(r, 0, (int)nv);
