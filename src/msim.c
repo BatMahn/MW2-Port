@@ -3178,6 +3178,7 @@ static void actor_move(msim *s, int i, float dt, int dos_ticks, int starting, in
                         if (msim_dos_int) {
                             float end[3], bounce[3];
                             land3 = msim_dos_unit_impact(s, i, p0, ch, s->radius[i], hit, c, n, rr, sv, ov, end, bounce);
+                            dv = oct_len(sv[0] - ov[0], sv[1] - ov[1], 0.0f);
                             ac->mech.origin[0] = (int32_t)end[0];
                             ac->mech.origin[2] = (int32_t)end[2];
                             dy_done = end[1] - p0[1];
@@ -3206,7 +3207,10 @@ static void actor_move(msim *s, int i, float dt, int dos_ticks, int starting, in
                             if (s->bump_with) s->bump_with[i] = -(hit + 2);
                         } else {
                             if (s->collision_damage) {   /* every contact tick, the mover only (0x10019d6a -> 0x1000c160) */
-                                combat_collision_unit(&s->units[i], dv, n, ac->mech.heading + m->twist, hit == -1 ? s->player_unit.tons : s->units[hit].tons, &s->rng);
+                                const int contact = msim_dos_int ? s->units[i].dos_contact_unit - 2 : hit;
+                                const float facing = msim_dos_int ? dos_heading_before + twist_before_move : ac->mech.heading + m->twist;
+                                const int tons = contact < 0 ? s->player_unit.tons : s->units[contact].tons;
+                                combat_collision_unit(&s->units[i], dv, n, facing, tons, &s->rng);
                                 /* DOS 0x27212 applies the hit before placing the mover's hull. */
                                 if (msim_dos_int) blow_off_unit(s, i, 1);
                             }
@@ -8314,8 +8318,8 @@ static void dos_unit_bounce(const float centre[3], const float normal[3], float 
  * A second unit hit keeps the projected end. A world hit restores the start
  * and leaves its normal for the landing check (0x271d1). Returns 1 on landing. */
 int msim_dos_unit_impact(msim *s, int self, const float start[3], float height, float radius, int hit,
-                         const float centre[3], const float normal[3], float combined_radius,
-                         const float vel[3], const float other[3], float end[3], float bounce[3])
+                         const float centre[3], float normal[3], float combined_radius,
+                         const float vel[3], float other[3], float end[3], float bounce[3])
 {
     float n[3], q[3], v[3], rr, landing_normal = normal[1];
     combat_unit *mover = self < 0 ? &s->player_unit : &s->units[self];
@@ -8327,9 +8331,12 @@ int msim_dos_unit_impact(msim *s, int self, const float start[3], float height, 
     const int blocked = retry != -2 || !msim_can_move(s, start[0], start[2], end[0], end[2],
                                                     start[1] - height, end[1] - start[1], height, radius);
     if (retry != -2) {
+        /* 0x27109 replaces the contact used for damage at 0x27212. */
         mover->dos_contact_unit = retry + 2;
         mover->dos_attempted[2] = v[2];
         landing_normal = n[1];
+        memcpy(normal, n, sizeof n);
+        memcpy(other, v, sizeof v);
     } else if (blocked) {
         landing_normal = g_block_n[1];
         memcpy(end, start, 3 * sizeof *end);

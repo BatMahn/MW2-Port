@@ -2114,8 +2114,12 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   placed hull on tick 55328 (0x27212). The port had moved the hull 175 cm
   east before detaching them. Detaching during the damage call restores
   both kicks on tick 55426, the bounce from body 4 on tick 55902, and all
-  840 Gaussian draws through tick 56126. The regular random stream now
-  matches its first 12,963 draws, until the next firing decision on tick 57316.
+  840 Gaussian draws through tick 56126. When the rebound hits another unit,
+  DOS uses that contact's normal and velocity for damage (0x27109 and 0x27212).
+  It measures the bearing against the mover's last placed torso (0x209a6).
+  This restores the right-arm hit on tick 32942 and leaves the gunship's left
+  torso armour intact on tick 57316. The regular random stream matches its
+  first 14,514 draws, until a fragment bounce on tick 61740.
   The separate replay at 19 ticks matches through its 120-second endpoint.
 - **Bronze Anvil Gauss mount.** Ground vehicles also use convergence pitch at their
   weapon joint (0x276a9) and half the aim pitch at the sight pivot (0x27710). This puts
