@@ -657,7 +657,11 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R,
     if (m->man < 0) {
         int c = choose_manoeuvre(m, v);
         if (c == -2) {   /* forced -2 (0x1001f030): flee the target, +0x152 = 1 (no further targeting) */
-            m->fled = 1; m->state = AI_FLEE; m->target = 0; m->man = -1;
+            /* DOS 0x2c8e2 exits attack immediately and passes its current
+             * target to the flee state. 0x2262d steers away from that target. */
+            if (ai_dos_int) ai_dos_attack_exit(m, v->flank_slots);
+            else m->target = 0;
+            m->fled = 1; m->state = AI_FLEE; m->man = -1;
             *R = 1e9f;
             return !ai_dos_int;
         }

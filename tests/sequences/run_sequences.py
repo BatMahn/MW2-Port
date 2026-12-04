@@ -10722,12 +10722,13 @@ def bone_machine_native_firebase_rebound(c):
 @sequence
 def bone_machine_native_firemoth_wall_damage(c):
     """The Firemoth takes DOS wall damage and kicks its detached arm pieces."""
-    end = 41860
+    end = 43078
     ticks = ' '.join(map(str, range(168, end + 1, 14)))
     run = c.run(secs=end / 182 + 0.02, throttle=0, twist=0, mission='FUCHSCN1', dos_look=True,
                 mech='maddog/mdg00std', size='640x480', dump='/0.001',
                 env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_TEST_WATCH': '210:10',
-                     'MW2_CLAN': '1', 'SDL_AUDIODRIVER': 'none', 'MW2_DEBRIS_TRACE': '1'})
+                     'MW2_WATCH_ACTOR': '10', 'MW2_CLAN': '1', 'SDL_AUDIODRIVER': 'none',
+                     'MW2_DEBRIS_TRACE': '1'})
     expected = {38850: (10.1, 10.8), 39018: (10.1, 3.5), 39032: (10.1, 2.7)}
     actual = {}
     for state in run.states:
@@ -10744,6 +10745,14 @@ def bone_machine_native_firemoth_wall_damage(c):
     right_kicks = [body for tick, body in kicks if tick == 41692]
     c(right_kicks == [0, 0], 'both collision probes reach the same right arm part', str(right_kicks))
     c('debris bounce 41860 body 0' in run.out.splitlines(), 'the right arm part rebounds on the DOS update')
+    flee = {state['now'] * 182 // 1000: state for state in run.states}
+    first_turn = flee.get(41706, {})
+    c(first_turn.get('w_st') == 4 and abs(first_turn.get('w_twist', math.inf) + 4653090 / 65536) <= 0.001,
+      'the Firemoth begins centring its torso on the first flee update')
+    for tick, point in ((41860, (-6535, 2811)), (42840, (-8744, 3977)), (43078, (-9989, 4328))):
+        state = flee.get(tick, {})
+        position = (state.get('w_x'), state.get('w_z'))
+        c(position == point, 'the Firemoth follows the DOS retreat at tick %d' % tick, str(position))
 
 
 @sequence
