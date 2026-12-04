@@ -1644,6 +1644,12 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   The headless checks ran for up to 180 seconds in all 59 DOS scenes with passive and firing players.
   The only unit still requesting movement after ten seconds without travelling a metre was Rogue
   Chariot's second Kit Fox. Its stock KTF01AFU loadout has zero walking and jump movement points.
+- In the nine-tick Silver Staff replay, the Warhammer leaves formation when its
+  star assigns it the Rifleman sighting on tick 7845. The original assignment
+  runs the FOLLOW exit at 0x22af9 through the transition at 0x232c0. Clearing
+  the temporary formation waypoint restores the attack waypoint (116918,
+  -6283), the Warhammer's turn and the Rifleman's firing roll on tick 11616.
+  All 1,786 draws match through tick 11814.
 - The original debris routine (0x2b930) agreed with the port's flight and landing updates on flat,
   upward-sloping and downward-sloping terrain. A separate regression checks that a limb's
   detachment uses the latest world transform after its root has moved. The live Aquiline Fire

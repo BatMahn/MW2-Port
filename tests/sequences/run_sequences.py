@@ -11016,6 +11016,21 @@ def silver_staff_native_wall_and_formation(c):
 
 
 @sequence
+def silver_staff_sighting_releases_formation_waypoint(c):
+    """The Warhammer clears its formation waypoint when assigned the sighted Rifleman."""
+    end = 11814
+    run = c.run(secs=end / 182 + 0.01, throttle=0, twist=0, mission='SILVSCN1', dos_look=True,
+                mech='maddog/mdg00std', size='640x480', dump='/0.001',
+                env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, range(168, end + 1, 9))),
+                     'SDL_AUDIODRIVER': 'none', 'MW2_WATCH_ACTOR': '1'},
+                files={'MW2DIF.CFG': bytes((0, 1, 1, 1, 1, 1, 0, 0))})
+    samples = {state['now'] * 182 // 1000: state for state in run.states}
+    positions = {11292: (122643, -15127), 11598: (121276, -13597), 11616: (121192, -13466)}
+    actual = {tick: (samples[tick].get('w_x'), samples[tick].get('w_z')) for tick in positions if tick in samples}
+    c(actual == positions, 'the Warhammer turns toward its DOS attack waypoint', str(actual))
+
+
+@sequence
 def silver_staff_native_player_wall_jolt(c):
     """The cockpit holds its last position on contact, then settles as the mech keeps pushing."""
     ticks = ' '.join(map(str, range(168, 2521, 14)))
