@@ -20,6 +20,7 @@
 #include "rb_gl12.h"
 #include "glr.h"
 #include "dos_raster.h"
+#include "wtb.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -1409,6 +1410,22 @@ static void world_tri(const wv *v0, const wv *v1, const wv *v2)
     if (F->u_dos != 0 && G.prog == RB_PROG_WORLD_DOS) {   /* the DOS edition (world.frag) */
         int kind = (int)(fl->color[0] + 0.5f);
         float base = floorf(fl->color[1] + 0.5f), Cc = floorf(fl->color[2] + 0.5f);
+        const int texture_flags = -fl->texsel;
+        const int texture_off = kind == 2 && fl->texsel < 0 && (texture_flags & F->u_notex & 3);
+        wv flat;
+        if (texture_off) {
+            /* 0x38d73 converts the textured material to its palette ramp. */
+            kind = 1;
+            Cc = (texture_flags & 16) ? 160.0f : 208.0f;
+            const int vertex = (int)(fl - g_vs) + g_vfirst;
+            int first = vertex - vertex % 3;
+            while (first > g_vfirst && vertex - first < 3 * (WTB_MAX_POLY_VERTS - 2) &&
+                   (dos_ebits(first) & 4) == 0)
+                first -= 3;
+            flat = *fl;
+            flat.texsel = first >= g_vfirst && (dos_ebits(first) & 4) ? first + 1 : 0;
+            v[0] = &flat;
+        }
         float n[3], ctr[3], wc[3], nl, nf[3], f, lev;
         if (fl->cockpit_rank == -1) return;
         if (kind == 4) {   /* a billboard's texel indices as they are */

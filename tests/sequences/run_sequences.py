@@ -9842,7 +9842,8 @@ def dos_opening_surface_raster(c):
         ('CINDSCN1', '1', '640x480', ((356, 275, (8, 12, 12)), (267, 275, (12, 16, 20)))),
         ('TEALSCN1', '0', '640x480', ((217, 232, (255, 203, 130)), (195, 224, (219, 105, 40)))),
         # XGA catches both the textured span edge and its overlap with the shaded terrain.
-        ('CINDSCN1', '1', '1024x768', ((349, 388, (12, 16, 20)), (665, 388, (12, 16, 20)), (355, 389, (4, 4, 8)))),
+        ('CINDSCN1', '1', '1024x768', ((349, 388, (12, 16, 20)), (665, 388, (12, 16, 20)),
+                                    (355, 389, (4, 4, 8)), (665, 265, (4, 4, 8)), (560, 264, (0, 0, 0)))),
     )
     for mission, clan, size, samples in cases:
         run = c.run(f'_{mission}_{size}', secs=5, throttle=0, mech=None, mission=mission, dos_look=True,
@@ -9854,6 +9855,21 @@ def dos_opening_surface_raster(c):
             offset = (y * width + x) * 3
             sample = tuple(pixels[offset:offset + 3])
             c(sample == rgb, '%s matches the DOS surface at (%d, %d)' % (mission, x, y), str(sample))
+
+    with open(os.path.join(GTEST, 'MW2SND.CFG'), 'rb') as source:
+        snd = bytearray(source.read())
+    snd[0x18:0x1c] = bytes(4)
+    run = c.run('_terrain_off', secs=5, throttle=0, mech=None, mission='CINDSCN1', dos_look=True,
+                size='640x480', shots=[((tick - 21) / 182, 'opening')],
+                env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_RENDER': '640x480',
+                     'MW2_CLAN': '1', 'SDL_AUDIODRIVER': 'none'},
+                files={'MW2SND.CFG': bytes(snd)})
+    width, _, pixels = ppm(run.shots['opening'])
+    for x, y in ((224, 139), (409, 142), (376, 146)):
+        offset = (y * width + x) * 3
+        sample = tuple(pixels[offset:offset + 3])
+        c(sample == (4, 4, 8), f'Falcon Trial uses the DOS roof colour at ({x}, {y}) with terrain textures off',
+          str(sample))
 
 
 @sequence

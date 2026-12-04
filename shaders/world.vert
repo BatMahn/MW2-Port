@@ -236,8 +236,15 @@ void main() {
   int near_plane = exact_pit ? DOS_COCKPIT_NEAR : (u_dos != 0 && u_dos_smooth == 0 ? u_dos_near : 0);
   float span_selector = near_plane > 0 ? abs(a_texsel) : a_texsel;
   int span_kind = int(a_color.r + 0.5);
+  int texture_flags = -int(a_texsel);
+  bool texture_off = u_dos != 0 && span_kind == 2 && a_texsel < 0.0 &&
+                     (texture_flags & u_notex & 3) != 0;
+  if (texture_off) {
+    span_kind = 1;
+    span_selector = float(dos_texture_fan_start(vertex_id - vertex_id % 3) + 1);
+  }
   bool exact_flat = u_dos == 1 && near_plane > 0 && pit == 0 && v_bb == 0 && u_unlit == 0 &&
-                    u_shadow == 0 && u_wire.a == 0.0 && span_kind <= 1 && a_texsel > 0.5 &&
+                    u_shadow == 0 && u_wire.a == 0.0 && span_kind <= 1 && span_selector > 0.5 && (a_texsel > 0.5 || texture_off) &&
                     (u_vp == vec2(320, 200) || u_vp == vec2(640, 480) || u_vp == vec2(1024, 768));
   ivec3 flat_rows = ivec3(0, 32767, -32768);
   if (u_dos != 0 && !native_pit && (span_kind == 3 || exact_flat) && span_selector > 0.5 && e < 256) {
@@ -367,7 +374,11 @@ void main() {
   // DOS sorts and shades each face from the same camera-space key (MW2.EXE 0x3e46c..0x3e508).
   // The fan starts at edge bit 4 and ends at edge bit 2. A missing face leaves the key at -1,
   // which makes fog use pixel depth.
+#if DOS_LOOK
+  float v_dkey = -1.0;
+#else
   v_dkey = -1.0;
+#endif
 #if DOS_LOOK
   float far_depth = 4.0 * u_far;
   bool check_far = u_dos != 0 && far_depth > 0.0 && pit == 0 && v_bb == 0 && u_unlit == 0 &&
@@ -407,10 +418,16 @@ void main() {
   v_viewpos = (u_view * vec4(p, 1.0)).xyz; v_world = p;
   // the Titanium vertex fog worked out at the vertex (u_tifog.z = 1: the RENDITION renderer - zredline.dll sends each
   // vertex's fog byte, 0x100056d8, and the Verite iterates it across the polygon, screen-linear INFERRED)
+#if DOS_LOOK
+  v_rank_values = ivec4(floatBitsToInt(v_dkey), 0, 0, 0);
+  v_texture_corner7 = ivec4(0);
+#else
   { float vz = max(-v_viewpos.z, 1.0); v_tivf = 1.0 - (u_tifog.y > 0.0 ? 1.0 - min(1.0, vz / u_tifog.y) : 1.0) * u_tifog.w; }
+#endif
   v_normal = nrm; v_uv = a_uv; v_color = a_color; v_texsel = int(floor(a_texsel + 0.5)); v_sphere_bits = floatBitsToInt(a_sphere);
 #if DOS_LOOK
-  if (u_dos != 0) v_color.r = floor(a_color.r + 0.5);
+  if (u_dos != 0) v_color.r = float(span_kind);
+  if (texture_off) v_color.b = (texture_flags & 16) != 0 ? 160.0 : 208.0;
   if (u_dos != 0 && span_kind <= 1) v_texsel = exact_flat && e < 256 ? int(span_selector + 0.5) : 0;
   if (native_pit) {
     // The cockpit can straddle the near plane. Use perspective interpolation
@@ -445,16 +462,16 @@ void main() {
   int hi = e / 32; e -= hi * 32; int corner = e - 3 * (e / 3);
   v_bary = vec3(corner == 0 ? 1.0 : 0.0, corner == 1 ? 1.0 : 0.0, corner == 2 ? 1.0 : 0.0); v_emask = (e / 3) | (hi << 3);
 #if DOS_LOOK
-  int kind = int(a_color.r + 0.5);
+  int kind = span_kind;
   if (u_dos == 1 && pit == 0 && u_dos_smooth == 0 && u_dos_near > 0 && kind >= 1 && kind <= 3) {
     // Each fan triangle repeats the polygon's first corner.
-    int first = kind == 3 ? int(span_selector + 0.5) - 1 : vertex_id - vertex_id % 3;
+    int first = kind == 3 || texture_off ? int(span_selector + 0.5) - 1 : vertex_id - vertex_id % 3;
     v_dos_light = int(dos_polygon_light(first >= 0 ? dos_vpos(first) : p, nrm));
   }
   bool affine = v_texsel < 0 && ((-v_texsel) & 4) != 0;
   bool clipped_affine = v_texsel < 0 && ((-v_texsel) & 8) != 0;
   if (u_dos == 1 && (affine ? u_dos_near > 0 : u_dos_near >= 321) && pit == 0 && v_bb == 0 && u_unlit == 0 &&
-      u_shadow == 0 && u_wire.a == 0.0 && int(a_color.r + 0.5) == 2 && v_texsel < 0 &&
+      u_shadow == 0 && u_wire.a == 0.0 && kind == 2 && v_texsel < 0 &&
       (u_vp == vec2(320, 200) || u_vp == vec2(640, 480) || u_vp == vec2(1024, 768))) {
     dos_texture_corners(vertex_id, affine ? (clipped_affine ? 6 : 7) : 5);
   }

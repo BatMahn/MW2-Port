@@ -17,6 +17,7 @@ V_LOCATIONS
 #if DOS_LOOK
 VLOC(13) flat in ivec4 v_dos_corners[3];
 #define v_tic intBitsToFloat(v_dos_extra.xyz)
+#define v_dkey intBitsToFloat(v_rank_values.x)
 #endif
 layout(location = 0) out vec4 o_color;
 
@@ -321,7 +322,7 @@ void main() {
     if (kind == 0 && !flat_fallback) { o_color = vec4(dos_colour(base), 1.0); return; }
     float f = 127.0;
     if (nl > 0.0) {
-      if (u_dos == 1 && v_cockpit > 0) {
+      if (u_dos == 1 && v_cockpit_count >= 0 && v_cockpit > 0) {
         int pit = min(v_cockpit - 1, 127);
         f = float(u_pit_light4[pit >> 2][pit & 3]);
       } else if (u_dos == 1 && u_dos_smooth == 0 && u_dos_near > 0 && kind >= 1 && kind <= 3) {
@@ -413,6 +414,8 @@ void main() {
   // Titanium (mercsw.dll): the vertex fog the D3D plugin takes as the specular alpha a (fog = 1 - a); the world, the
   // objects and the ground (0x10053474, 0x10001b53): a = (1 - min(1, z / Z)) x the camera's factor (density Y's
   // ground fog / low cloud, 0x1006a851); Z = 0: no distance fog
+#if !DOS_LOOK
   if (u_tifog.x > 0.5) ff = u_tifog.z > 0.5 ? v_tivf : 1.0 - (u_tifog.y > 0.0 ? 1.0 - min(1.0, fz / u_tifog.y) : 1.0) * u_tifog.w;
+#endif
   o_color = vec4(lit + (u_fog_color - lit) * ff, u_blend != 0 ? ta * u_alpha : u_alpha);
 }
