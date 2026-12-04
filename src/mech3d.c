@@ -445,6 +445,7 @@ static int world3d_append_chunks(prj_archive *a, const char *record, const bwd_c
                 }
             p->bounds_radius = sqrtf(radius_sq);
         }
+        p->scrg_root = i == scrg_obj;
         p->scrg = scrg_obj >= 0;   /* the patch object and its children (the 3 x 3 tiles) */
         if (i == scrg_obj && p->model.object_count) {   /* the grid step from the patch model's x / z extent (0x100113f0) */
             const wtb_object *o = &p->model.objects[0];

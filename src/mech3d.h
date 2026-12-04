@@ -44,6 +44,7 @@ typedef struct {
     int       hidden;        /* not drawn and not solid (a building's destroyed variant before, its intact one after) */
     unsigned  tint;          /* 0x1RRGGBB: drawn in this colour (the target viewer's damage colours); 0 = its own */
     int       sparse;        /* world objects: an OBJECT DENSITY object (type 0xc0), hidden while the density is LOW */
+    int       scrg_root;     /* the scrub patch root is submitted after its tiles */
     int       scrg;          /* world objects: in a record with a SCRG chunk - the scrub patch that follows the camera
                               * (engine 0x100113f0 / 0x10011570, DOS 0x1f120 / 0x1f270) */
     char      rec[11];       /* world objects: the record that placed it, and its OBJ node index there (GT A / B) */

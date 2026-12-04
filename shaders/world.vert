@@ -458,6 +458,11 @@ void main() {
       (u_vp == vec2(320, 200) || u_vp == vec2(640, 480) || u_vp == vec2(1024, 768))) {
     dos_texture_corners(vertex_id, affine ? (clipped_affine ? 6 : 7) : 5);
   }
+  // Respect hardware clipping for faces that have neither clipped span
+  // geometry nor a valid interpolated position.
+  if (u_dos == 1 && a_tic.w == 1.0 && gl_Position.w > 0.0 &&
+      abs(gl_Position.z) <= gl_Position.w)
+    gl_Position.z = a_tic.x * gl_Position.w;
 #endif
   // the depth: GL's window z (z / w x 0.5 + 0.5, its viewport transform for the depth range 0..1) times w - SDL_GPU's
   // clip z runs 0..w and its rasterizer divides by w again, giving GL's depth back to within the last bit

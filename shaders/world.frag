@@ -354,11 +354,14 @@ void main() {
       o_color = vec4(dos_palette_spans(lev, flat_index), 1.0);
       return;
     }
-    bool affine = v_cockpit_count < 0 ? v_cockpit_count <= -8 :
+    bool affine = v_cockpit_count < 0 ? ((-v_cockpit_count) & DOS_TEXTURE_MODE_MASK) != 0 :
                   v_texsel < 0 && ((-v_texsel) & 4) != 0;
     vec2 uv = affine ? v_uvl + vec2(0.5) : v_uv;
     vec2 span_uv;
-    if (v_cockpit_count < 0 && dos_texture_uv(span_uv)) uv = span_uv;
+    if (v_cockpit_count < 0) {
+      if (dos_texture_uv(span_uv)) uv = span_uv;
+      else if (((-v_cockpit_count) & DOS_TEXTURE_BOUNDS) != 0) discard;
+    }
     vec4 tx = textureLod(u_tex, uv / u_texsize, 0.0); if (tx.a < 0.5) discard;
     float ti = floor(tx.r * 255.0 + 0.5);
     float si = shade >= 15 ? ti : floor(texelFetch(u_dos_tab, ivec2(int(ti), shade), 0).r * 255.0 + 0.5);

@@ -9837,15 +9837,17 @@ def dos_opening_surface_raster(c):
     tick = 812
     frames = ' '.join(map(str, range(168, tick + 43, 14)))
     cases = (
-        ('JENNSCN1', '0', ((615, 86, (4, 4, 8)), (616, 332, (4, 4, 8)), (305, 245, (0, 0, 0)))),
-        ('PLUMSCN1', '1', ((466, 258, (40, 44, 8)), (413, 246, (40, 32, 8)))),
-        ('CINDSCN1', '1', ((356, 275, (8, 12, 12)), (267, 275, (12, 16, 20)))),
-        ('TEALSCN1', '0', ((217, 232, (255, 203, 130)), (195, 224, (219, 105, 40)))),
+        ('JENNSCN1', '0', '640x480', ((615, 86, (4, 4, 8)), (616, 332, (4, 4, 8)), (305, 245, (0, 0, 0)))),
+        ('PLUMSCN1', '1', '640x480', ((466, 258, (40, 44, 8)), (413, 246, (40, 32, 8)))),
+        ('CINDSCN1', '1', '640x480', ((356, 275, (8, 12, 12)), (267, 275, (12, 16, 20)))),
+        ('TEALSCN1', '0', '640x480', ((217, 232, (255, 203, 130)), (195, 224, (219, 105, 40)))),
+        # XGA catches both the textured span edge and its overlap with the shaded terrain.
+        ('CINDSCN1', '1', '1024x768', ((349, 388, (12, 16, 20)), (665, 388, (12, 16, 20)), (355, 389, (4, 4, 8)))),
     )
-    for mission, clan, samples in cases:
-        run = c.run('_' + mission, secs=5, throttle=0, mech=None, mission=mission, dos_look=True,
-                    size='640x480', shots=[((tick - 21) / 182, 'opening')],
-                    env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_RENDER': '640x480',
+    for mission, clan, size, samples in cases:
+        run = c.run(f'_{mission}_{size}', secs=5, throttle=0, mech=None, mission=mission, dos_look=True,
+                    size=size, shots=[((tick - 21) / 182, 'opening')],
+                    env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_RENDER': size,
                          'MW2_CLAN': clan, 'SDL_AUDIODRIVER': 'none'})
         width, _, pixels = ppm(run.shots['opening'])
         for x, y, rgb in samples:

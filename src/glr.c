@@ -58,6 +58,10 @@ typedef struct {
     int first, part, polygon, sequence, scene_order;
     uint16_t flags;
     uint8_t count, flat;
+#if !defined(MW2_RB_GL12)
+    float sphere[4];
+    uint8_t sort_only, cockpit, scrub, scrub_root;
+#endif
 } glr_dos_face;
 
 typedef struct {
@@ -554,9 +558,51 @@ static void dos_record_face(glr_dos_face *face, const mech3d_part *part,
     *face = (glr_dos_face){
         .first = first, .part = part_index, .polygon = polygon,
         .sequence = part->dos_draw_sequence, .scene_order = part->dos_scene_order,
-        .flags = (uint16_t)flags, .count = (uint8_t)count
+        .flags = (uint16_t)flags, .count = (uint8_t)count,
+#if !defined(MW2_RB_GL12)
+        .sort_only = first < 0 || part->dos_pit,
+        .cockpit = part->dos_pit != 0,
+        .scrub = part->scrg != 0, .scrub_root = part->scrg_root != 0,
+#endif
     };
 }
+
+#if !defined(MW2_RB_GL12)
+/* DOS queues the authored triangle before drawing a camera-facing sprite.
+ * Retain both windings here so the normal view test picks the original one. */
+static void dos_record_sprite(glr_dos_face *face, const mech3d_part *part, int pi,
+                              const wtb_object *object, int polygon)
+{
+    const wtb_poly *poly = &object->polys[polygon];
+    const float cy = cosf(part->yaw * 3.14159265f / 180.0f), sy = sinf(part->yaw * 3.14159265f / 180.0f);
+    dos_record_face(face, part, pi, polygon, 3, -1, part->dos_draw_flags);
+    for (int i = 0; i < 3; i++) {
+        const wtb_vertex *vertex = &object->verts[poly->idx[i]];
+        const float x = (float)vertex->x, y = (float)wtb_dos_vertex_y(vertex), z = (float)vertex->z;
+        float *corner = face->corner[i];
+        if (part->has_rot) {
+            const float *rot = part->rot;
+            for (int axis = 0; axis < 3; axis++)
+                corner[axis] = rot[3 * axis] * x + rot[3 * axis + 1] * y + rot[3 * axis + 2] * z;
+        } else {
+            corner[0] = cy * x + sy * z;
+            corner[1] = y;
+            corner[2] = -sy * x + cy * z;
+        }
+        for (int axis = 0; axis < 3; axis++) corner[axis] += (float)part->pos[axis];
+        corner[2] = -corner[2];
+    }
+    float first[3], second[3];
+    for (int i = 0; i < 3; i++) {
+        first[i] = face->corner[1][i] - face->corner[0][i];
+        second[i] = face->corner[2][i] - face->corner[1][i];
+    }
+    face->normal[0] = first[2] * second[1] - first[1] * second[2];
+    face->normal[1] = first[0] * second[2] - first[2] * second[0];
+    face->normal[2] = first[1] * second[0] - first[0] * second[1];
+}
+
+#endif
 
 static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256][3],
                      texture *const slots[GLR_SLOTS], int camo, int clan, int bounds)
@@ -693,7 +739,12 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                             if (!g) continue;
                             r->kl[li] = g; r->kl_cap[li] = nc;
                         }
-                        if (outline) dos_record_face(outline, part, pi, k, q->n, -1, part->dos_draw_flags);
+                        if (outline) {
+                            dos_record_face(outline, part, pi, k, q->n, -1, part->dos_draw_flags);
+#if !defined(MW2_RB_GL12)
+                            memcpy(outline->sphere, psph, sizeof outline->sphere);
+#endif
+                        }
                         for (e = 0; e < q->n; e++) {
                             const wtb_vertex *va = &o->verts[q->idx[e]], *vb = &o->verts[q->idx[(e + 1) % q->n]];
                             float *d = r->kl[li] + (size_t)r->kl_n[li] * KL_F;
@@ -766,6 +817,13 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                     /* Titanium (0x1004ef4c, mode 0): the same corners (u 0: v 0 the top, v > 0 the foot) and square on
                      * the edge's screen length, corner UVs (0,0) (0,1) (1,1) (1,0) (0x1009dfe0); its bitmap from the
                      * Titanium bank 0 (0x10001375 without + 0x100), the vertex colour 0xc8 grey (drawn below) */
+#if !defined(MW2_RB_GL12)
+                    if (pass == 1 && dos_faces && !part->dos_pit && q->n == 3) {
+                        glr_dos_face *sprite = &dos_faces[dos_count++];
+                        dos_record_sprite(sprite, part, pi, o, k);
+                        memcpy(sprite->sphere, psph, sizeof sprite->sphere);
+                    }
+#endif
                     int bs = (q->color >> 4) & 0xff, ft = -1, tp = -1, k2;
                     texture *const *bk = ti ? r->ti_bank0 : r->bank0;
                     const int bb0 = ti ? GLR_TB : GLR_B0;
@@ -1179,7 +1237,14 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                         n++;
                     }
                 }
-                if (dos_faces && !part->dos_pit && !part->shadow && q->n <= WTB_MAX_POLY_VERTS) {
+#if defined(MW2_RB_GL12)
+                const int queue_face = !part->dos_pit;
+#else
+                /* The cockpit arms also take part in the world sort. Their
+                 * raster pass still uses the separate cockpit depth list. */
+                const int queue_face = !part->dos_pit || part->group == 5 || part->group == 6;
+#endif
+                if (dos_faces && queue_face && !part->shadow && q->n <= WTB_MAX_POLY_VERTS) {
                     glr_dos_face *entry = &dos_faces[dos_count++];
                     const float *first = buf + pfirst * FLOATS_PER_VERTEX;
                     dos_record_face(entry, part, pi, k, q->n, (int)pfirst,
@@ -1187,6 +1252,9 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                     const float kind = floorf(first[8] + 0.5f);
                     entry->flat = kind >= 0 && kind <= 1 && batch == GLR_SLOTS;
                     memcpy(entry->normal, first + 3, sizeof entry->normal);
+#if !defined(MW2_RB_GL12)
+                    memcpy(entry->sphere, psph, sizeof entry->sphere);
+#endif
                     for (j = 0; j < q->n; j++) {
                         const size_t vi = j == 0 ? pfirst : j < q->n - 1 ? pfirst + 3 * (size_t)(j - 1) + 1 :
                                           pfirst + 3 * (size_t)(q->n - 3) + 2;
@@ -1990,15 +2058,32 @@ typedef struct {
 static int dos_submission_order(const void *a, const void *b)
 {
     const glr_dos_queue_entry *x = a, *y = b;
-    /* A moving or camera-facing scenery object is still linked at its
-     * original position when the actor layer draws its current pose. */
-    const int xs = x->face->scene_order, ys = y->face->scene_order;
+    const glr_dos_face *xf = x->face, *yf = y->face;
+    /* Moving and camera-facing scenery keep their positions in the list,
+     * even when their current poses come from the actors' vertex buffer. */
+    const int xs = xf->scene_order, ys = yf->scene_order;
     const int x_actor = x->layer == GLR_ACTORS && !xs, y_actor = y->layer == GLR_ACTORS && !ys;
+#if !defined(MW2_RB_GL12)
+    const int x_live = x_actor || xf->scrub, y_live = y_actor || yf->scrub;
+    if (xf->cockpit != yf->cockpit) {
+        if (xf->cockpit) return y_live ? 1 : -1;
+        return x_live ? -1 : 1;
+    }
+    if (x_live != y_live) return y_live - x_live;
+    if (xf->scrub && yf->scrub) {
+        if (xf->scrub_root != yf->scrub_root) return xf->scrub_root - yf->scrub_root;
+        if (xf->part != yf->part) return xf->part - yf->part;
+    } else if (x_live) {
+        if (xf->sequence != yf->sequence) return yf->sequence - xf->sequence;
+        if (xf->scrub != yf->scrub) return yf->scrub - xf->scrub;
+    } else if (xs != ys) return ys - xs;
+#else
     if (x_actor != y_actor) return y_actor - x_actor;
     if (xs != ys) return ys - xs;
-    if (x->face->sequence != y->face->sequence) return y->face->sequence - x->face->sequence;
-    if (x->face->part != y->face->part) return y->face->part - x->face->part;
-    return x->face->polygon - y->face->polygon;
+    if (xf->sequence != yf->sequence) return yf->sequence - xf->sequence;
+#endif
+    if (xf->part != yf->part) return yf->part - xf->part;
+    return xf->polygon - yf->polygon;
 }
 
 static void dos_face_key(glr_dos_queue_entry *item, const float eye[3], const int64_t rows[3][3],
@@ -2008,7 +2093,16 @@ static void dos_face_key(glr_dos_queue_entry *item, const float eye[3], const in
     const float facing = (f->corner[0][0] - eye[0]) * f->normal[0] +
                          (f->corner[0][1] - eye[1]) * f->normal[1] +
                          (f->corner[0][2] - eye[2]) * f->normal[2];
+#if defined(MW2_RB_GL12)
     if (facing <= 0.0f) return;
+#else
+    if (facing < 0.0f) return;
+    if (f->sphere[3] > 0.0f && far_depth > 0.0f) {
+        const float dx = f->sphere[0] - eye[0], dy = f->sphere[1] - eye[1], dz = f->sphere[2] - eye[2];
+        const float limit = far_depth * 0.25f + f->sphere[3];
+        if (dx * dx + dy * dy + dz * dz > limit * limit) return;
+    }
+#endif
     const int64_t origin[3] = {(int64_t)floor(eye[0] + 0.5), (int64_t)floor(eye[1] + 0.5),
                                (int64_t)floor(-eye[2] + 0.5)};
     int cam[WTB_MAX_POLY_VERTS][3];
@@ -2059,9 +2153,8 @@ static void dos_face_key(glr_dos_queue_entry *item, const float eye[3], const in
     item->clipped = nearest < near_depth;
 }
 
-/* DOS queues faces in object insertion order before its first-pivot depth sort.
- * Retain that order for the flat rasterizer, with geometry still batched by material. */
-static void dos_flat_depths(glr *r, const float eye[3], const int64_t rows[3][3],
+/* Preserve the DOS sort while submitting geometry in material batches. */
+static void dos_draw_depths(glr *r, const float eye[3], const int64_t rows[3][3],
                             int w, int h, const int shifts[2])
 {
     int capacity = 0;
@@ -2085,24 +2178,45 @@ static void dos_flat_depths(glr *r, const float eye[3], const int64_t rows[3][3]
     qsort(queue, (size_t)count, sizeof *queue, dos_submission_order);
     for (int i = 0; i < count; i++) { indices[i] = i; keys[i] = queue[i].key; }
     glr_dos_depth_sort(indices, keys, 0, count - 1);
+#if !defined(MW2_RB_GL12)
+    /* Retain the range of geometric depths for draws outside this list.
+     * Give consecutive faces at least two 24-bit depth units of separation. */
+    const int max_depth = 16777215;
+    int previous_depth = max_depth;
+    for (int i = 0; i < count; i++) {
+        const int key = keys[i] & ~0x40000000;
+        const double z = 0.5 * (1.0 + (double)r->F.u_dos_depth[0] + (double)r->F.u_dos_depth[1] / key);
+        int depth = keys[i] & 0x40000000 ? max_depth - 1 : (int)lround(z * max_depth);
+        if (depth > previous_depth - 2) depth = previous_depth - 2;
+        if (depth < 0) depth = 0;
+        keys[i] = previous_depth = depth;
+    }
+#endif
 
     for (int li = 0; li < GLR_LAYERS; li++) {
         glr_layer *layer = &r->layer[li];
         float *vertex_depth = NULL;
+#if defined(MW2_RB_GL12)
         int tie = 0;
+#endif
         for (int i = 0; i < count; i++) {
             const glr_dos_queue_entry *item = &queue[indices[i]];
+#if defined(MW2_RB_GL12)
             tie = i && keys[i] == keys[i - 1] ? tie + 1 : 0;
             const int tied = tie || (i + 1 < count && keys[i] == keys[i + 1]);
             if (item->layer != li || !item->face->flat || (!item->clipped && !tied)) continue;
+            const int key = keys[i] & ~0x40000000;
+            const float z = r->F.u_dos_depth[0] + r->F.u_dos_depth[1] / (float)key - (float)tie * 0.000001f;
+#else
+            if (item->layer != li || item->face->sort_only) continue;
+            const float z = (float)(2.0 * keys[i] / max_depth - 1.0);
+#endif
             if (!vertex_depth) {
                 const size_t bytes = (size_t)layer->vertex_count * 4 * sizeof *vertex_depth;
                 vertex_depth = rb_stream(bytes, &layer->dos_depth_offset);
                 memset(vertex_depth, 0, bytes);
                 layer->dos_depth_bound = 1;
             }
-            const int key = keys[i] & ~0x40000000;
-            const float z = r->F.u_dos_depth[0] + r->F.u_dos_depth[1] / (float)key - (float)tie * 0.000001f;
             const int end = item->face->first + 3 * (item->face->count - 2);
             for (int j = item->face->first; j < end; j++) {
                 vertex_depth[4 * j] = z;
@@ -2769,7 +2883,7 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
             U2(r->F.u_dos_depth, -proj[10], 4.0f * proj[14]);
             if (!v->solo && v->ortho_w <= 0.0f && r->F.u_dos == 1 && r->F.u_dos_near > 0 &&
                 !r->F.u_dos_smooth && ((w == 320 && h == 200) || (w == 640 && h == 480) || (w == 1024 && h == 768)))
-                dos_flat_depths(r, eye, (const int64_t (*)[3])R, w, h, sh2);
+                dos_draw_depths(r, eye, (const int64_t (*)[3])R, w, h, sh2);
             if (primary) {   /* the HUD's markers use the main camera, even after an inset draws */
                 memcpy(r->dos_R, R, sizeof r->dos_R);
                 r->dos_sh[0] = sh2[0]; r->dos_sh[1] = sh2[1]; r->dos_vw = w; r->dos_vh = h; r->dos_ok = 1;
