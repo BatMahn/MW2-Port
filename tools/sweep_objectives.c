@@ -252,6 +252,14 @@ static void place_near(msim *s, float x, float z, float dist, float brg_deg)
 static void aim_at(msim *s, float x, float y, float z)
 {
     float dx = x - s->player[0], dz = z - s->player[2], dy = y - (s->player_unit.y + SWEEP_AIM_HEIGHT);
+    if (msim_dos_int && s->pl_mech_ok && s->pl_mech.eye_ok) {
+        /* The DOS shot ray starts at the posed eye. The scripted pilot
+         * moves the whole mech when it picks a firing position. */
+        const mech3d *pose = &s->pl_mech;
+        dx -= pose->eye_pos[0] - (float)pose->origin[0];
+        dy = y - s->player_unit.y - (pose->eye_pos[1] - (float)pose->origin[1]);
+        dz -= pose->eye_pos[2] - (float)pose->origin[2];
+    }
     s->player_facing = s->player_aim_yaw = atan2f(dx, dz) * 180.0f / PI_F;
     s->player_aim_pitch = atan2f(dy, sqrtf(dx * dx + dz * dz)) * 180.0f / PI_F;
 }
