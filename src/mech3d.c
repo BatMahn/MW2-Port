@@ -413,6 +413,7 @@ static int world3d_append_chunks(prj_archive *a, const char *record, const bwd_c
         p->coll = dummy ? -1 : nodes[i].coll;
         p->objtype = nodes[i].objtype;
         p->dos_draw_flags = nodes[i].draw_flags;
+        p->dos_scene_order = out->part_count + 1;
         snprintf(p->rec, sizeof p->rec, "%.10s", record);
         p->obj_index = i;
         p->parent_obj = nodes[i].parent;

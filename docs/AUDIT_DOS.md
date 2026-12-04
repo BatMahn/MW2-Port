@@ -842,6 +842,31 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   them and leaves 0xd2. The captured-order run supplies the DOS order
   only for diagnosis. The renderer still needs to recreate the live
   ordering when the scene changes.
+- The native world list and insertion hooks confirm that a path task or
+  camera-facing pose does not move the underlying scenery object to the
+  head of the world list. The Cadet Training navpoints stay behind the
+  terrain and Plum Wine's DropShip and flame keep their authored positions
+  in the list. Hazen Arena's rail targets enter later than their scene
+  record position because objects inside terrain blocks are created after
+  the scene loads. The flat-face queue now uses that loader order across
+  render layers. This restores DOS index 0x0a at (330,233) in Scorching
+  Sand on OpenGL. The other eleven OpenGL captures and all twelve Vulkan
+  captures keep their existing palette indices.
+- The render list is separate from the collision list. A scrub attach
+  (0x1fa90) walks the children in reverse record order and inserts each at
+  the head, so the renderer sees the children in forward order followed
+  by their root. Source logs in Cadet Training show the far Mad Dog's
+  representation 2 entering at tick 0, the scrub reattaching after it,
+  and the other Mad Dog changing to representation 0 at tick 168 and
+  entering ahead of the scrub. The same allocation persists through the
+  tick-812 capture. The native LOD pass at 0x37580 uses eye (0,0,0) and
+  scale 2.0 at tick 0 in Cadet Training, Scorching Sand and the first
+  Falcon Trial. It uses the posed cockpit eye at tick 168. The port
+  initially registers both training enemies at full detail during its
+  first aim update, then changes the far enemy to representation 2.
+  That moves its faces ahead of the close enemy even though DOS keeps
+  the initial far representation. The mixed-material pass still needs
+  to model representation changes and scrub links in one draw order.
 - Plum Wine's DropShip hull has a face whose projected corners lie
   on a diagonal at SVGA. At XGA they are (542,166), (528,181),
   (520,189) and (538,171), giving a signed doubled area of 10 square pixels

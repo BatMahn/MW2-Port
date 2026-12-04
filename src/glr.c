@@ -55,7 +55,7 @@ typedef struct {
 
 typedef struct {
     float corner[WTB_MAX_POLY_VERTS][3], normal[3];
-    int first, part, polygon, sequence;
+    int first, part, polygon, sequence, scene_order;
     uint16_t flags;
     uint8_t count, flat;
 } glr_dos_face;
@@ -553,7 +553,8 @@ static void dos_record_face(glr_dos_face *face, const mech3d_part *part,
 {
     *face = (glr_dos_face){
         .first = first, .part = part_index, .polygon = polygon,
-        .sequence = part->dos_draw_sequence, .flags = (uint16_t)flags, .count = (uint8_t)count
+        .sequence = part->dos_draw_sequence, .scene_order = part->dos_scene_order,
+        .flags = (uint16_t)flags, .count = (uint8_t)count
     };
 }
 
@@ -1989,8 +1990,12 @@ typedef struct {
 static int dos_submission_order(const void *a, const void *b)
 {
     const glr_dos_queue_entry *x = a, *y = b;
-    const int x_actor = x->layer == GLR_ACTORS, y_actor = y->layer == GLR_ACTORS;
+    /* A moving or camera-facing scenery object is still linked at its
+     * original position when the actor layer draws its current pose. */
+    const int xs = x->face->scene_order, ys = y->face->scene_order;
+    const int x_actor = x->layer == GLR_ACTORS && !xs, y_actor = y->layer == GLR_ACTORS && !ys;
     if (x_actor != y_actor) return y_actor - x_actor;
+    if (xs != ys) return ys - xs;
     if (x->face->sequence != y->face->sequence) return y->face->sequence - x->face->sequence;
     if (x->face->part != y->face->part) return y->face->part - x->face->part;
     return x->face->polygon - y->face->polygon;
