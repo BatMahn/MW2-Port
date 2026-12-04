@@ -11379,7 +11379,7 @@ def umber_wall_native_attack_route(c):
 @sequence
 def umber_wall_native_mine_aim(c):
     """The second gunship and a later LRM volley aim at original DOS geometry."""
-    end = 53466
+    end = 55440
     ticks = ' '.join(map(str, range(168, end + 1, 14)))
     run = c.run(secs=end / 182 + 0.02, throttle=0, twist=0, mission='UMBESCN1', dos_look=True,
                 mech='maddog/mdg00std', size='640x480', dump='/0.001',
@@ -11391,6 +11391,9 @@ def umber_wall_native_mine_aim(c):
         c(abs(twist - angle / 65536) <= 0.001, 'the gunship matches the DOS torso aim at tick %d' % tick, str(twist))
     c('debris bounce 53452 body 6' in run.out.splitlines(),
       'an LRM aimed at the Hovertrain produces the original fragment bounce')
+    kicks = re.findall(r'^debris kick (55426|55440) body (\d+)$', run.out, re.M)
+    c(kicks == [('55426', '0'), ('55426', '1'), ('55440', '1')],
+      'gunship collision debris uses the last placed hull and takes its original kicks', str(kicks))
 
 
 @sequence
