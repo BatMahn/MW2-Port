@@ -1465,6 +1465,9 @@ static void target_fire_delay(msim *s, ai_mind *m)
 static void assign_sighting_target(msim *s, int actor, int who, int clear_order)
 {
     ai_mind *m = &s->minds[actor];
+    /* DOS sighting assignments enter the target state through 0x232c0,
+     * which runs the old state's waypoint cleanup at 0x22a90. */
+    if (msim_dos_int && (m->state == AI_FOLLOW || m->state == AI_PATROL)) ai_waypoint_drop(m);
     m->prev_state = m->state;
     m->state = AI_TARGET;
     m->target = 1;
