@@ -1876,7 +1876,12 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   and carries its current target into the flee state (0x2c8e2). Keeping
   the scenario target available to the flee controller restores the route
   past the firebase and the other units' recorded decisions. The 245-second
-  replay matches 13,820 draws before a targeting delay differs on tick 43288.
+  replay then reaches the firebase objective change. DOS lets the
+  unarmed Firemoth take the new order as a follower on tick 43274.
+  The follower check at 0x244ac reads the AI record, while the leader
+  check at 0x24505 uses the combat record. Preserving that eligibility
+  assigns the reserve leader on tick 43288. The replay matches 14,000
+  draws before an extra port sound pitch roll on tick 43722.
   A retry of native `MAR2SCN1` yielded a matching capture through tick 3830,
   where the DOS run hits invalid memory accesses. The fixture has an empty
   EN01STAR.BWD even though the scene targets that star. An earlier abort

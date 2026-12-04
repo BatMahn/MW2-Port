@@ -10722,7 +10722,7 @@ def bone_machine_native_firebase_rebound(c):
 @sequence
 def bone_machine_native_firemoth_wall_damage(c):
     """The Firemoth takes DOS wall damage and kicks its detached arm pieces."""
-    end = 43078
+    end = 43316
     ticks = ' '.join(map(str, range(168, end + 1, 14)))
     run = c.run(secs=end / 182 + 0.02, throttle=0, twist=0, mission='FUCHSCN1', dos_look=True,
                 mech='maddog/mdg00std', size='640x480', dump='/0.001',
@@ -10753,6 +10753,8 @@ def bone_machine_native_firemoth_wall_damage(c):
         state = flee.get(tick, {})
         position = (state.get('w_x'), state.get('w_z'))
         c(position == point, 'the Firemoth follows the DOS retreat at tick %d' % tick, str(position))
+    states = [flee.get(tick, {}).get('w_st') for tick in (43260, 43274, 43316)]
+    c(states == [4, 3, 4], 'the next scenario order briefly reassigns the unarmed Firemoth', str(states))
 
 
 @sequence
