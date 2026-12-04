@@ -35,6 +35,7 @@ typedef struct {
     int32_t   model_scale[3]; /* applied at world load, reused with a replacement render mesh */
     int       dos_draw_object; /* selected scenery detail within model, for DOS drawing */
     uint16_t  dos_draw_flags;  /* the scene object's authored draw flags */
+    int       dos_draw_point;    /* a posed DUMMY root in the renderer's temporary actor layer */
     int       dos_draw_sequence; /* insertion order of a live unit representation */
     int       dos_scene_order;    /* one-based order of an authored scene object */
     int       flat;          /* draw untextured, in each polygon's palette colour (cockpit frame) */
@@ -87,6 +88,8 @@ typedef struct {
     int          part_count;
     int          node_count;     /* including mount points (DUMMY) */
     int          repr_count;     /* skeleton sets in the record */
+    int          dos_root_point; /* the root is a DUMMY record present in the DOS world sort */
+    int32_t      dos_root_pos[3];/* the last posed world position of that point */
     /* skeleton, kept for posing (mech3d_load only) */
     int          skel_count;
     int16_t      skel_index[MECH3D_MAX_NODES], skel_parent[MECH3D_MAX_NODES];

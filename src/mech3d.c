@@ -18,7 +18,7 @@ typedef struct {
     int     present;
     int16_t parent;
     int32_t offset[3];
-    uint16_t model;
+    uint16_t model, objtype;
 } node;
 
 /* Position of node i; parents missing from a reduced set come from set 0. */
@@ -152,12 +152,25 @@ static int mech3d_load_repr(prj_archive *a, const char *record, int repr, mech3d
                 dst[o.index].offset[2] = 0;
             }
             dst[o.index].model = o.model;
+            dst[o.index].objtype = o.objtype;
         }
     }
     out->repr_count = set + 1;
     /* Unspecified DOS exterior levels retain the full-detail meshes. */
     if (repr < 0 || (repr > set && !(marked_sets && repr <= 3))) goto done;
     if (repr == 0 || repr > set) memcpy(nodes, root_set, MAX_NODES * sizeof *nodes);
+
+    /* The root survives representation changes. DOS submits its DUMMY
+     * point even though the point produces no pixels. Class 0x70 holds
+     * invisible skeleton nodes that are taken out of the world list. */
+    const node *root = nodes[0].present ? &nodes[0] : &root_set[0];
+    if (root->present && root->parent <= 0 && (root->objtype & 0xf0) != 0x70) {
+        prj_record model;
+        if (prj_read(a, poly_type, root->model, &model) == PRJ_OK) {
+            out->dos_root_point = strcasecmp(model.name, "DUMMY") == 0;
+            prj_record_free(&model);
+        }
+    }
 
     for (i = 0; i < MAX_NODES; i++) {
         prj_record mr;
@@ -1285,6 +1298,8 @@ static void pose_parts(mech3d *m, const anim_set *anim, float t, int before_cont
     m->mount_from[0] = (float)m->origin[0]; m->mount_from[1] = (float)m->origin[1]; m->mount_from[2] = (float)m->origin[2];
     for (k = 0; k < m->skel_count; k++) {
         int q;
+        if (m->dos_root_point && m->skel_index[k] == 0 && done[k])
+            for (q = 0; q < 3; q++) m->dos_root_pos[q] = (int32_t)lrintf(wpos[k][q]);
         if (m->pitch_node >= 0 && m->skel_index[k] == m->pitch_node && done[k])
             memcpy(m->pitch_pos, wpos[k], sizeof m->pitch_pos);
         if (m->eye_node >= 0 && m->skel_index[k] == m->eye_node && done[k]) {
