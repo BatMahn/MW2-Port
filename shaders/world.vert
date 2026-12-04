@@ -170,6 +170,14 @@ vec4 dos_inset_span_position(vec2 screen[20], float depth[20], int n, int vertex
   float z = clamp(depth[0] + dot(plane, p - screen[0]), -0.999999, 0.999999);
   return vec4(p / half_view, z, 1.0);
 }
+
+bool dos_pack_flat_corner(ivec2 point, int i, inout ivec3 rows) {
+  if (i >= 12 || any(lessThan(point, ivec2(-32768))) || any(greaterThan(point, ivec2(32767)))) return false;
+  if (point.y <= rows.y) { rows.x = i; rows.y = point.y; }
+  rows.z = max(rows.z, point.y);
+  v_dos_corners[i >> 2][i & 3] = int((uint(point.x) & 0xffffu) | (uint(point.y) << 16));
+  return true;
+}
 #endif
 
 void main() {
@@ -227,9 +235,14 @@ void main() {
   bool exact_pit = u_dos == 1 && pit > 0 && u_dos_smooth == 0;
   int near_plane = exact_pit ? DOS_COCKPIT_NEAR : (u_dos != 0 && u_dos_smooth == 0 ? u_dos_near : 0);
   float span_selector = near_plane > 0 ? abs(a_texsel) : a_texsel;
-  if (u_dos != 0 && !native_pit && int(a_color.r + 0.5) == 3 && span_selector > 0.5 && e < 256) {
+  int span_kind = int(a_color.r + 0.5);
+  bool exact_flat = u_dos == 1 && near_plane > 0 && pit == 0 && v_bb == 0 && u_unlit == 0 &&
+                    u_shadow == 0 && u_wire.a == 0.0 && span_kind <= 1 && a_texsel > 0.5 &&
+                    (u_vp == vec2(320, 200) || u_vp == vec2(640, 480) || u_vp == vec2(1024, 768));
+  ivec3 flat_rows = ivec3(0, 32767, -32768);
+  if (u_dos != 0 && !native_pit && (span_kind == 3 || exact_flat) && span_selector > 0.5 && e < 256) {
     int s = int(span_selector + 0.5) - 1, rel = vertex_id - s, t = rel / 3, cn = rel - 3 * t;
-    vec2 Q[18]; int n = 0; bool ok = true; vec2 h = 0.5 * u_vp;
+    vec2 Q[20]; int n = 0; bool ok = true, packed = true; vec2 h = 0.5 * u_vp;
     ivec3 cam[18];
     int raw_colour[18];
     for (int k = 0; k < 16; k++) {
@@ -243,7 +256,11 @@ void main() {
         vec4 q = u_mvp * wp;
         bool behind = near_plane > 0 ? pcam.z < near_plane : q.z + q.w < 0.0 || q.w <= 0.0;
         if (behind) ok = false;
-        else { ivec2 sp = dos_screen_point(pcam); Q[n] = vec2(float(sp.x) + 0.5, u_vp.y - float(sp.y) - 0.5) - h; }
+        else {
+          ivec2 sp = dos_screen_point(pcam);
+          Q[n] = vec2(float(sp.x) + 0.5, u_vp.y - float(sp.y) - 0.5) - h;
+          if (exact_flat && packed) packed = dos_pack_flat_corner(sp, n, flat_rows);
+        }
         n++;
       }
       if (((int(dos_vf(b, 12) + 0.5) % 32 / 3) & 2) != 0) break;
@@ -254,12 +271,15 @@ void main() {
       // even when the clipped polygon projects to a line.
       vec2 screen[20]; float depth[20]; int m = 0;
       ivec2 corners[20]; int shade[20];
+      packed = true;
+      flat_rows = ivec3(0, 32767, -32768);
       if (t == 0 || (exact_pit && t == 1)) for (int i = 0; i <= n && m < 19; i++) {
         int previous = (i + n - 1) % n, current = i % n;
         ivec3 a = cam[previous], b = cam[current];
         bool a_behind = a.z < near_plane, b_behind = b.z < near_plane;
         if (i > 0 && a_behind != b_behind) {
           ivec2 sp = dos_screen_point(dos_clip_point(a, b, near_plane));
+          if (exact_flat && packed) packed = dos_pack_flat_corner(sp, m, flat_rows);
           if (exact_pit) {
             int lo = a_behind ? previous : current, hi = a_behind ? current : previous;
             corners[m] = sp;
@@ -270,6 +290,7 @@ void main() {
         }
         if (i < n && !b_behind) {
           ivec2 sp = dos_screen_point(b);
+          if (exact_flat && packed) packed = dos_pack_flat_corner(sp, m, flat_rows);
           if (exact_pit) {
             corners[m] = sp;
             shade[m] = raw_colour[current];
@@ -296,16 +317,36 @@ void main() {
       if (m >= 3) gl_Position = exact_pit ? dos_cockpit_span_position(screen, m, n > 3, t, cn)
                                          : dos_inset_span_position(screen, depth, m, cn);
       else gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      if (exact_flat && packed && m >= 3) v_cockpit_count = m;
+      if (exact_flat && m >= 3 && a_tic.w == 1.0) gl_Position.z = a_tic.x * gl_Position.w;
     } else if (ok && n >= 3 && j < n && gl_Position.w > 0.0) {
+      if (exact_flat && packed) v_cockpit_count = n;
       float area = 0.0;
-      for (int i = 0; i < n; i++) { vec2 a = Q[i], b = Q[(i + 1) % n]; area += a.x * b.y - a.y * b.x; }
-      vec2 A = Q[(j + n - 1) % n], B = Q[j], C = Q[(j + 1) % n], e1 = B - A, e2 = C - B;
-      float sg = area > 0.0 ? 1.0 : -1.0;
-      vec2 n1 = length(e1) > 1e-4 ? sg * vec2(e1.y, -e1.x) / length(e1) : vec2(0.0), n2 = length(e2) > 1e-4 ? sg * vec2(e2.y, -e2.x) / length(e2) : vec2(0.0);
-      vec2 m = n1 + n2; float d = 1.0 + dot(n1, n2);
-      vec2 off = d > 1e-3 ? 3.0 * m / d : 3.0 * m;
-      if (length(off) > 24.0) off = off / length(off) * 24.0;
-      gl_Position.xy += off / h * gl_Position.w;
+      vec2 low = Q[0], high = Q[0];
+      bool collapsed_edge = Q[0] == Q[1];
+      for (int i = 1; i < n; i++) {
+        vec2 a = Q[i] - Q[0], b = Q[(i + 1) % n] - Q[0];
+        area += a.x * b.y - a.y * b.x;
+        collapsed_edge = collapsed_edge || a == b;
+        low = min(low, Q[i]);
+        high = max(high, Q[i]);
+      }
+      vec2 extent = high - low;
+      if (u_dos == 1 && near_plane > 0 && pit == 0 && span_kind == 3 && a_texsel != 0.0 &&
+          !collapsed_edge && extent.y >= 3.0 && area >= 0.0 && area <= extent.y) {
+        // A subpixel-thin face can still cover a sample on each DOS scanline.
+        // Give the fragment stage conservative coverage for its integer spans.
+        gl_Position = t < 2 ? dos_cockpit_span_position(Q, n, n > 3, t, cn)
+                            : vec4(2.0, 2.0, 2.0, 1.0);
+      } else {
+        vec2 A = Q[(j + n - 1) % n], B = Q[j], C = Q[(j + 1) % n], e1 = B - A, e2 = C - B;
+        float sg = area > 0.0 ? 1.0 : -1.0;
+        vec2 n1 = length(e1) > 1e-4 ? sg * vec2(e1.y, -e1.x) / length(e1) : vec2(0.0), n2 = length(e2) > 1e-4 ? sg * vec2(e2.y, -e2.x) / length(e2) : vec2(0.0);
+        vec2 m = n1 + n2; float d = 1.0 + dot(n1, n2);
+        vec2 off = d > 1e-3 ? 3.0 * m / d : 3.0 * m;
+        if (length(off) > 24.0) off = off / length(off) * 24.0;
+        gl_Position.xy += off / h * gl_Position.w;
+      }
     }
   }
 #endif
@@ -357,7 +398,7 @@ void main() {
       // Keep geometric depth on near-plane crossings so hardware clipping stays in place.
       else if (polygon_depth && nearest >= float(u_dos_near) &&
                gl_Position.w > 0.0 && abs(gl_Position.z) <= gl_Position.w) {
-        float depth = u_dos_depth.x + u_dos_depth.y / v_dkey;
+        float depth = exact_flat && a_tic.w == 1.0 ? a_tic.x : u_dos_depth.x + u_dos_depth.y / v_dkey;
         if (depth >= -1.0 && depth < 1.0) gl_Position.z = depth * gl_Position.w;
       }
     }
@@ -370,6 +411,7 @@ void main() {
   v_normal = nrm; v_uv = a_uv; v_color = a_color; v_texsel = int(floor(a_texsel + 0.5)); v_sphere_bits = floatBitsToInt(a_sphere);
 #if DOS_LOOK
   if (u_dos != 0) v_color.r = floor(a_color.r + 0.5);
+  if (u_dos != 0 && span_kind <= 1) v_texsel = exact_flat && e < 256 ? int(span_selector + 0.5) : 0;
   if (native_pit) {
     // The cockpit can straddle the near plane. Use perspective interpolation
     // so the shades at the new clipped corners stay inside the polygon's ramp.
@@ -395,7 +437,7 @@ void main() {
   v_cockpit_count = 0;
 #endif
 #if DOS_LOOK
-  v_dos_extra = ivec4(floatBitsToInt(a_tic.rgb), 0);
+  v_dos_extra = ivec4(exact_flat ? flat_rows : floatBitsToInt(a_tic.rgb), 0);
 #else
   v_tic = a_tic.rgb;
 #endif
