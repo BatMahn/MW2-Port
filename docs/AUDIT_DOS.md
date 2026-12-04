@@ -905,9 +905,26 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   original representation selections. In the OpenGL mixed-material
   probe, the two changes recover nine more Scorching Sand pixels in
   VGA and 186 Falcon Trial pixels in XGA, with no lost matches against
-  the scenery-detail probe. Across all twelve captures the mixed
-  probe gains 1,486 exact pixels and loses 32 against v2.42. It still
-  needs verification with moving cameras, texture changes and Vulkan.
+  the scenery-detail probe. The mixed probe initially gained 1,486
+  exact pixels and lost 32 against v2.42. Its older OpenGL rasterizer
+  lacked the zero-height palette span rejection already present in
+  the port. Restoring that check recovers 33 exact pixels without
+  losing a match. Across the twelve captures, the mixed probe gains
+  1,487 exact pixels against v2.42 with no lost matches. The queue
+  still needs verification with moving cameras, texture changes and Vulkan.
+- In the Vulkan probe using the current geometry, ranking the
+  existing queue gains 716 exact pixels and loses 208 across twelve
+  captures. Replaying the DOS live placement of scrub and actor
+  models, recording authored billboard triangles in the sort, and
+  culling by object sphere gains 889 and loses 35 against the same
+  baseline. The losses are all on one row of the Falcon Trial XGA
+  capture: (332,388) through (366,388) change from index 0x63 to
+  0x61. Four additional SVGA captures switching off OBJECT or
+  TERRAIN textures on Plum Wine and Falcon Trial gain 410 exact
+  pixels with no losses. Four attempted moving-view captures are
+  inconclusive because the cockpit heading differs at readback.
+  These comparisons used an audit build; the extension still needs
+  a matched moving-view check and the XGA raster discrepancy traced.
 - Plum Wine's DropShip hull has a face whose projected corners lie
   on a diagonal at SVGA. At XGA they are (542,166), (528,181),
   (520,189) and (538,171), giving a signed doubled area of 10 square pixels
