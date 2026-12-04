@@ -1855,6 +1855,15 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   ranges to signed 16-bit metres (0x2242f). The Wolf Nova star retains its
   nav order during startup on tick 21158. The later VGA projectile hits
   the northwest turret's right gun on tick 21348 at its DOS pose and detail level.
+  In a longer stationary SVGA capture at 14 ticks per update, the reserve
+  Firemoth rubs against the firebase wall. The collision at 0x209a6–0x209b9
+  uses the heading and torso twist from before the turn. Using the pose
+  after the turn sent the hits on ticks 38696 and 38850 into the left arm
+  instead of the left torso. The port now uses the previous pose and the
+  original integer bearing for the damage location. The left arm breaches
+  on tick 39032, and the replay matches all 12,026 draws through tick 39088.
+  The full 245-second replay first differs again at tick 39172, after
+  12,064 matching draws. The extra port draws at that update use bound 10.
   A retry of native `MAR2SCN1` yielded a matching capture through tick 3830,
   where the DOS run hits invalid memory accesses. The fixture has an empty
   EN01STAR.BWD even though the scene targets that star. An earlier abort
@@ -2064,6 +2073,10 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   The port replay shortens the same sleep order and lands a player shot
   on the Dire Wolf or Stormcrow. It checks damage and both assignments
   before and after supplying the second attacker event.
+  A separate stationary SVGA run at 14 ticks per update matches the first
+  1,902 draws. The port adds a firing-delay roll at tick 21518 that the DOS
+  replay skips. The earlier comparison at 19 ticks still matches through
+  its 120-second endpoint.
 - **Bronze Anvil Gauss mount.** Ground vehicles also use convergence pitch at their
   weapon joint (0x276a9) and half the aim pitch at the sight pivot (0x27710). This puts
   the Wolf Tank's Gauss launch at (−20903, 346, 285) on tick 1960 and brings the impact
