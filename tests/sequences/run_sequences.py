@@ -10721,13 +10721,13 @@ def bone_machine_native_firebase_rebound(c):
 
 @sequence
 def bone_machine_native_firemoth_wall_damage(c):
-    """Wall damage follows the Firemoth's pose from before its turn."""
-    end = 39032
+    """The Firemoth takes DOS wall damage and kicks its detached arm pieces."""
+    end = 39200
     ticks = ' '.join(map(str, range(168, end + 1, 14)))
     run = c.run(secs=end / 182 + 0.02, throttle=0, twist=0, mission='FUCHSCN1', dos_look=True,
                 mech='maddog/mdg00std', size='640x480', dump='/0.001',
                 env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_TEST_WATCH': '210:10',
-                     'MW2_CLAN': '1', 'SDL_AUDIODRIVER': 'none'})
+                     'MW2_CLAN': '1', 'SDL_AUDIODRIVER': 'none', 'MW2_DEBRIS_TRACE': '1'})
     expected = {38850: (10.1, 10.8), 39018: (10.1, 3.5), 39032: (10.1, 2.7)}
     actual = {}
     for state in run.states:
@@ -10736,6 +10736,11 @@ def bone_machine_native_firemoth_wall_damage(c):
             armor = list(map(float, state['a_armor'].split(',')))
             actual[tick] = (armor[3], armor[5])
     c(actual == expected, 'left torso and arm damage match the DOS collision at each checkpoint', str(actual))
+    kicks = [(int(tick), int(body)) for tick, body in re.findall(r'^debris kick (\d+) body (\d+)$', run.out, re.M)
+             if 39102 <= int(tick) <= 39172]
+    expected_kicks = [(39102, 2), (39102, 1)]
+    expected_kicks.extend((tick, 2) for tick in range(39116, 39159, 14) for _ in range(2))
+    c(kicks == expected_kicks, 'the Firemoth kicks and clears the detached parts in DOS order', str(kicks))
 
 
 @sequence
@@ -11352,6 +11357,21 @@ def umber_wall_native_takeoff(c):
 def umber_wall_native_attack_route(c):
     """The two gunships switch from the waypoint to the hangar attack in the native order."""
     check_dos_aircraft_replay(c, 'umber_dos_attack.txt', 'UMBESCN1', ((5, 1, 7), (6, 3, 165)), audio_driver='none')
+
+
+@sequence
+def umber_wall_native_mine_aim(c):
+    """The second gunship aims at the original fixed-point mine position."""
+    end = 11802
+    ticks = ' '.join(map(str, range(168, end + 1, 14)))
+    run = c.run(secs=end / 182 + 0.02, throttle=0, twist=0, mission='UMBESCN1', dos_look=True,
+                mech='maddog/mdg00std', size='640x480', dump='/0.001',
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_WATCH_ACTOR': '6',
+                     'MW2_CLAN': '1', 'SDL_AUDIODRIVER': 'none'})
+    angles = {state['now'] * 182 // 1000: state['w_twist'] for state in run.states if 'w_twist' in state}
+    for tick, angle in ((11760, 164524), (11774, 165586), (11802, 167319)):
+        twist = angles.get(tick, math.inf)
+        c(abs(twist - angle / 65536) <= 0.001, 'the gunship matches the DOS torso aim at tick %d' % tick, str(twist))
 
 
 @sequence

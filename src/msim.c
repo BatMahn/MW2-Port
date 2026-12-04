@@ -2266,6 +2266,12 @@ static void blow_off_part(msim *s, int unit, const mech3d *model, int q, unsigne
         /* DOS 0x2b96a tests the sphere centre after rotating it with the detached part. */
         memcpy(d->dos_centre, part->dos_sphere, sizeof d->dos_centre);
         d->dos_hit_points = 16.0f;
+        d->dos_limb_sequence = 0;
+        for (int i = 0; s->dos_hulls && i <= s->actor_count; i++) {
+            if (s->dos_hulls[i].unit != unit) continue;
+            d->dos_limb_sequence = s->dos_hulls[i].sequence;
+            break;
+        }
         /* The selected representation supplies the mesh. The live skeleton
          * supplies the node's rotation countdown when the mesh detaches. */
         const mech3d *skeleton = unit < 0 ? &s->pl_mech : &s->actors[unit].mech;
@@ -2345,6 +2351,10 @@ static void blow_off(msim *s, int unit, unsigned mask, unsigned old)
         dos_blow_off_remaining(s, unit, m, mask, old);
         return;
     }
+    if (msim_dos_int) {
+        dos_blow_off_remaining(s, unit, m, mask, old);
+        return;
+    }
     for (int q = 0; q < m->part_count && s->debris_count < MSIM_MAX_DEBRIS; q++)
         blow_off_part(s, unit, m, q, mask, old);
 }
@@ -2385,27 +2395,34 @@ void msim_dos_kick_debris(msim *s, int actor, const float end[3], const int32_t 
     const int32_t speed = approx_len3_dos(velocity[0], velocity[1], velocity[2]);
     const int32_t radius = actor < 0 ? (int32_t)s->player_radius : (int32_t)s->radius[actor];
     if (!speed || !radius) return;
+    /* 0x2b500 changes the shape flags in place. The probe still visits its
+     * old collision-list position, independent of the physics slot order. */
+    msim_debris *d = NULL;
     for (int i = s->debris_count - 1; i >= 0; i--) {
-        msim_debris *d = &s->debris[i];
-        if (d->kind != 2 || !d->dos_limb_collidable) continue;
+        msim_debris *candidate = &s->debris[i];
+        if (candidate->kind != 2 || !candidate->dos_limb_collidable) continue;
+        if (d && (candidate->dos_limb_sequence < d->dos_limb_sequence ||
+                  (candidate->dos_limb_sequence == d->dos_limb_sequence && candidate->part <= d->part))) continue;
         int32_t centre[3];
-        dos_debris_centre(d, centre);
+        dos_debris_centre(candidate, centre);
         const int32_t dx = (int32_t)end[0] - centre[0], dy = (int32_t)end[1] - centre[1], dz = (int32_t)end[2] - centre[2];
-        if (approx_len3_dos(dx, dy, dz) >= radius + d->dos_limb->dos_sphere[3]) continue;
-        if (!d->moving) {
-            dos_debris_reserve_body(s, d, -1);
-            d->moving = 1;
-        }
-        dos_debris_toss(s, d);
-        const int32_t tossed = approx_len3_dos(d->dos_velocity[0], d->dos_velocity[1], d->dos_velocity[2]);
-        const int32_t scale = tossed > speed ? (int32_t)((int64_t)2 * speed * 65536 / tossed) : 65536;
-        for (int k = 0; k < 3; k++) {
-            d->dos_velocity[k] = dos_projectile_mul(d->dos_velocity[k], scale) + velocity[k];
-            d->v[k] = d->dos_velocity[k] / 65536.0f;
-        }
-        if (s->on_sound) s->on_sound(s->shot_user, 181, d->p);
-        return;
+        if (approx_len3_dos(dx, dy, dz) < radius + candidate->dos_limb->dos_sphere[3]) d = candidate;
     }
+    if (!d) return;
+    if (!d->moving) {
+        dos_debris_reserve_body(s, d, -1);
+        d->moving = 1;
+    }
+    dos_debris_toss(s, d);
+    const int32_t tossed = approx_len3_dos(d->dos_velocity[0], d->dos_velocity[1], d->dos_velocity[2]);
+    const int32_t scale = tossed > speed ? (int32_t)((int64_t)2 * speed * 65536 / tossed) : 65536;
+    for (int k = 0; k < 3; k++) {
+        d->dos_velocity[k] = dos_projectile_mul(d->dos_velocity[k], scale) + velocity[k];
+        d->v[k] = d->dos_velocity[k] / 65536.0f;
+    }
+    if (mw2_development_env("MW2_DEBRIS_TRACE"))
+        fprintf(stderr, "debris kick %d body %d\n", msim_dos_frame_ticks(0, s->now), d->dos_body);
+    if (s->on_sound) s->on_sound(s->shot_user, 181, d->p);
 }
 
 static void dos_kick_debris_on_rebound(msim *s, int actor, const float end[3], const float bounce[3])

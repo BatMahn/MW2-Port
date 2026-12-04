@@ -1862,8 +1862,13 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   instead of the left torso. The port now uses the previous pose and the
   original integer bearing for the damage location. The left arm breaches
   on tick 39032, and the replay matches all 12,026 draws through tick 39088.
-  The full 245-second replay first differs again at tick 39172, after
-  12,064 matching draws. The extra port draws at that update use bound 10.
+  On tick 39088 the detached arm starts its two physics bodies in
+  child-first order (0x2b640). The collision list retains the shapes'
+  original order (0x20570 and 0x2b500). The Firemoth kicks body 2 on
+  tick 39102 and body 1 on the retry. The port had kicked body 2 twice,
+  leaving it in reach for two extra KICKCHNK cues on tick 39172.
+  With both orders restored, the 245-second replay matches 13,227 draws.
+  The original next rebounds a physics body on tick 41860 (0x2ba36).
   A retry of native `MAR2SCN1` yielded a matching capture through tick 3830,
   where the DOS run hits invalid memory accesses. The fixture has an empty
   EN01STAR.BWD even though the scene targets that star. An earlier abort
@@ -2073,10 +2078,15 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   The port replay shortens the same sleep order and lands a player shot
   on the Dire Wolf or Stormcrow. It checks damage and both assignments
   before and after supplying the second attacker event.
-  A separate stationary SVGA run at 14 ticks per update matches the first
-  1,902 draws. The port adds a firing-delay roll at tick 21518 that the DOS
-  replay skips. The earlier comparison at 19 ticks still matches through
-  its 120-second endpoint.
+  In a separate stationary SVGA run at 14 ticks per update, the second
+  gunship aims at the mine's centre at (−18547, 2281, 58708). DOS rounds
+  the transform about the block centre before placing the mine. The
+  port combined the translations in floating point, putting the target
+  1 cm east. That difference shifted the first torso demand on tick
+  11746 and moved the gunship past the 10° firing cutoff on tick 21518.
+  With fixed-point block placement, 5,333 draws match through the
+  next difference, an extra port sound pitch roll on tick 33782.
+  The earlier comparison at 19 ticks matches through its 120-second endpoint.
 - **Bronze Anvil Gauss mount.** Ground vehicles also use convergence pitch at their
   weapon joint (0x276a9) and half the aim pitch at the sight pivot (0x27710). This puts
   the Wolf Tank's Gauss launch at (−20903, 346, 285) on tick 1960 and brings the impact
