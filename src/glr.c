@@ -561,6 +561,27 @@ const wtb_model *glr_visual_model(glr *r, const mech3d_part *part)
     return e->model.object_count ? &e->model : original;
 }
 
+/* MW2.EXE 0x3a658 gives collinear model faces a fixed-point normal of
+ * (-1, -1, -1). They can still affect the order of equal-depth faces. */
+static void dos_fallback_normal(const mech3d_part *part, float facing[3])
+{
+    dos_matrix pose = {0};
+    if (!part->has_rot) {
+        const int32_t yaw = (int32_t)llround((double)part->yaw * 65536.0);
+        pose = dos_matrix_rotation(0, yaw, 0);
+    } else if (part->has_dos_rot) {
+        memcpy(pose.r, part->dos_rot, sizeof pose.r);
+    } else {
+        for (int i = 0; i < 9; i++) pose.r[i] = (int32_t)llround((double)part->rot[i] * 536870912.0);
+    }
+    const int32_t fallback[3] = {-1, -1, -1};
+    int32_t normal[3];
+    dos_matrix_point(&pose, fallback, normal);
+    facing[0] = (float)-normal[0];
+    facing[1] = (float)-normal[1];
+    facing[2] = (float)normal[2];
+}
+
 static void dos_record_face(glr_dos_face *face, const mech3d_part *part,
                             int part_index, int polygon, int count, int first, unsigned flags)
 {
@@ -1271,6 +1292,8 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                     const float kind = floorf(first[8] + 0.5f);
                     entry->flat = kind >= 0 && kind <= 1 && batch == GLR_SLOTS;
                     memcpy(entry->normal, first + 3, sizeof entry->normal);
+                    if (!model->extended && face[0] == 0.0f && face[1] == 0.0f && face[2] == 0.0f)
+                        dos_fallback_normal(part, entry->normal);
 #if defined(MW2_RB_GL12)
                     if (kind == 2 && first[11] < 0.0f) entry->texture_switch = -(int)first[11] & 3;
 #else
@@ -2114,10 +2137,8 @@ static void dos_face_key(glr_dos_queue_entry *item, const float eye[3], const in
     const float facing = (f->corner[0][0] - eye[0]) * f->normal[0] +
                          (f->corner[0][1] - eye[1]) * f->normal[1] +
                          (f->corner[0][2] - eye[2]) * f->normal[2];
-#if defined(MW2_RB_GL12)
     if (facing <= 0.0f) return;
-#else
-    if (facing < 0.0f) return;
+#if !defined(MW2_RB_GL12)
     if (f->sphere[3] > 0.0f && far_depth > 0.0f) {
         const float dx = f->sphere[0] - eye[0], dy = f->sphere[1] - eye[1], dz = f->sphere[2] - eye[2];
         const float limit = far_depth * 0.25f + f->sphere[3];

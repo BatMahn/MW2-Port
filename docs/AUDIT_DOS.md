@@ -1052,11 +1052,22 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   model. MW2.EXE 0x3a658 returns (-1,-1,-1) as their fixed-point
   normal, then rotates it to (1,-1,-1) on this unit. At 0x3e25d
   their facing dot is negative in lesson 1 and positive in lesson 5.
-  The production queue retains its prior facing test while the
-  fallback and the remaining extra face are verified. Applying the
-  current OpenGL tie depths to every tied texture span leaves the
-  two cadet pixels incorrect and loses 266 Falcon Trial matches.
-  The production OpenGL queue keeps its existing tie-depth scope.
+  The production queue now uses that fallback in its facing test.
+  The 49-mission Vulkan sweep gains 105 matches over the affine
+  correction alone. It recovers the three affected pixels in lesson
+  5 and preserves the lesson 1 frame. One sample at (298,313) in
+  lesson 5 regresses. A port-only polygon from the distant target's
+  TC4TRGUN model sorts at key 289,184. DOS rejects that object's
+  sphere before it reaches the queue, with horizontal rejection
+  code 6 at 0x3f6cc. The centre is (90,800, 444, -76,320) cm
+  in both engines. DOS truncates the radius to 157 cm and the port
+  reports 158 cm. The native horizontal plane divides
+  (72,446 × 65,536 − 72,141 × 65,536) by 92,681, placing the
+  centre 215 cm outside the plane. Removing only that entry in
+  the probe restores the sample and six more matches. The OpenGL
+  path still needs its own textured tie handling. Extending its
+  current tie depths to every tied texture span leaves the lesson 5
+  pixels incorrect and loses 266 Falcon Trial matches.
 - Plum Wine's DropShip hull has a face whose projected corners lie
   on a diagonal at SVGA. At XGA they are (542,166), (528,181),
   (520,189) and (538,171), giving a signed doubled area of 10 square pixels
