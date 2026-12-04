@@ -2303,8 +2303,10 @@ static void dos_blow_off_tree(msim *s, int unit, const mech3d *model, int i, uns
             dos_blow_off_tree(s, unit, model, k, mask, old);
             break;
         }
-    for (int k = i - 1; k >= 0; k--)
-        if (model->skel_parent[k] == parent) {
+    /* Some skeletons name the root as its own parent. That root is
+     * an ancestor of its children and never a sibling. */
+    for (int k = i - 1; parent != node && k >= 0; k--)
+        if (model->skel_parent[k] == parent && model->skel_index[k] != parent) {
             dos_blow_off_tree(s, unit, model, k, mask, old);
             break;
         }
