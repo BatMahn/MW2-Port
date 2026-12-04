@@ -1768,7 +1768,9 @@ static void node_assign(msim *s, int table, int leader)
     for (q = 0; q < s->actor_count && pick < 0; q++) {
         const ai_mind *m = &s->minds[q];
         if (q == leader || s->actors[q].table != table || !s->armed[q] || s->units[q].destroyed || (s->powered_down && s->powered_down[q])) continue;
-        if (m->state == AI_IDLE || (m->state == AI_FOLLOW && !combat_out_of_weapons(&s->units[q]))) pick = q;
+        /* DOS 0x244ac passes the follower's AI record to the weapon
+         * check. Only the leader check at 0x24505 uses its combat record. */
+        if (m->state == AI_IDLE || (m->state == AI_FOLLOW && (msim_dos_int || !combat_out_of_weapons(&s->units[q])))) pick = q;
     }
     if (pick < 0) {
         if (s->minds[leader].state != AI_IDLE || combat_out_of_weapons(&s->units[leader])) return;
