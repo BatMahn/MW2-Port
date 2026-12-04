@@ -983,6 +983,24 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   three sides of the viewport, and clipping can exceed the six
   corners passed directly to the fragment shader. The six-corner
   extension is kept in the probe pending those comparisons.
+- Native traces at 0x7496c and 0x75189 show that the perspective
+  viewport clipper visits right, top, left, then bottom. Clipping
+  each edge rounds the UV and reciprocal depth before the next
+  edge, so the order changes texture samples. Both port paths now
+  use the original order. OpenGL gains 100 exact pixel matches in
+  the moving Falcon Trial and 67 in the Aquiline Fire stationary
+  capture. One Aquiline Fire pixel still differs after this change.
+  The current Vulkan captures are unchanged by the order alone.
+- The Vulkan probe supports the longer polygons by expanding the
+  packed texture inputs to eight clipped corners, with shader
+  reconstruction for larger results. With the original clip order,
+  it recovers all 53 earlier moving Falcon Trial losses and gains
+  13,323 stationary and 5,681 moving-view matches overall without
+  losing a match in those sets. The Falcon Trial XGA frame matches
+  786,430 of 786,432 indices. The terrain-textures-off capture has
+  a separate material difference. DOS converts material 0x56dc
+  to a flat 0x1061 for the long roof face when terrain textures
+  are disabled. The port had continued to sample the texture.
 - Plum Wine's DropShip hull has a face whose projected corners lie
   on a diagonal at SVGA. At XGA they are (542,166), (528,181),
   (520,189) and (538,171), giving a signed doubled area of 10 square pixels
