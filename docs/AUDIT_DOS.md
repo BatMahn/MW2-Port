@@ -2118,8 +2118,13 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   DOS uses that contact's normal and velocity for damage (0x27109 and 0x27212).
   It measures the bearing against the mover's last placed torso (0x209a6).
   This restores the right-arm hit on tick 32942 and leaves the gunship's left
-  torso armour intact on tick 57316. The regular random stream matches its
-  first 14,514 draws, until a fragment bounce on tick 61740.
+  torso armour intact on tick 57316. On tick 61614 the Hovertrain's destruction
+  emits eight fragments before its three wreck pieces detach. The missile
+  impact emits four more fragments afterward (0x51b70 and 0x50bbc). The additional
+  WTB pieces use the common parent's transform (0x503fd and 0x50423), so the
+  wreck matches all three recorded launch positions and velocities. Removing
+  the early bounce on tick 61740 carries the match through all 15,406 draws in
+  the 410-second SVGA capture.
   The separate replay at 19 ticks matches through its 120-second endpoint.
 - **Bronze Anvil Gauss mount.** Ground vehicles also use convergence pitch at their
   weapon joint (0x276a9) and half the aim pitch at the sight pivot (0x27710). This puts

@@ -4891,6 +4891,18 @@ static void launch_wreck_parts(msim *s, int q)
     unsigned split_flag = c->model.extended ? 0x1000u : 0x2000u;
     int pieces = c->model.object_count;
     if (pieces > 0 && !(c->model.objects[0].flags & split_flag)) pieces = 1;
+    dos_matrix split_pose;
+    if (msim_dos_int && pieces > 1) {
+        split_pose = dos_part_pose(c);
+        /* 0x503fd creates the additional WTB pieces as siblings of the
+         * first piece. Their placement markers are relative to that parent. */
+        for (int i = 0; c->parent_obj >= 0 && i < s->world->part_count; i++) {
+            const mech3d_part *parent = &s->world->parts[i];
+            if (parent->obj_index != c->parent_obj || strcmp(parent->rec, c->rec) != 0) continue;
+            split_pose = dos_part_pose(parent);
+            break;
+        }
+    }
     for (int i = 0; s->chunky && i < pieces && s->debris_count < MSIM_MAX_DEBRIS; i++) {
         const int piece = msim_dos_int ? pieces - 1 - i : i;
         msim_debris *dd = &s->debris[s->debris_count++];
@@ -4905,14 +4917,12 @@ static void launch_wreck_parts(msim *s, int q)
         debris_start_motion(s, dd, sphere[3], c, -1);
         if (split) {
             memcpy(dd->dos_centre, sphere, sizeof dd->dos_centre);
-            /* DOS 0x50423 places the marker in the parent wreck's local frame. */
             if (piece > 0) {
                 const wtb_vertex *marker = &shape.verts[shape.vert_count];
-                const int32_t offset[3] = {marker->x, marker->y, marker->z};
-                dos_matrix pose = {.p = {c->pos[0], c->pos[1], c->pos[2]}};
+                const int32_t offset[3] = {wtb_vertex_x(marker, 1), wtb_vertex_y(marker, 1), wtb_vertex_z(marker, 1)};
                 int32_t origin[3];
-                memcpy(pose.r, dd->dos_rot, sizeof pose.r);
-                dos_matrix_point(&pose, offset, origin);
+                memcpy(dd->dos_rot, split_pose.r, sizeof dd->dos_rot);
+                dos_matrix_point(&split_pose, offset, origin);
                 for (int k = 0; k < 3; k++) dd->p[k] = (float)origin[k];
             }
         }
@@ -5022,8 +5032,7 @@ static void building_damage(msim *s, int b, float dmg, int owner, const float at
         if (owner == -1) car_inc(s, 0x0d + side_offset);
         car_inc(s, 0x24 + side_offset);
     }
-    /* The impact chunks take their physics slots and Gaussian draws before
-     * the swap can launch any wreck pieces, as captured in DOS. */
+    /* DOS 0x51b70 emits the destruction blast before swapping the model. */
     if (msim_dos_int) building_blast(s, bd, at);
     building_swap(s, b);
     pi = (mech3d_part *)&s->world->parts[bd->intact];
@@ -5063,6 +5072,17 @@ static void building_damage(msim *s, int b, float dmg, int owner, const float at
             if (!s->world->parts[q].hidden && strcmp(s->world->parts[q].rec, pi->rec) == 0) fprintf(stderr, " %s/%d", s->world->parts[q].model_name, s->world->parts[q].obj_index);
         fprintf(stderr, "\n");
     }
+}
+
+static void shot_scenery_impact(msim *s, const msim_shot *shot, int building, int effect_type, const float at[3])
+{
+    /* In DOS the structure finishes breaking up before the projectile
+     * creates its own impact effect (0x51b70, then 0x50bbc). */
+    if (msim_dos_int && building >= 0)
+        building_damage(s, building, combat_weapon_damage(shot->weapon), shot->owner, at);
+    if (effect_type >= 0) effect(s, effect_type, at, missile_fx(shot->weapon));
+    if (!msim_dos_int && building >= 0)
+        building_damage(s, building, combat_weapon_damage(shot->weapon), shot->owner, at);
 }
 
 int msim_aim_thing(const msim *s, float yaw_deg, float cone_deg, float *distance)
@@ -5944,8 +5964,7 @@ static void projectile_step(msim *s, float ticks, int dos_ticks)
                      * 0x200) the damage (0x10046c20) at the projectile's point */
                     int ft = fx_impact_type(combat_weapon_visual(sh->weapon), FX_HIT_GROUND);
                     float hp3[3] = {sh->x, sh->y, sh->z};
-                    if (ft >= 0) effect(s, ft, hp3, missile_fx(sh->weapon));
-                    building_damage(s, MSIM_THING_OF(tg), combat_weapon_damage(sh->weapon), sh->owner, hp3);
+                    shot_scenery_impact(s, sh, MSIM_THING_OF(tg), ft, hp3);
                     gone = 1;
                     sh->life = 0;
                     break;
@@ -6022,8 +6041,7 @@ static void projectile_step(msim *s, float ticks, int dos_ticks)
                 const int structure = b2 >= 0 || (s->world->parts[part].objtype & 0x600);
                 const int visual = combat_weapon_visual(sh->weapon);
                 const int ft = fx_impact_type(visual, structure ? FX_HIT_STRUCT : FX_HIT_GROUND);
-                if (ft >= 0) effect(s, ft, hp3, missile_fx(sh->weapon));
-                if (b2 >= 0) building_damage(s, b2, combat_weapon_damage(sh->weapon), sh->owner, hp3);
+                shot_scenery_impact(s, sh, b2, ft, hp3);
                 /* DOS 0x512dc emits four chunks for a slug on a structure, eight on terrain. */
                 if (msim_dos_int && visual == 0x0b) spawn_debris(s, structure ? 4 : 8, hp3);
                 if (sh->owner == -1 && sh->homing != -2 && mw2_development_env("MW2_MISSILE_TRACE"))   /* TEST ONLY: a guided shot's end */

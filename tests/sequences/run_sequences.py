@@ -11379,7 +11379,7 @@ def umber_wall_native_attack_route(c):
 @sequence
 def umber_wall_native_mine_aim(c):
     """The second gunship and a later LRM volley aim at original DOS geometry."""
-    end = 55440
+    end = 61754
     ticks = ' '.join(map(str, range(168, end + 1, 14)))
     run = c.run(secs=end / 182 + 0.02, throttle=0, twist=0, mission='UMBESCN1', dos_look=True,
                 mech='maddog/mdg00std', size='640x480', dump='/0.001',
@@ -11399,6 +11399,9 @@ def umber_wall_native_mine_aim(c):
     kicks = re.findall(r'^debris kick (55426|55440) body (\d+)$', run.out, re.M)
     c(kicks == [('55426', '0'), ('55426', '1'), ('55440', '1')],
       'gunship collision debris uses the last placed hull and takes its original kicks', str(kicks))
+    late_bounces = re.findall(r'^debris bounce (61740|61754) body (\d+)$', run.out, re.M)
+    c(late_bounces == [('61754', '13')],
+      'the Hovertrain wreck and missile debris take their original physics slots', str(late_bounces))
 
 
 @sequence
