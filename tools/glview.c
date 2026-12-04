@@ -710,6 +710,11 @@ static int g_lodq = 1;
  * reference (focal 320), 3.2 at DOS's 1024 x 768 (115 m: the user's "about 115-120 m"), capped there (larger windows
  * keep the 1024 x 768 distances). Set each frame from the view */
 static float g_lod_focal = 320.0f;
+static float lod_focal_for_window(int height)
+{
+    if (msim_dos_int && g_render_w > 0 && g_render_h > 0) return (float)(g_render_w / 2);
+    return fminf(512.0f, (float)(height > 0 ? height : 480) / 1.5f);
+}
 static float lod_a0(float zoom) { return g_lod_focal / 160.0f * fmaxf(zoom, 1.0f) / (float)g_lodq; }
 static struct { mech3d m[4]; int ok[4], tried; char skel[17]; } g_alod[65];
 static mech3d *actor_lod(int k, const mech3d *full, const char *skel, float dist, int repr)
@@ -6055,7 +6060,7 @@ static int dos_warning_view(void *user, const float convergence[3], const float 
     return (offset >> 16) > -15 && (offset >> 16) < 15;
 }
 
-static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *rec, const char *mission, int camo, int clan)
+static int load(glr *r, SDL_Window *win, prj_archive *ma, prj_archive *ta, int ati, const char *rec, const char *mission, int camo, int clan)
 {
     mech3d m;
     g_snd_ok = 0; g_snd_pit = 1;   /* no camera yet: the sounds hear the cockpit eye (snd_listener) */
@@ -6492,7 +6497,12 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
     g_mech = m;                 /* keep: posed every frame while walking */
     if (g_world && g_sim_ok) {
         msim_set_world(&g_sim, &g_mech);
-        if (msim_dos_int) msim_dos_initial_lods(&g_sim);
+        if (msim_dos_int) {
+            int height = 0;
+            SDL_GetWindowSizeInPixels(win, NULL, &height);
+            g_lod_focal = lod_focal_for_window(height);
+            msim_dos_initial_lods(&g_sim, lod_a0(1.0f));
+        }
         /* The DOS loader creates objects inside terrain blocks after it
          * finishes loading the scene. Preserve that order across layers. */
         for (int i = 0; i < g_sim.clist_seq_n; i++) {
@@ -8347,7 +8357,7 @@ int main(int argc, char **argv)
     r = glr_create();
     if (!r) { exit_code = 1; goto cleanup; }
     glr_set_dos_gouraud(r, dos_gouraud);
-    if (load(r, ma, ta, ati, rec, mission, camo, clan) != 0) { exit_code = 1; goto cleanup; }
+    if (load(r, win, ma, ta, ati, rec, mission, camo, clan) != 0) { exit_code = 1; goto cleanup; }
     g_sfx = sfx_create(ma);   /* NULL without an audio device: silent */
     g_voice_off = g_sfx == NULL;
     if (g_world && g_sim_ok && !g_drop_tex) music_start(g_sim.music_track);   /* the mission was loaded before the mixer existed (with the drop screen: as it fades) */
@@ -8914,7 +8924,7 @@ int main(int argc, char **argv)
                 hud_message_v("Renderer files unavailable.", -1);
             g_mm_ed_req = g_mm_tx_req = -1;
         }
-        if (reload) load(r, ma, ta, ati, rec, mission, camo, clan);
+        if (reload) load(r, win, ma, ta, ati, rec, mission, camo, clan);
         if (g_have_anim && g_walk && !g_world) {
             /* walk sequence 0 on a loop. Key duration is provisional: ~6 keys/s scaled by
              * the mech's TSK rate (70 = Timber Wolf); the engine ties it to ground speed. */
@@ -10169,7 +10179,7 @@ int main(int argc, char **argv)
                 const int vga = fixed_dos_raster && camera_w == 320 && camera_h == 200;
                 /* The DOS simulation uses the selected raster even when presentation scales it to the window
                  * or a live renderer change alters how the picture is drawn. Native retains the SVGA detail cap. */
-                g_lod_focal = fixed_dos_raster ? (float)(camera_w / 2) : fminf(512.0f, (float)camera_h / 1.5f);
+                g_lod_focal = lod_focal_for_window(camera_h);
                 float aspect = (float)camera_w / (float)camera_h;
                 if (vga) aspect /= 1.2f;
                 const float focal_x = 1.0f / (aspect * tanf(v.vfov * 3.14159265f / 360.0f));
