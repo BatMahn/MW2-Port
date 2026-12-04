@@ -2224,7 +2224,8 @@ static void dos_face_key(glr_dos_queue_entry *item, const float eye[3], const in
     for (int i = 0; i < count; i++) {
         const int *p = corners[i];
         const int x = w / 2 + dos_pq64(p[0], shifts[0], p[2]);
-        const int y = h - 1 - (h / 2 + dos_pq64(p[1], shifts[1], p[2]));
+        /* The world rasterizer's centre at 0x3e022 also sets its clip flags. */
+        const int y = h / 2 - dos_pq64(p[1], shifts[1], p[2]);
         out &= (x < 0 ? 1 : 0) | (x >= w ? 2 : 0) | (y < 0 ? 4 : 0) | (y >= h ? 8 : 0);
         depth_sum += p[2];
     }
