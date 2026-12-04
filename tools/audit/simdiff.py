@@ -941,6 +941,53 @@ def projectile_contact_math(rep, rnd, n):
                   (p, delta, center, radius, dos, list(out)))
 
 @test
+def dos_scenery_contact(rep, rnd, n):
+    """DOS 0x20570 tests the endpoint against scenery spheres in collision-list order."""
+    e = emu()
+    L = lib('msim')
+    vec, types, spheres, result = (ctypes.c_int32 * k for k in (3, 2, 8, 6))
+    L.shim_dos_scenery_contact.argtypes = [vec, ctypes.c_int, spheres, types, result]
+    head, first, second = (e.alloc(0x50) for _ in range(3))
+    objects = (first, second)
+    e.w32(0x95b44, head)
+    e.w32(head + 0x10, first)
+    e.w32(first + 0x10, second)
+    for obj in objects:
+        e.w32(obj + 0x24, 6)
+    mover, coordinates, selected = e.alloc(0x110), e.alloc(12), e.alloc(4)
+    for case in range(n * 20):
+        end = [rnd.randint(-60000, 60000) for _ in range(3)]
+        radius = rnd.randint(50, 1000)
+        classes = [rnd.choice((0, 0, 0x100, 0x200)) for _ in objects]
+        balls = []
+        for i, obj in enumerate(objects):
+            ball_radius = rnd.randint(50, 2500)
+            reach = radius + ball_radius
+            offsets = [rnd.randint(-reach, reach) for _ in end]
+            # Test just inside, exactly on, and just outside the strict radius.
+            if case % 4 == 0:
+                offsets = [reach + case % 3 - 1, 0, 0]
+            elif case % 4 == 1 and i == 0:
+                offsets = [0, 0, 0]
+            ball = [a + b for a, b in zip(end, offsets)] + [ball_radius]
+            balls.extend(ball)
+            e.w16(obj + 2, classes[i])
+            for axis, value in enumerate(ball):
+                e.w32(obj + 0x34 + 4 * axis, value)
+        e.w32(mover + 0xe8, radius)
+        for axis, value in enumerate(end):
+            e.w32(coordinates + 4 * axis, value)
+        hit = e.call(0x20570, eax=mover, edx=coordinates, ebx=coordinates + 4,
+                     ecx=coordinates + 8, stack=[selected])
+        winner = objects.index(e.r32(selected)) if hit else -1
+        expected = ([e.rs32(coordinates + 4 * i) for i in range(3)] +
+                    [e.rs32(0x95ad4 + 4 * i) for i in range(3)]) if hit else []
+        actual = result()
+        port = L.shim_dos_scenery_contact(vec(*end), radius, spheres(*balls), types(*classes), actual)
+        rep.check(winner == port and (not hit or expected == list(actual)),
+                  'case %d: DOS %d %s, port %d %s' % (case, winner, expected, port, list(actual)))
+
+@test
 def terrain_child_bounds(rep, rnd, n):
     """DOS 0x1cfe0 splits odd and negative intervals without dropping integer positions."""
     L = lib('msim')
