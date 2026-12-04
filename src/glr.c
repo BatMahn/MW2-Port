@@ -645,7 +645,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
     glr_tipoly *tip = NULL;
     glr_fpoly *fp = NULL;
     glr_dos_face *dos_faces = NULL;
-    int dos_count = 0;
+    int dos_count = 0, dos_points = 0;
     int pi, k, j, a, pass, b, tip_n = 0, tip_cap = 0, pit_o = -1, apoly, fp_n = 0, fp_cap = 0;
     size_t acount[GLR_SLOTS], apos[GLR_SLOTS];
     int cache_geometry = 0;
@@ -657,6 +657,10 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
     r->kl_n[li] = 0;
     for (pi = 0; pi < m->part_count; pi++) {
         const mech3d_part *part = &m->parts[pi];
+        if (part->dos_draw_point) {
+            dos_points += li == GLR_ACTORS;
+            continue;
+        }
         const wtb_model *pm = r->ti_slots && part->ti_model ? part->ti_model : glr_visual_model(r, part);
         const wtb_object *o;
         const int sky = li != GLR_ACTORS && mech3d_part_in_tree(m, pi, r->sky_root);
@@ -676,8 +680,8 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
     pos = calloc(GLR_BATCHES, sizeof *pos);
     if (!buf || !sph || (r->ti_slots && (!tic || !tipn)) || !count || !pos) { free(buf); free(sph); free(tic); free(tipn); free(count); free(pos); return -1; }
 #ifndef MW2_CLASSIC_MAC
-    if (r->dos && cap && r->dos_gouraud != GLR_DOS_GOURAUD_INTERPOLATED)
-        dos_faces = malloc(cap / 3 * sizeof *dos_faces);
+    if (r->dos && (cap || dos_points) && r->dos_gouraud != GLR_DOS_GOURAUD_INTERPOLATED)
+        dos_faces = malloc((cap / 3 + dos_points) * sizeof *dos_faces);
 #endif
     if (r->ti_slots) memcpy(r->ti_pal[li], palette, sizeof r->ti_pal[li]);
 
@@ -690,6 +694,19 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
         }
         for (pi = 0; pi < m->part_count; pi++) {
             const mech3d_part *part = &m->parts[pi];
+            if (part->dos_draw_point) {
+#if !defined(MW2_RB_GL12)
+                if (pass == 1 && dos_faces && li == GLR_ACTORS) {
+                    glr_dos_face *point = &dos_faces[dos_count++];
+                    dos_record_face(point, part, pi, 0, 1, -1, 0);
+                    point->corner[0][0] = (float)part->pos[0];
+                    point->corner[0][1] = (float)part->pos[1];
+                    point->corner[0][2] = -(float)part->pos[2];
+                    memcpy(point->sphere, point->corner[0], sizeof point->corner[0]);
+                }
+#endif
+                continue;
+            }
             /* DOS projects flat scenery at its authored height. */
             const int32_t world_y = part->pos[1] - (r->dos ? part->ground_draw_lift : 0);
             /* TEXTURES TITANIUM: a world object's Titanium model in place of its own; a Titanium mech's parts (ti) */
@@ -2103,6 +2120,11 @@ static int dos_submission_order(const void *a, const void *b)
 {
     const glr_dos_queue_entry *x = a, *y = b;
     const glr_dos_face *xf = x->face, *yf = y->face;
+    /* The DUMMY roots stay at the end of the submitted list, in reverse
+     * placement order, through swaps of their actor's outside model. */
+    const int xp = xf->count == 1, yp = yf->count == 1;
+    if (xp != yp) return xp - yp;
+    if (xp) return yf->part - xf->part;
     /* Moving and camera-facing scenery keep their positions in the list,
      * even when their current poses come from the actors' vertex buffer. */
     const int xs = xf->scene_order, ys = yf->scene_order;
@@ -2137,9 +2159,9 @@ static void dos_face_key(glr_dos_queue_entry *item, const float eye[3], const in
     const float facing = (f->corner[0][0] - eye[0]) * f->normal[0] +
                          (f->corner[0][1] - eye[1]) * f->normal[1] +
                          (f->corner[0][2] - eye[2]) * f->normal[2];
-    if (facing <= 0.0f) return;
+    if (f->count > 1 && facing <= 0.0f) return;
 #if !defined(MW2_RB_GL12)
-    if (f->sphere[3] > 0.0f && far_depth > 0.0f) {
+    if ((f->sphere[3] > 0.0f || f->count == 1) && far_depth > 0.0f) {
         const float dx = f->sphere[0] - eye[0], dy = f->sphere[1] - eye[1], dz = f->sphere[2] - eye[2];
         const float limit = far_depth * 0.25f + f->sphere[3];
         if (dx * dx + dy * dy + dz * dz > limit * limit) return;
@@ -2178,7 +2200,7 @@ static void dos_face_key(glr_dos_queue_entry *item, const float eye[3], const in
             count++;
         }
     }
-    if (count < 3) return;
+    if (count == 0 || (f->count > 1 && count < 3)) return;
     int out = 15;
     int64_t depth_sum = 0;
     for (int i = 0; i < count; i++) {
@@ -2211,7 +2233,6 @@ static int dos_plane_normaliser(int zoom)
 static int dos_sphere_outside(const float sphere[4], const float eye[3], const int64_t camera[3][3],
                               const int zoom[2], const int normaliser[2])
 {
-    if (sphere[3] <= 0.0f) return 0;
     const int64_t delta[3] = {(int64_t)floor(sphere[0] + 0.5) - (int64_t)floor(eye[0] + 0.5),
                              (int64_t)floor(sphere[1] + 0.5) - (int64_t)floor(eye[1] + 0.5),
                              (int64_t)floor(-sphere[2] + 0.5) - (int64_t)floor(-eye[2] + 0.5)};
@@ -2275,7 +2296,8 @@ static void dos_draw_depths(glr *r, const float eye[3], const int64_t rows[3][3]
 #if !defined(MW2_RB_GL12)
             if (part != face->part) {
                 part = face->part;
-                outside = dos_sphere_outside(face->sphere, eye, camera, zoom, normaliser);
+                outside = (face->sphere[3] > 0.0f || face->count == 1) &&
+                          dos_sphere_outside(face->sphere, eye, camera, zoom, normaliser);
             }
             if (outside) {
                 if (!face->sort_only) queue[capacity - 1 - rejected++] = item;

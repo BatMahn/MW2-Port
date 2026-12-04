@@ -10200,7 +10200,8 @@ int main(int argc, char **argv)
                 };
                 msim_camera_lods(&g_sim, &camera);
                 if (msim_dos_int && msim_scenery_draw_lods(&g_sim, &g_mech)) g_mm_world_dirty = 1;
-                for (k = 0; k < g_actor_count; k++) total += g_actors[k].mech.part_count;
+                for (k = 0; k < g_actor_count; k++)
+                    total += g_actors[k].mech.part_count + (g_tex_kind == 3);
                 if (show_pl || (g_cockpit && g_pl_ok)) total += g_pl.part_count + (g_plpit_ok ? g_plpit.part_count : 0);
                 total += g_sim.shot_count + g_sim.debris_count;   /* projectiles in flight, debris */
                 memset(&all, 0, sizeof all);
@@ -10231,6 +10232,11 @@ int main(int argc, char **argv)
                                 mech3d_part *grown = realloc(all.parts, (size_t)(total + tm->part_count) * sizeof *all.parts);
                                 if (grown) { all.parts = grown; total += tm->part_count; src = tm; }
                             }
+                        }
+                        if (g_tex_kind == 3 && src->dos_root_point) {
+                            mech3d_part *point = &all.parts[all.part_count++];
+                            *point = (mech3d_part){.dos_draw_point = 1};
+                            memcpy(point->pos, src->dos_root_pos, sizeof point->pos);
                         }
                         for (q = 0; q < src->part_count; q++) {   /* blown-off locations aren't drawn */
                             int gq = src->parts[q].group;

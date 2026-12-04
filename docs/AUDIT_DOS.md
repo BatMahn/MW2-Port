@@ -1080,14 +1080,21 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   twelve faces at key 390,040, but order the two Gouraud faces
   on column 409 differently. The queue agrees on 335 of 339
   native keys, including the first 315 in insertion order.
-  The remaining differences are three missing navigation point
-  objects and a four-unit depth difference in one face. The
-  three point centres match the scenario's X and Z positions.
-  Their height offset changes from 332 cm on tick 168 to
-  314 cm on tick 812. Inserting just those three captured keys
-  restores 58 indices in a Vulkan probe, including all 48
-  locations lost by the OpenGL ranking probe in this frame.
-  Production still needs the live point positions and order.
+  The remaining differences are three missing point objects
+  and a four-unit depth difference in one face. The points are
+  the Warhawks' DUMMY roots. Their X and Z positions match the
+  units' starts and their height follows the live root node.
+  The point model contains one vertex and produces no pixels.
+  Its OBJ class 0 keeps it in the world list, while the
+  Summoner's class-0x70 root is excluded. These are actor
+  roots even though their locations match NAVP records.
+  The Vulkan queue now keeps the posed points at the end of
+  its input in reverse placement order. The replay reproduces
+  keys 300,368, 301,968 and 395,168 and restores 58 indices.
+  This includes all 48 locations lost by the OpenGL ranking
+  probe in this frame. In Irenes, it adds 29 matches and exposes
+  one remaining Gouraud overlap at (1,350). The Irenes root
+  itself matches the native key of 466,524.
 - Plum Wine's DropShip hull has a face whose projected corners lie
   on a diagonal at SVGA. At XGA they are (542,166), (528,181),
   (520,189) and (538,171), giving a signed doubled area of 10 square pixels
