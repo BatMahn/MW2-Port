@@ -65,7 +65,11 @@ dos_texture_vertex dos_texture_crossing(dos_texture_vertex a, dos_texture_vertex
 
 int dos_clip_texture(inout dos_texture_vertex poly[10], int n, int sides) {
   dos_texture_vertex tmp[10];
-  for (int side = 0; side < 4; side++) {
+  // MW2.EXE 0x7496c clips right, top, left, then bottom.
+  // The order determines how rounded intersections affect later edges.
+  const int order[4] = int[4](2, 1, 0, 3);
+  for (int i = 0; i < 4; i++) {
+    int side = order[i];
     if ((sides & (1 << side)) == 0) continue;
     int axis = side & 1;
     int limit = side < 2 ? 0 : int(u_vp[axis]) - 1, direction = side < 2 ? 1 : -1;

@@ -1277,7 +1277,10 @@ static int dos_textured_spans(const wv *v0, gl12_key key, int material)
     }
     const int limits[4] = {0, 0, w - 1, h - 1};
     if (material != 7) {
-        for (int p = 0; p < 4; p++) {
+        /* MW2.EXE 0x7496c clips right, top, left, then bottom. */
+        static const int order[] = {2, 1, 0, 3};
+        for (int i = 0; i < 4; i++) {
+            const int p = order[i];
             n = dos_tex_clip(planes[active], n, planes[active ^ 1], p & 1, limits[p], p < 2 ? 1 : -1);
             if (n < 3) return 0;
             active ^= 1;
