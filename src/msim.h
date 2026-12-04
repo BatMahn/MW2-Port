@@ -37,6 +37,7 @@ typedef struct {
     int32_t dos_rot[9];
     int32_t dos_mount_pitch;
     int     dos_limb_collidable;
+    int     dos_limb_sequence;   /* collision-list sequence of the original representation */
     int     dos_mount_pitch_pending;
     int32_t dos_velocity[3], dos_spin[3], dos_bottom;
     int32_t dos_centre[3];   /* sphere centre relative to the model origin */

@@ -530,7 +530,12 @@ int world3d_append(prj_archive *a, const char *record, int with_damaged, mech3d 
  * w, h, d} (a negative size counts down from the corner) and then moves by the offset - p' = R(p - c) + t + c (built
  * T(-c), R, T(t), T(c) with 0x1002f380 / 0x1002ef10) - and the enclosing blocks' matrices follow, so nested blocks
  * compose along the include chain. */
-typedef struct { char name[11]; float yaw, t[3]; int set; } blk_place;
+typedef struct {
+    char name[11];
+    float yaw, t[3];
+    dos_matrix dos_pose;
+    int set;
+} blk_place;
 static int32_t rd32s(const uint8_t *p) { return (int32_t)((uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24); }
 /* the centre (x, z) of a record's first BLK box (0x10024ba0: size < 0 -> corner + size, size = -size; centre x 0.5);
  * 0 when the record has none */
@@ -570,10 +575,17 @@ int world3d_mission(prj_archive *a, const char *scene, int with_damaged, mech3d 
     for (i = 0; bp && i < m.record_count; i++) {
         const bwd_record *r = &m.records[i];
         float pyaw = 0, pt[3] = {0, 0, 0};
+        const blk_place *parent = NULL;
         int have = 0, q;
         const uint8_t *bx = NULL;
         int placed = 0;   /* this record has a placement of its own (from its includer) */
-        for (q = 0; q < nb; q++) if (strcasecmp(bp[q].name, r->name) == 0) { pyaw = bp[q].yaw; memcpy(pt, bp[q].t, sizeof pt); placed = 1; break; }
+        for (q = 0; q < nb; q++) if (strcasecmp(bp[q].name, r->name) == 0) {
+            parent = &bp[q];
+            pyaw = parent->yaw;
+            memcpy(pt, parent->t, sizeof pt);
+            placed = 1;
+            break;
+        }
         for (k = 0; k < r->chunk_count; k++) {
             const bwd_chunk *c = &r->chunks[k];
             if (strcmp(c->tag, "BLKX") == 0 && c->size >= 36) { bx = c->data; have = 1; }
@@ -601,6 +613,17 @@ int world3d_mission(prj_archive *a, const char *scene, int with_damaged, mech3d 
                     e->t[0] = pt[0] + cosf(h) * x + sinf(h) * z;
                     e->t[1] = pt[1] + y;
                     e->t[2] = pt[2] - sinf(h) * x + cosf(h) * z;
+                    if (mech3d_dos_hips) {
+                        /* DOS composes the centred block transform before it
+                         * places the objects. Each matrix rounds its own translation. */
+                        const int32_t centre[3] = {(int32_t)floorf(cc[0]), 0, (int32_t)floorf(cc[1])};
+                        const int32_t shift[3] = {-centre[0], 0, -centre[2]};
+                        dos_matrix local = dos_matrix_rotation(0, rd32s(bx + 16), 0);
+                        dos_matrix_point(&local, shift, local.p);
+                        for (int axis = 0; axis < 3; axis++)
+                            local.p[axis] += rd32s(bx + 24 + 4 * axis) + centre[axis];
+                        e->dos_pose = parent ? dos_matrix_compose(&parent->dos_pose, &local) : local;
+                    }
                     e->set = 1;
                 }
                 else if (bwd_incl(c, &id, nm) == 0 && !have && placed && nb < m.record_count * 8 && blk_centre(&m, nm, cc)) {
@@ -612,6 +635,7 @@ int world3d_mission(prj_archive *a, const char *scene, int with_damaged, mech3d 
                     snprintf(e->name, sizeof e->name, "%s", nm);
                     e->yaw = pyaw;
                     memcpy(e->t, pt, sizeof e->t);
+                    if (mech3d_dos_hips) e->dos_pose = parent->dos_pose;
                     e->set = 1;
                     if (mw2_development_env("MW2_BLK_TRACE")) fprintf(stderr, "blk %s: %s inherits %s (%.0f, %.0f, %.0f, yaw %.1f)\n", scene, nm, r->name, (double)pt[0], (double)pt[1], (double)pt[2], (double)pyaw);   /* TEST ONLY */
                 }
@@ -635,9 +659,12 @@ int world3d_mission(prj_archive *a, const char *scene, int with_damaged, mech3d 
                 for (pi = first; pi < out->part_count; pi++) {
                     mech3d_part *p = &out->parts[pi];
                     float x = (float)p->pos[0], z = (float)p->pos[2];
-                    p->pos[0] = (int32_t)lrintf(ch * x + sh * z + bp[q].t[0]);
-                    p->pos[1] = (int32_t)lrintf((float)p->pos[1] + bp[q].t[1]);
-                    p->pos[2] = (int32_t)lrintf(-sh * x + ch * z + bp[q].t[2]);
+                    if (mech3d_dos_hips) dos_matrix_point(&bp[q].dos_pose, p->pos, p->pos);
+                    else {
+                        p->pos[0] = (int32_t)lrintf(ch * x + sh * z + bp[q].t[0]);
+                        p->pos[1] = (int32_t)lrintf((float)p->pos[1] + bp[q].t[1]);
+                        p->pos[2] = (int32_t)lrintf(-sh * x + ch * z + bp[q].t[2]);
+                    }
                     if (bp[q].yaw != 0) {
                         if (p->has_rot) {   /* R = Ryaw * R */
                             float R[9];
