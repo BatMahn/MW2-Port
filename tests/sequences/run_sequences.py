@@ -9887,10 +9887,11 @@ def dos_cadet_collinear_face_order(c):
         c.note('The OpenGL backend uses its own texture span depth path.')
         return
     width, _, pixels = ppm(run.shots['opening'])
-    for x, y in ((304, 238), (305, 239)):
+    # The distant gun's rejected sphere also affects an equal-depth pair elsewhere.
+    for x, y, expected in ((304, 238, (24, 24, 28)), (305, 239, (24, 24, 28)), (298, 313, (8, 8, 12))):
         offset = (y * width + x) * 3
         sample = tuple(pixels[offset:offset + 3])
-        c(sample == (24, 24, 28), f'Cadet lesson 5 draws DOS palette index 0xc4 at ({x}, {y})', str(sample))
+        c(sample == expected, f'Cadet lesson 5 matches the DOS draw order at ({x}, {y})', str(sample))
 
 
 @sequence

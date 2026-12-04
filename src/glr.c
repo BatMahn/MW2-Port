@@ -2195,10 +2195,66 @@ static void dos_face_key(glr_dos_queue_entry *item, const float eye[3], const in
     item->clipped = nearest < near_depth;
 }
 
+#if !defined(MW2_RB_GL12)
+/* The normalisers at MW2.EXE 0x3f0a8 and 0x3f0e1 use the sine and
+ * cosine of the plane angle at the focal multiplier rounded down to 1/16. */
+static int dos_plane_normaliser(int zoom)
+{
+    const double sample = (zoom >> 12) / 16.0;
+    const double cosine = 536870912.0 / sqrt(1.0 + sample * sample);
+    const int32_t sine = (int32_t)(sample * cosine);
+    return ((int32_t)cosine >> 13) + dos_round29((int64_t)sine * zoom);
+}
+
+/* MW2.EXE 0x3f648 and 0x3f6da: the distance from the sphere's centre
+ * to each side plane must be no greater than the object's radius. */
+static int dos_sphere_outside(const float sphere[4], const float eye[3], const int64_t camera[3][3],
+                              const int zoom[2], const int normaliser[2])
+{
+    if (sphere[3] <= 0.0f) return 0;
+    const int64_t delta[3] = {(int64_t)floor(sphere[0] + 0.5) - (int64_t)floor(eye[0] + 0.5),
+                             (int64_t)floor(sphere[1] + 0.5) - (int64_t)floor(eye[1] + 0.5),
+                             (int64_t)floor(-sphere[2] + 0.5) - (int64_t)floor(-eye[2] + 0.5)};
+    int32_t centre[3];
+    for (int i = 0; i < 3; i++)
+        centre[i] = dos_round29(camera[i][0] * delta[0] + camera[i][1] * delta[1] + camera[i][2] * delta[2]);
+    for (int i = 0; i < 2; i++) {
+        const int64_t distance = (int64_t)abs(centre[i]) * zoom[i] - (int64_t)centre[2] * 65536;
+        if (distance / normaliser[i] > (int)sphere[3]) return 1;
+    }
+    return 0;
+}
+#endif
+
+static void dos_vertex_depth(glr_layer *layer, float **depth, const glr_dos_face *face, float z, float mode)
+{
+    if (!*depth) {
+        const size_t bytes = (size_t)layer->vertex_count * 4 * sizeof **depth;
+        *depth = rb_stream(bytes, &layer->dos_depth_offset);
+        memset(*depth, 0, bytes);
+        layer->dos_depth_bound = 1;
+    }
+    const int end = face->first + 3 * (face->count - 2);
+    for (int j = face->first; j < end; j++) {
+        (*depth)[4 * j] = z;
+        (*depth)[4 * j + 3] = mode;
+    }
+}
+
 /* Preserve the DOS sort while submitting geometry in material batches. */
 static void dos_draw_depths(glr *r, const float eye[3], const int64_t rows[3][3],
-                            int w, int h, const int shifts[2])
+                            int w, int h, const int shifts[2], const int64_t camera[3][3],
+                            uint32_t focal, uint32_t aspect)
 {
+#if defined(MW2_RB_GL12)
+    (void)camera;
+    (void)focal;
+    (void)aspect;
+#else
+    const int zoom[2] = {(int)focal, (int)(dos_round16((int64_t)focal * aspect) * w / h)};
+    const int normaliser[2] = {dos_plane_normaliser(zoom[0]), dos_plane_normaliser(zoom[1])};
+    int rejected = 0;
+#endif
     int capacity = 0;
     for (int li = 0; li < GLR_LAYERS; li++)
         if (li != GLR_SKY) capacity += r->layer[li].dos_face_count;
@@ -2210,8 +2266,22 @@ static void dos_draw_depths(glr *r, const float eye[3], const int64_t rows[3][3]
     for (int li = 0; li < GLR_LAYERS; li++) {
         const glr_layer *layer = &r->layer[li];
         if (li == GLR_SKY) continue;
+#if !defined(MW2_RB_GL12)
+        int part = -1, outside = 0;
+#endif
         for (int i = 0; i < layer->dos_face_count; i++) {
-            glr_dos_queue_entry item = {.face = &layer->dos_faces[i], .layer = li};
+            const glr_dos_face *face = &layer->dos_faces[i];
+            glr_dos_queue_entry item = {.face = face, .layer = li};
+#if !defined(MW2_RB_GL12)
+            if (part != face->part) {
+                part = face->part;
+                outside = dos_sphere_outside(face->sphere, eye, camera, zoom, normaliser);
+            }
+            if (outside) {
+                if (!face->sort_only) queue[capacity - 1 - rejected++] = item;
+                continue;
+            }
+#endif
             dos_face_key(&item, eye, rows, w, h, shifts, r->F.u_dos_near, r->F.u_far * 4.0f);
             if (item.key) queue[count++] = item;
         }
@@ -2240,6 +2310,9 @@ static void dos_draw_depths(glr *r, const float eye[3], const int64_t rows[3][3]
         float *vertex_depth = NULL;
 #if defined(MW2_RB_GL12)
         int tie = 0;
+#else
+        for (int i = capacity - rejected; i < capacity; i++)
+            if (queue[i].layer == li) dos_vertex_depth(layer, &vertex_depth, queue[i].face, 0.0f, 2.0f);
 #endif
         for (int i = 0; i < count; i++) {
             const glr_dos_queue_entry *item = &queue[indices[i]];
@@ -2254,17 +2327,7 @@ static void dos_draw_depths(glr *r, const float eye[3], const int64_t rows[3][3]
             if (item->layer != li || item->face->sort_only) continue;
             const float z = (float)(2.0 * keys[i] / max_depth - 1.0);
 #endif
-            if (!vertex_depth) {
-                const size_t bytes = (size_t)layer->vertex_count * 4 * sizeof *vertex_depth;
-                vertex_depth = rb_stream(bytes, &layer->dos_depth_offset);
-                memset(vertex_depth, 0, bytes);
-                layer->dos_depth_bound = 1;
-            }
-            const int end = item->face->first + 3 * (item->face->count - 2);
-            for (int j = item->face->first; j < end; j++) {
-                vertex_depth[4 * j] = z;
-                vertex_depth[4 * j + 3] = 1.0f;
-            }
+            dos_vertex_depth(layer, &vertex_depth, item->face, z, 1.0f);
         }
     }
     free(indices);
@@ -2916,7 +2979,10 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
                 R[1][c3] = (int64_t)llrint((c3 == 2 ? -view[9] : view[c3 * 4 + 1]) * 536870912.0);
                 R[2][c3] = (int64_t)llrint((c3 == 2 ? view[10] : -view[c3 * 4 + 2]) * 536870912.0);
             }
-            dos_scale_rows(R, zoom, hw, dos_vga ? 0xd555 : 0xffff, sh2);
+            int64_t camera[3][3];
+            memcpy(camera, R, sizeof camera);
+            const uint32_t aspect = dos_vga ? 0xd555 : 0xffff;
+            dos_scale_rows(R, zoom, hw, aspect, sh2);
             U3(r->F.u_dos_eye, eye[0], eye[1], eye[2]);
             U3(r->F.u_dos_rx, (float)((double)R[0][0] / 134217728.0), (float)((double)R[0][1] / 134217728.0), (float)((double)R[0][2] / 134217728.0));
             U3(r->F.u_dos_ry, (float)((double)R[1][0] / 134217728.0), (float)((double)R[1][1] / 134217728.0), (float)((double)R[1][2] / 134217728.0));
@@ -2926,7 +2992,8 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
             U2(r->F.u_dos_depth, -proj[10], 4.0f * proj[14]);
             if (!v->solo && v->ortho_w <= 0.0f && r->F.u_dos == 1 && r->F.u_dos_near > 0 &&
                 !r->F.u_dos_smooth && ((w == 320 && h == 200) || (w == 640 && h == 480) || (w == 1024 && h == 768)))
-                dos_draw_depths(r, eye, (const int64_t (*)[3])R, w, h, sh2);
+                dos_draw_depths(r, eye, (const int64_t (*)[3])R, w, h, sh2,
+                                (const int64_t (*)[3])camera, zoom, aspect);
             if (primary) {   /* the HUD's markers use the main camera, even after an inset draws */
                 memcpy(r->dos_R, R, sizeof r->dos_R);
                 r->dos_sh[0] = sh2[0]; r->dos_sh[1] = sh2[1]; r->dos_vw = w; r->dos_vh = h; r->dos_ok = 1;
