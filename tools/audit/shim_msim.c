@@ -860,7 +860,7 @@ int shim_dos_detached_pose(const int32_t origin[3], int32_t out[5])
     mech3d_pose(mech, NULL, 0);
     memcpy(mech->origin, origin, sizeof mech->origin);
     mech->heading = 90.0f;
-    blow_off(&s, 0, 1u << 5, 0);
+    blow_off(&s, 0, 1u << 5, 0, 0);
     mech3d_dos_hips = saved;
     for (int k = 0; k < 3; k++) out[k] = (int32_t)s.debris[0].p[k];
     out[3] = s.debris[0].dos_rot[2];
