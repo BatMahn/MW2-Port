@@ -9876,6 +9876,24 @@ def dos_opening_surface_raster(c):
 
 
 @sequence
+def dos_cadet_collinear_face_order(c):
+    """Collinear faces use the DOS fallback normal in the GPU world sort."""
+    tick = 812
+    run = c.run(secs=5, throttle=0, mech=None, mission='TNJ5SCN1', dos_look=True, size='640x480',
+                shots=[((tick - 21) / 182, 'opening')],
+                env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, range(168, tick + 43, 14))),
+                     'MW2_RENDER': '640x480', 'MW2_CLAN': '1', 'SDL_AUDIODRIVER': 'none'})
+    if 'gpu: OpenGL (' in run.out:
+        c.note('The OpenGL backend uses its own texture span depth path.')
+        return
+    width, _, pixels = ppm(run.shots['opening'])
+    for x, y in ((304, 238), (305, 239)):
+        offset = (y * width + x) * 3
+        sample = tuple(pixels[offset:offset + 3])
+        c(sample == (24, 24, 28), f'Cadet lesson 5 draws DOS palette index 0xc4 at ({x}, {y})', str(sample))
+
+
+@sequence
 def falcon_trial_hex_grid_enhancement(c):
     """Hazen Arena's hex grid remains visible with the red world outline in Image Enhancement."""
     r = c.run(secs=2, throttle=0, mission='CINDSCN1', size='640x480', mech=None, dos_look=True, nostart=True,
