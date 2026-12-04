@@ -5890,6 +5890,8 @@ static void carried_in_front(const mech3d *w, int q, mech3d_part *cp, const floa
     int j, k, c;
     if (lp->parent_obj < 0 || !lp->has_rot || lp->model.object_count <= 0 || mw2_development_env("MW2_TEST_NO_INFRONT")) return;   /* (TEST hook: off) */
     o = &lp->model.objects[0];
+    /* DOS sorts single-vertex running lights at their actual positions. */
+    if (g_tex_kind == 3 && o->vert_count == 1) return;
     for (k = 0; k < o->vert_count; k++) {
         float r2 = (float)o->verts[k].x * o->verts[k].x + (float)o->verts[k].y * o->verts[k].y + (float)o->verts[k].z * o->verts[k].z;
         if (r2 > r) r = r2;
