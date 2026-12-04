@@ -8,16 +8,21 @@ Open issues in the port. Technical details and evidence are in [ASSUMPTIONS.md](
   after loading a mission with the DOS look. Vulkan worked on the same system.
   Select Vulkan in Combat Variables to keep playing. The mission and Radeon driver version
   are still unknown.
-- **DOS mission parity**. The stationary sweep matches all 49 DOS captures
-  through two minutes or the end of the capture at the original 640 × 480 resolution.
-  The 320 × 200 sweep matches 48 of 49 through the last complete update in each
-  capture. MAR2SCN1 stalls in DOS after tick 3830, so its VGA comparison ends at
-  tick 3811. Bone Machine matches the first 4,006 random draws at 320 × 200.
-  The first difference is the Summoner's projectile impact at tick 21348.
-  The driven replay matches all 2,621 draws.
+- **DOS mission parity**. The stationary sweep matches the random draws in
+  all 49 DOS captures at both 640 × 480 and 320 × 200 through two minutes or
+  the last complete update in each capture. MAR2SCN1 stalls in DOS after
+  tick 3830, so its VGA comparison ends at tick 3811. An earlier abort
+  reproduces an invalid scene node in all three DOS video modes. A
+  cleanup-only emulator probe recovers the native report from that
+  earlier abort. Both result files match the port byte for byte in all
+  three modes. The 34 driven replays
+  match 27,035 sampled player positions and headings and all 43,603 draws.
   The driven second Wolf Trial and fourth Cadet Training mission match all recorded draws and
-  both debrief files. On Sable Flame the driven Timber Wolf matches the turn over the ridge,
-  landing, and autopilot disengagement on target selection. Sustained autopilot reaches
+  both debrief files. Ten additional driven Jade Falcon and Wolf Cadet Training
+  captures match all random draws, including extended runs through both lesson 2
+  debriefs and through 132 seconds of both lesson 5 variants. On Sable Flame the
+  driven Timber Wolf matches the turn over the ridge, landing, and autopilot
+  disengagement on target selection. Sustained autopilot reaches
   the original stopping point. The replay matches the first 2,241 random draws through
   roughly 248 seconds, including the Mad Dogs' collision response, return to a saved
   patrol waypoint, and the flank approach after retaliation. The later Mad Dog

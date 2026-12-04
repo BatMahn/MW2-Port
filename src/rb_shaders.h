@@ -50,15 +50,16 @@ typedef struct {
     int32_t u_hz_smooth;
     int32_t u_ati;
     int32_t u_dos_near;
-    uint8_t _pad0[4];
+    uint32_t u_dos_tex_scale;
     float u_tilv[2][4];
     float u_tilc[2][4];
     float u_tidp[8][4];
     float u_tidc[8][4];
     int32_t u_pit_light4[32][4];
     int32_t u_pit_rank4[32][4];
-} rb_world_frame;   /* 1776 bytes */
-typedef char rb_world_frame_size_check[sizeof(rb_world_frame) == 1776 ? 1 : -1];
+    float u_dos_depth[2];
+} rb_world_frame;   /* 1784 bytes */
+typedef char rb_world_frame_size_check[sizeof(rb_world_frame) == 1784 ? 1 : -1];
 
 typedef struct {
     float u_wire[4];

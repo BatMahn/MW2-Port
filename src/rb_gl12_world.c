@@ -167,32 +167,46 @@ static void vertex_stage(int vid, int i, wv *o, dos_polygon_depth_cache *depth)
     if (F->u_dos != 0 && G.prog == RB_PROG_WORLD_DOS && g_sb) {
         const float far_depth = 4.0f * F->u_far;
         const int check_far = far_depth > 0.0f && pit == 0 && !o->bb && !G.D.u_unlit && dos_camz(a) > far_depth;
-        if ((check_far || F->u_dos_fogdist > 0.0f) &&
+        const int polygon_depth = g12_exact_spans && F->u_dos_near > 0 && !F->u_dos_smooth &&
+                                  pit == 0 && !o->bb && !G.D.u_unlit && !G.D.u_shadow && G.D.u_wire[3] <= 0.0f;
+        if ((polygon_depth || check_far || F->u_dos_fogdist > 0.0f) &&
             fabsf(dos_vf(vid, 0) - a[0]) + fabsf(dos_vf(vid, 2) - a[2]) < 0.01f) {
             /* DOS rejects a polygon only when every source corner is beyond far (MW2.EXE 0x3e1de). */
             int tri = vid / 3;
             if (tri < depth->first_tri || tri >= depth->end_tri) {
                 int t = tri, k, c;
+                const int mode = ((int)(a[8] * 16.0f)) & (DOS_DEPTH_AVERAGE | DOS_DEPTH_NEAREST);
+                int corners = 0;
+                int64_t total = 0;
                 float nearest = 1e9f, farthest = -1e9f, w3[3];
                 for (k = 0; k < 16 && t > 0; k++) { if (dos_ebits(3 * t) & 4) break; t--; }
                 for (k = 0; k < 16; k++) {
-                    int b = 3 * (t + k);
-                    for (c = 0; c < 3; c++) {
+                    const int b = 3 * (t + k), last = (dos_ebits(b) & 2) != 0;
+                    for (c = k == 0 ? 0 : 1; c < (last ? 3 : 2); c++) {
                         float z;
                         dos_vpos(b + c, w3);
                         z = dos_camz(w3);
                         if (z < nearest) nearest = z;
                         if (z > farthest) farthest = z;
+                        if (mode & DOS_DEPTH_AVERAGE) { total += (int)z; corners++; }
                     }
-                    if (dos_ebits(b) & 2) break;
+                    if (last) break;
                 }
                 depth->first_tri = t;
                 depth->end_tri = t + (k < 16 ? k + 1 : 16);
-                depth->key = farthest;
+                depth->key = mode & DOS_DEPTH_AVERAGE ? (float)(total / corners) :
+                             mode & DOS_DEPTH_NEAREST ? nearest : farthest;
                 depth->nearest = nearest;
             }
             o->dkey = depth->key;
             o->dos_far = check_far && depth->nearest > far_depth;
+            /* DOS sorts visible faces by one key per polygon (0x3e46c..0x3e4f8, 0x3d040).
+             * Keep the projection's near clipping for faces straddling that plane. */
+            if (polygon_depth && !o->dos_far && depth->nearest >= (float)F->u_dos_near &&
+                o->clip[3] > 0.0f && fabsf(o->clip[2]) <= o->clip[3]) {
+                const float z = F->u_dos_depth[0] + F->u_dos_depth[1] / depth->key;
+                if (z >= -1.0f && z < 1.0f) o->clip[2] = z * o->clip[3];
+            }
         }
     }
     mat4v(F->u_view, p, q);
@@ -205,6 +219,7 @@ static void vertex_stage(int vid, int i, wv *o, dos_polygon_depth_cache *depth)
     memcpy(o->normal, nrm, sizeof nrm);
     o->uv[0] = a[6]; o->uv[1] = a[7];
     memcpy(o->color, a + 8, sizeof o->color);
+    if (F->u_dos && G.prog == RB_PROG_WORLD_DOS) o->color[0] = (float)(int)(o->color[0] + 0.5f);
     o->texsel = (int)floorf(a[11] + 0.5f);
     memcpy(o->sph, sph, sizeof o->sph);
     memcpy(o->tic, tc, sizeof o->tic);
@@ -781,7 +796,7 @@ static int dos_gouraud_spans(const wv *v0, int lev)
         if (V[i][1] <= V[top][1]) top = i;
         if (V[i][1] > ybot) ybot = V[i][1];
     }
-    if (ybot < ymin || V[top][1] > ymax || (!cockpit && ybot - V[top][1] > 4096)) {
+    if (ybot < ymin || V[top][1] > ymax) {
         g_lastpoly = s0;
         return 1;
     }
@@ -828,7 +843,7 @@ static int dos_gouraud_spans(const wv *v0, int lev)
         const int x0 = span.x, w = span.width, st = span.step;
         const int py = ybase - y;
         const float y0n = ((float)py - (float)G.vp[1]) / (float)G.vp[3] * 2.0f - 1.0f, y1n = ((float)(py + 1) - (float)G.vp[1]) / (float)G.vp[3] * 2.0f - 1.0f;
-        if (w < 0 || (!cockpit && w > 8192)) continue;
+        if (w < 0) continue;
         {   /* pixel pair j (pixels 2j, 2j + 1) shares val = cL + j s: lo = val >> 16 and hi = (val + 0x7fff) >> 16 (lo or lo +
              * 1), hi on the pixels with k + r even = (px + py + B) even: column 1 where x + y + phase is odd, phase = B + 1 */
             const int span_x = vpo_x + x0, phase = (ybase - V[top][1] - span_x + 1) & 1;
@@ -1039,7 +1054,8 @@ static dos_tex_point dos_tex_vertex(const int camera[3], const int64_t uv[2], do
     dos_screen_point(camera, xy);
     dos_tex_point v = {xy[0], xy[1], {uv[0], uv[1], camera[2]}, depth};
     if (!affine) {
-        v.attr[2] = INT64_C(0xa000000000) / camera[2];
+        /* MW2.EXE 0x3bdd7 uses the active camera's 16.16 zoom times half-width. */
+        v.attr[2] = ((int64_t)G.F.u_dos_tex_scale << 16) / camera[2];
         for (int k = 0; k < 2; k++)
             v.attr[k] = (uv[k] * v.attr[2] + (INT64_C(1) << 29)) >> 30;
     }
@@ -1122,23 +1138,44 @@ static int64_t dos_tex_project(const dos_tex_point *v, int k)
     return v->attr[k] * (INT64_C(1) << 30) / v->attr[2] + 0x8000;
 }
 
-static void dos_tex_line(const gl12_key *key, int x, int y, int width,
-                             const int64_t uv[2], const int64_t delta[2],
-                             double depth, double d_depth)
+typedef struct {
+    double scale[2];
+    int64_t period[2];   /* nonzero for repeat axes that had to be padded */
+} dos_tex_sampler;
+
+static void dos_tex_line(const gl12_key *key, const dos_tex_sampler *sampler, int x, int y, int width,
+                         const int64_t uv[2], const int64_t delta[2], double depth, double d_depth)
 {
-    gl12_vtx q[2] = {0};
-    const double su = 1.0 / (65536.0 * G.D.u_texsize[0]), sv = 1.0 / (65536.0 * G.D.u_texsize[1]);
-    for (int j = 0; j < 2; j++) {
-        const int offset = j * width;
-        q[j].p[0] = (float)(2 * (x + offset) + 1) / G.F.u_vp[0] - 1.0f;
-        q[j].p[1] = 1.0f - (float)(2 * y + 1) / G.F.u_vp[1];
-        q[j].p[2] = (float)(depth + offset * d_depth);
-        q[j].p[3] = q[j].t0[3] = 1.0f;
-        q[j].t0[0] = (float)((uv[0] + offset * delta[0]) * su);
-        q[j].t0[1] = (float)((uv[1] + offset * delta[1]) * sv);
-        q[j].c[0] = q[j].c[1] = q[j].c[2] = q[j].c[3] = 1.0f;
+    for (int done = 0; done < width;) {
+        gl12_vtx q[2] = {0};
+        int run = width - done;
+        int64_t start[2];
+        for (int axis = 0; axis < 2; axis++) {
+            start[axis] = uv[axis] + done * delta[axis];
+            const int64_t period = sampler->period[axis];
+            if (!period) continue;
+            if (start[axis] < 0 || start[axis] >= period) {
+                start[axis] %= period;
+                if (start[axis] < 0) start[axis] += period;
+            }
+            /* Stop at the last pixel in this repeat, preserving the original span step. */
+            const int64_t last = start[axis] + (run - 1) * delta[axis];
+            if (last >= period) run = (int)((period - 1 - start[axis]) / delta[axis]) + 1;
+            else if (last < 0) run = (int)(start[axis] / -delta[axis]) + 1;
+        }
+        for (int j = 0; j < 2; j++) {
+            const int offset = j * run;
+            q[j].p[0] = (float)(2 * (x + done + offset) + 1) / G.F.u_vp[0] - 1.0f;
+            q[j].p[1] = 1.0f - (float)(2 * y + 1) / G.F.u_vp[1];
+            q[j].p[2] = (float)(depth + (done + offset) * d_depth);
+            q[j].p[3] = q[j].t0[3] = 1.0f;
+            for (int axis = 0; axis < 2; axis++)
+                q[j].t0[axis] = (float)((start[axis] + offset * delta[axis]) * sampler->scale[axis]);
+            q[j].c[0] = q[j].c[1] = q[j].c[2] = q[j].c[3] = 1.0f;
+        }
+        gl12_batch(key, q, 2);
+        done += run;
     }
-    gl12_batch(key, q, 2);
 }
 
 static int g_tex_span_begin, g_tex_span_end;
@@ -1164,6 +1201,20 @@ static int dos_textured_spans(const wv *v0, gl12_key key, int material)
         }
     }
     if (n < 3 || next + 2 >= g_vfirst + g_vcount || (dos_ebits(next) & 2) == 0) return 0;
+    dos_tex_sampler sampler = {{1.0 / (65536.0 * G.D.u_texsize[0]), 1.0 / (65536.0 * G.D.u_texsize[1])}, {0, 0}};
+    const gl12_tex *texture = gl12_T(key.tex);
+    if (!g12_npot && texture && texture->w == G.D.u_texsize[0] && texture->h == G.D.u_texsize[1] &&
+        texture->w <= g12_maxtex && texture->h <= g12_maxtex) {
+        const int size[2] = {texture->w, texture->h};
+        const int wrap[2] = {texture->ws, texture->wt};
+        for (int axis = 0; axis < 2; axis++) {
+            const int padded = gl12_exact_extent(size[axis]);
+            if (padded == size[axis]) continue;
+            key.var = GV_DOS_PAD;
+            sampler.scale[axis] = 1.0 / (65536.0 * padded);
+            if (wrap[axis] == RB_REPEAT) sampler.period[axis] = (int64_t)size[axis] * 65536;
+        }
+    }
     dos_tex_point planes[2][24];
     int active = 0, top = INT_MAX, bottom = INT_MIN;
     const int near_depth = F->u_dos_near;
@@ -1250,7 +1301,7 @@ static int dos_textured_spans(const wv *v0, gl12_key key, int material)
                 delta[k] = (r.attr[k] - l.attr[k]) / divisor;
                 uv[k] = l.attr[k] + 0x8000 + skip * delta[k];
             }
-            dos_tex_line(&key, x0 + skip, y, end - skip, uv, delta, l.depth + skip * d_depth, d_depth);
+            dos_tex_line(&key, &sampler, x0 + skip, y, end - skip, uv, delta, l.depth + skip * d_depth, d_depth);
             continue;
         }
         int64_t d_attr[3], uv[2] = {dos_tex_project(&l, 0), dos_tex_project(&l, 1)};
@@ -1263,7 +1314,7 @@ static int dos_textured_spans(const wv *v0, gl12_key key, int material)
                 delta[k] = run == 16 ? (dos_tex_project(&l, k) - uv[k]) >> 4 :
                            (dos_tex_project(&r, k) - uv[k]) / run;
             }
-            dos_tex_line(&key, x0 + start, y, run, uv, delta, l.depth + start * d_depth, d_depth);
+            dos_tex_line(&key, &sampler, x0 + start, y, run, uv, delta, l.depth + start * d_depth, d_depth);
             for (int k = 0; k < 2; k++) uv[k] += run * delta[k];
         }
     }
@@ -1368,7 +1419,7 @@ static void world_tri(const wv *v0, const wv *v1, const wv *v2)
         f = 127.0f;
         if (nl > 0.0f) {
             if (g12_exact_spans && (v0->cockpit_rank >= 0 ||
-                ((kind == 2 || kind == 3) && !F->u_dos_smooth && F->u_dos_near > 0))) {
+                (kind >= 1 && kind <= 3 && !F->u_dos_smooth && F->u_dos_near > 0))) {
                 float normal[3];
                 if (v0->cockpit_rank < 0) dos_native_face_normal(n, normal);
                 f = (float)dos_polygon_light(v0->world, v0->cockpit_rank >= 0 ? nf : normal,

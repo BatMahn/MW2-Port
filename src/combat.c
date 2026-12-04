@@ -219,6 +219,16 @@ static void release_due(combat_unit *u, combat_weapon *cw)
      * volley has yet to accumulate enough ticks to release a round. */
     if (combat_dos && cw->shots == sw->per_volley) cw->dos_volley_marker = 1;
     while (cw->state == CW_FIRING && cw->shots > 0 && cw->t >= (float)sw->interval) {
+        if (combat_dos && (u->dos_missing_mounts & (1u << cw->location))) {
+            /* DOS 0x52646 aborts the round before ammo, heat and sound.
+             * 0x525df then clears the trigger latch and starts recycling. */
+            u->ai_latch = 0;
+            cw->dos_volley_marker = 0;
+            cw->shots = 0;
+            cw->t = 0;
+            cw->state = CW_RECYCLE;
+            break;
+        }
         int ok = take_round(u, cw);
         /* 0x100437a0 calls the spawn (0x10043cc0) before it takes the interval off: the projectile's life is the
          * table's +0x4c less slot +0x10 as it stands - the volley timer before this frame's ticks for the first
@@ -777,11 +787,12 @@ static void ai_next_weapon(combat_unit *u)
 static int ai_choose(combat_unit *u, float distance, unsigned (*rng)(void *ctx, unsigned n), void *ctx)
 {
     int tries, n = u->weapon_count;
+    const int attempts = combat_dos && u->dos_ai_select_limit > 0 ? u->dos_ai_select_limit : n;
     /* DOS 0x2e980 can select a weapon during startup. The weapon update
      * waits until the unit comes online before it consumes the trigger. */
     if (u->destroyed || u->shutdown || (!combat_dos && u->offline) || n <= 0) return -1;
     if (u->ai_sel < 0 || u->ai_sel >= n) u->ai_sel = 0;
-    for (tries = 0; tries < n; tries++) {
+    for (tries = 0; tries < attempts; tries++) {
         int i = u->ai_sel;
         combat_weapon *cw = &u->weapons[i];
         const sim_weapon sw = weapon_spec(cw->weapon);

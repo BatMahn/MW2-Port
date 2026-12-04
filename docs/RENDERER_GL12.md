@@ -127,4 +127,8 @@ hand-run `glview` doesn't) - without it fog comparisons compare nothing.
   smaller than 320×200 gets the HUD directly in the fitted frame.
 - CPU cost: the vertex stage runs per vertex per frame on the CPU; on a period CPU the per-vertex transforms dominate
   (a first place to optimise: static geometry cached between frames).
+- DOS textures use their authored sizes on drivers with non-power-of-two
+  texture support. On older drivers, exact DOS scanlines preserve those
+  texels with padding and explicit wrap at the original texture dimensions.
+  The fast triangle path on those drivers still resamples these textures.
 - Not yet run on a real OpenGL 1.x driver or Windows XP (KNOWN_ISSUES.md).

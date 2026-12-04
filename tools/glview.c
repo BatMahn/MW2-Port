@@ -2566,15 +2566,16 @@ typedef struct {
 /* a part's vertex in the world (as msim's part_vertex) */
 static void sat_vertex(const mech3d_part *p, const wtb_vertex *v, float out[3])
 {
+    const float y = (float)(g_tex_kind == 3 ? wtb_dos_vertex_y(v) : v->y);
     if (p->has_rot) {
         const float *R = p->rot;
-        out[0] = R[0] * v->x + R[1] * v->y + R[2] * v->z + (float)p->pos[0];
-        out[1] = R[3] * v->x + R[4] * v->y + R[5] * v->z + (float)p->pos[1];
-        out[2] = R[6] * v->x + R[7] * v->y + R[8] * v->z + (float)p->pos[2];
+        out[0] = R[0] * v->x + R[1] * y + R[2] * v->z + (float)p->pos[0];
+        out[1] = R[3] * v->x + R[4] * y + R[5] * v->z + (float)p->pos[1];
+        out[2] = R[6] * v->x + R[7] * y + R[8] * v->z + (float)p->pos[2];
     } else {
         float c = cosf(p->yaw * 3.14159265f / 180.0f), sn = sinf(p->yaw * 3.14159265f / 180.0f);
         out[0] = c * v->x + sn * v->z + (float)p->pos[0];
-        out[1] = (float)v->y + (float)p->pos[1];
+        out[1] = y + (float)p->pos[1];
         out[2] = -sn * v->x + c * v->z + (float)p->pos[2];
     }
 }
@@ -2591,24 +2592,14 @@ static const wtb_object *sat_dos_scenery(const mech3d_part *part, int range)
     const wtb_object *first = &model->objects[0];
     if (model->extended || model->object_count < 2 || first->vert_count <= 0) return first;
     if (wtb_dos_lod_distance(first) <= 0) return first;
-    int32_t low = first->verts[0].y, high = low;
+    int32_t low = wtb_dos_vertex_y(&first->verts[0]), high = low;
     for (int i = 1; i < first->vert_count; i++) {
-        const int32_t y = first->verts[i].y;
+        const int32_t y = wtb_dos_vertex_y(&first->verts[i]);
         if (y < low) low = y;
         if (y > high) high = y;
     }
     const int64_t depth = (int64_t)range - part->pos[1] - (((int64_t)low + high) >> 1);
-    int nearest = 0, selected = -1, minimum = INT_MAX, threshold = -1;
-    for (int i = 0; i < model->object_count; i++) {
-        const int distance = wtb_dos_lod_distance(&model->objects[i]);
-        if (distance < 0) return first;
-        if (distance < minimum) { nearest = i; minimum = distance; }
-        if (2 * (int64_t)distance <= depth && distance >= threshold) {
-            selected = i;
-            threshold = distance;
-        }
-    }
-    return &model->objects[minimum == 0 || selected < 0 ? nearest : selected];
+    return &model->objects[wtb_dos_lod_index(model, depth, 2 * 65536)];
 }
 static int sat_sky_root(void)
 {
@@ -5931,17 +5922,18 @@ static void carried_in_front(const mech3d *w, int q, mech3d_part *cp, const floa
 static void carried_attachments(int q, mech3d_part *cp, const float eye[3])
 {
     enum { MAXQ = 2048, MAXV = 1024 };
-    static struct { const wtb_vertex *src; int nv; signed char *grp; float size[64], cen[64][3]; int ngrp, body; wtb_object obj; wtb_vertex *buf; } C[MAXQ];
+    static struct { const wtb_vertex *src; int nv, dos; signed char *grp; float size[64], cen[64][3]; int ngrp, body; wtb_object obj; wtb_vertex *buf; } C[MAXQ];
     const wtb_object *o;
+    const int dos = g_tex_kind == 3;
     int k, e, g;
     float bc[3] = {0, 0, 0}, db;
     if (q < 0 || q >= MAXQ || !cp->has_rot || cp->model.object_count <= 0 || mw2_development_env("MW2_TEST_NO_INFRONT")) return;
     o = &cp->model.objects[0];
     if (o->vert_count <= 0 || o->vert_count > MAXV) return;
-    if (C[q].src != o->verts || C[q].nv != o->vert_count) {   /* the groups, once per model */
+    if (C[q].src != o->verts || C[q].nv != o->vert_count || C[q].dos != dos) {   /* the groups, once per model and look */
         int par[MAXV], cnt[MAXV], big = -1, n = 0, id[MAXV];
         float mn[64][3], mx[64][3];
-        C[q].src = o->verts; C[q].nv = o->vert_count; C[q].ngrp = 0; C[q].body = -1;
+        C[q].src = o->verts; C[q].nv = o->vert_count; C[q].dos = dos; C[q].ngrp = 0; C[q].body = -1;
         free(C[q].grp); C[q].grp = calloc((size_t)o->vert_count, 1);
         free(C[q].buf); C[q].buf = malloc((size_t)o->vert_count * sizeof *C[q].buf);
         if (!C[q].grp || !C[q].buf) { C[q].nv = -1; return; }
@@ -5972,7 +5964,8 @@ static void carried_attachments(int q, mech3d_part *cp, const float eye[3])
             }
             C[q].grp[k] = (signed char)id[a];
             {
-                const float wv[3] = {(float)o->verts[k].x, (float)o->verts[k].y, (float)o->verts[k].z};
+                const wtb_vertex *v = &o->verts[k];
+                const float wv[3] = {(float)v->x, (float)(dos ? wtb_dos_vertex_y(v) : v->y), (float)v->z};
                 for (c = 0; c < 3; c++) { if (wv[c] < mn[id[a]][c]) mn[id[a]][c] = wv[c]; if (wv[c] > mx[id[a]][c]) mx[id[a]][c] = wv[c]; }
             }
         }
@@ -6003,7 +5996,9 @@ static void carried_attachments(int q, mech3d_part *cp, const float eye[3])
             for (k = 0; k < o->vert_count; k++) {
                 float wv[3], d[3], l, f, lv[3];
                 if (C[q].grp[k] != g) continue;
-                for (e = 0; e < 3; e++) wv[e] = R[e * 3] * (float)o->verts[k].x + R[e * 3 + 1] * (float)o->verts[k].y + R[e * 3 + 2] * (float)o->verts[k].z + (float)cp->pos[e];
+                const wtb_vertex *v = &o->verts[k];
+                const float y = (float)(dos ? wtb_dos_vertex_y(v) : v->y);
+                for (e = 0; e < 3; e++) wv[e] = R[e * 3] * (float)v->x + R[e * 3 + 1] * y + R[e * 3 + 2] * (float)v->z + (float)cp->pos[e];
                 for (e = 0; e < 3; e++) d[e] = wv[e] - eye[e];
                 l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
                 if (l < 2.0f * pull) continue;
@@ -6011,6 +6006,7 @@ static void carried_attachments(int q, mech3d_part *cp, const float eye[3])
                 for (e = 0; e < 3; e++) d[e] = eye[e] + d[e] * f - (float)cp->pos[e];
                 for (e = 0; e < 3; e++) lv[e] = R[e] * d[0] + R[3 + e] * d[1] + R[6 + e] * d[2];   /* R transposed (a rotation) */
                 C[q].buf[k].x = (int32_t)lrintf(lv[0]); C[q].buf[k].y = (int32_t)lrintf(lv[1]); C[q].buf[k].z = (int32_t)lrintf(lv[2]);
+                if (dos) C[q].buf[k].road_lift = 0;
                 any = 1;
             }
         }
@@ -8370,6 +8366,7 @@ int main(int argc, char **argv)
     const char *test_frame_ticks = g_auto_on ? mw2_development_env("MW2_TEST_FRAME_TICKS") : NULL;
     double exit_started = 0;
     int dos_exit_requested = 0;
+    int exit_actor_layer_replaced = 0;
     Uint64 drop_fade_t0 = 0;
     int drop_fading = 0, drop_music_started = 0;
     while (running) {
@@ -10372,6 +10369,13 @@ int main(int argc, char **argv)
                                 mech3d_part *cp = &all.parts[all.part_count];
                                 *cp = g_sim.world->parts[q];
                                 cp->moving = 0;
+                                if (msim_dos_int && g_tex_kind == 3) {
+                                    const int detail = msim_dos_moving_lod(cp, &camera);
+                                    if (detail > 0) {
+                                        cp->model.objects += detail;
+                                        cp->model.object_count = 1;
+                                    }
+                                }
                                 carried_in_front(g_sim.world, q, cp, (g_camode == 3 || g_camode == 4) ? g_cam_eye : v.eye);
                                 carried_attachments(q, cp, (g_camode == 3 || g_camode == 4) ? g_cam_eye : v.eye);
                                 all.part_count++;
@@ -11041,6 +11045,12 @@ int main(int argc, char **argv)
         world_fade(r);
         if (g_world) scrub_follow(r, v.free_cam ? v.eye[0] : (float)g_pl.origin[0], v.free_cam ? v.eye[2] : (float)g_pl.origin[2]);
         if (g_world) scene_anim(r);
+        if (exit_actor_layer_replaced) {
+            /* The fade redraws the frozen scene without rebuilding the actors.
+             * Restore the main layer after an inset used it on the last draw. */
+            glr_set_actors(r, &g_frame_layer, (const uint8_t (*)[3])g_scene.palette, g_scene.slot, g_camo, g_clan);
+            exit_actor_layer_replaced = 0;
+        }
         perf_mark(0);
         dorcs_update();
         if (dorcs_world(r, &v, w, h, g_frame_tgt)) ;
@@ -11170,7 +11180,8 @@ int main(int argc, char **argv)
             if (g_pit_first >= 0 && g_frame_layer.parts && g_pit_first < g_frame_layer.part_count) {
                 mech3d nopit = g_frame_layer;
                 nopit.part_count = g_pit_first;   /* without the cockpit piece */
-                glr_set_actors(r, &nopit, (const uint8_t (*)[3])g_scene.palette, g_scene.slot, g_camo, g_clan);
+                if (glr_set_actors(r, &nopit, (const uint8_t (*)[3])g_scene.palette, g_scene.slot, g_camo, g_clan) == 0)
+                    exit_actor_layer_replaced = g_exit_state != DOS_EXIT_INACTIVE;
             }
             glr_draw_rect(r, &vv, px, py, pw, ph);
             rb_viewport(0, 0, w, h);
@@ -11277,6 +11288,7 @@ int main(int argc, char **argv)
                 glr_draw_rect(r, &vv, rect[0], rect[1], rect[2], rect[3]);
                 rb_viewport(0, 0, w, h);
                 target_camera_drawn = 1;
+                exit_actor_layer_replaced = g_exit_state != DOS_EXIT_INACTIVE;
             }
         }
         if (hud_visible) {   /* F11: TOGGLE_HUD */

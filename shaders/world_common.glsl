@@ -31,13 +31,14 @@ layout(std140, set = UBO_SET, binding = 0) uniform WorldFrame {
     vec3  u_hz_u;      int   u_dsign;
     vec3  u_hz_f;      float u_hz_band;
     vec2  u_hz_x;      ivec2 u_tilt;
-    int   u_hz_smooth; int   u_ati; int u_dos_near;
+    int   u_hz_smooth; int   u_ati; int u_dos_near; uint u_dos_tex_scale;
     vec4  u_tilv[2];   // xyz (was vec3[2])
     vec4  u_tilc[2];
     vec4  u_tidp[8];
     vec4  u_tidc[8];   // xyz (was vec3[8])
     ivec4 u_pit_light4[32];
     ivec4 u_pit_rank4[32];   // u_pit_rank[128] (GLR_PIT_MAX), four to an ivec4
+    vec2  u_dos_depth;       // clip depth = x + y / camera depth in quarter-centimetres
 };
 
 layout(std140, set = UBO_SET, binding = 1) uniform WorldDraw {
@@ -108,7 +109,12 @@ float dos_vf(int k, int f) { return u_dos_vtx[k * 13 + f]; }
 vec3 dos_vpos(int k) { return vec3(u_dos_vtx[k * 13], u_dos_vtx[k * 13 + 1], u_dos_vtx[k * 13 + 2]); }
 #endif
 
-// Varyings use 13 locations here. The DOS stages use the remaining three for clipped cockpit corners.
+// Varyings use 13 locations here. The DOS stages use the remaining three for clipped polygon corners.
+#if DOS_LOOK
+#define V_LOC_MATERIAL VLOC(6) flat VARY ivec4 v_dos_extra;
+#else
+#define V_LOC_MATERIAL VLOC(6) VARY vec3 v_tic;
+#endif
 #define V_LOCATIONS \
     VLOC(0) VARY vec3 v_normal; \
     VLOC(1) VARY vec2 v_uv; \
@@ -116,7 +122,7 @@ vec3 dos_vpos(int k) { return vec3(u_dos_vtx[k * 13], u_dos_vtx[k * 13 + 1], u_d
     VLOC(3) VARY vec3 v_viewpos; \
     VLOC(4) VARY vec3 v_world; \
     VLOC(5) VARY vec3 v_bary; \
-    VLOC(6) VARY vec3 v_tic; \
+    V_LOC_MATERIAL \
     VLOC(7) flat VARY ivec4 v_i0; \
     VLOC(8) flat VARY ivec4 v_i1; \
     VLOC(9) flat VARY ivec4 v_sphere_bits; \

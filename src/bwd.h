@@ -75,6 +75,7 @@ typedef struct {
     int16_t  index, parent;
     int32_t  scale[3], rotation[3], offset[3];
     uint16_t model;      /* POLY resource id */
+    uint16_t draw_flags; /* payload +42, DOS 0x4e1a2 */
     int      coll;          /* payload +4, i16: collision type (engine OBJ handler 0x10043270 -> 0x1000ffd0):
                                 0 standable box, 1 XZ box, 4 none, 5 polygon terrain, 6/7 special, -1 none */
     uint16_t objtype;       /* payload +44 (engine OBJ handler 0x10043270: chunk +0x34 -> object +2); bits 0xf0 = class,

@@ -130,6 +130,7 @@ int bwd_obj_decode(const bwd_chunk *c, bwd_obj *out)
         out->offset[k] = (int32_t)rd32(c->data + 30 + k * 4);
     }
     out->model = rd16(c->data + 48);
+    out->draw_flags = rd16(c->data + 42);
     out->objtype = rd16(c->data + 44);
     return 0;
 }

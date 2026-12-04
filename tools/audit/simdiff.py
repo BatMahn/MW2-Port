@@ -1566,12 +1566,15 @@ def dos_shared_rotations(rep, rnd, n):
 
 @test
 def player_scenery_shots(rep, rnd, n):
-    """Player shots stop at solid scenery. The eye ray uses the camera's selected detail."""
-    out = (ctypes.c_int * 4)()
+    """A scenery piece acquires its world-space faces after its first visible draw."""
+    out = (ctypes.c_int * 6)()
     lib('msim').shim_player_scenery_shots(out)
     # The DOS cross product yields -537834711 for the face normal.
     # Its separately rounded plane products put contact one centimetre early.
-    rep.check(list(out) == [3999, -1, 3999, 1999], 'wall shot and aim distances: %s' % list(out))
+    # DOS 0x3cda0 leaves unposed scenery in local space until it is visible.
+    # The camera keeps its selected representation after turning away again.
+    rep.check(list(out) == [-1, -1, 3999, 1999, 3999, 1999],
+              'wall shot and aim distances before, during and after visibility: %s' % list(out))
 
 
 @test

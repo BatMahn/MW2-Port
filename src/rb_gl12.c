@@ -27,7 +27,7 @@ typedef void (APIENTRY *pfn_active_tex)(GLenum);
 gl12_state G;
 gl12_tex *g12_tex;
 int g12_ntex;
-int g12_maxtex = 256, g12_units = 1, g12_lodok, g12_trace, g12_nofog, g12_exact_spans;
+int g12_maxtex = 256, g12_units = 1, g12_lodok, g12_trace, g12_nofog, g12_exact_spans, g12_npot;
 
 static int g_captex;
 static gl12_buf *g_buf;
@@ -237,6 +237,7 @@ int rb_init(SDL_Window *win, int pref, int samples, char *err, size_t errn)
         return -1;
     }
     g12_lodok = major > 1 || minor >= 2;   /* GL_TEXTURE_BASE/MAX_LEVEL (the Matrox look's bands) */
+    g12_npot = major >= 2 || has_ext(ext, "GL_ARB_texture_non_power_of_two");
     {
         GLint mt = 256, u = 1;
         glGetIntegerv(GL_MAX_TEXTURE_SIZE, &mt);
@@ -463,7 +464,8 @@ static uint8_t *variant_texels(const gl12_tex *t, int kind, int param, int *w, i
     o = malloc(n * 4);
     if (!o) return NULL;
     memcpy(o, t->rgba, n * 4);
-    if (kind == GV_DOS) {   /* the texel's index (red) through shade level param, as the palette colour (row 16) */
+    if (kind == GV_DOS || kind == GV_DOS_PAD) {
+        /* The texel's index (red) through shade level param, as the palette colour (row 16). */
         int tw = 0, th = 0, lev = param;
         const uint8_t *tab = gl12_tex_texels(G.tex[1], &tw, &th);
         for (i = 0; i < n; i++) {
@@ -651,19 +653,22 @@ static gl12_var *var_make(gl12_tex *t, int kind, int param, int tiled)
     uint8_t *px;
     int w, h;
     if (!v) return NULL;
-    v->kind = kind; v->param = param; v->ver = t->ver; v->dosver = kind == GV_DOS ? dos_key() : 0; v->tiled = tiled;
-    if (kind == GV_DOS) v->dos_palette = G.tex[1];
+    const int dos = kind == GV_DOS || kind == GV_DOS_PAD;
+    v->kind = kind; v->param = param; v->ver = t->ver; v->dosver = dos ? dos_key() : 0; v->tiled = tiled;
+    if (dos) v->dos_palette = G.tex[1];
     px = variant_texels(t, kind, param, &w, &h);
     if (!px) { free(v); return NULL; }
     if (!tiled) {
-        int W = pot(w), H = pot(h), lv = 0;
+        const int native_size = kind == GV_DOS && g12_npot;
+        const int pad = t->exact || kind == GV_DOS_PAD;
+        int W = native_size ? w : pot(w), H = native_size ? h : pot(h), lv = 0;
         uint8_t *cur = px;
         if (W > g12_maxtex) W = g12_maxtex;
         if (H > g12_maxtex) H = g12_maxtex;
         if (W != w || H != h) {
-            uint8_t *r = t->exact ? pad_point_texture(px, w, h, W, H) : resample(px, w, h, W, H);
-            if (MW2_DEVELOPMENT_LOGS && g12_trace) fprintf(stderr, "gl12: texture %d x %d %s to %d x %d\n", w, h, t->exact ? "padded" : "resampled", W, H);
-            if (!r && t->exact) { free(px); free(v); return NULL; }
+            uint8_t *r = pad ? pad_point_texture(px, w, h, W, H) : resample(px, w, h, W, H);
+            if (MW2_DEVELOPMENT_LOGS && g12_trace) fprintf(stderr, "gl12: texture %d x %d %s to %d x %d\n", w, h, pad ? "padded" : "resampled", W, H);
+            if (!r && pad) { free(px); free(v); return NULL; }
             if (r) { free(px); px = cur = r; w = W; h = H; }
         }
         v->ntx = v->nty = 1;
@@ -743,11 +748,12 @@ static gl12_var *var_get(rb_tex h, int kind, int param, int tiled)
     gl12_tex *t = gl12_T(h);
     gl12_var *v, **pp;
     int rp = tiled ? ((t && t->ws == RB_REPEAT) << 16) | ((t && t->wt == RB_REPEAT) << 17) : 0;
+    const int dos = kind == GV_DOS || kind == GV_DOS_PAD;
     if (!t || !t->rgba) return NULL;
     for (pp = &t->vars; (v = *pp) != NULL; pp = &v->next) {
         if (v->kind != kind || v->tiled != tiled || v->param != (param | rp)) continue;
-        if (kind == GV_DOS && v->dos_palette != G.tex[1]) continue;
-        if (v->ver == t->ver && (kind != GV_DOS || v->dosver == dos_key())) return v;
+        if (dos && v->dos_palette != G.tex[1]) continue;
+        if (v->ver == t->ver && (!dos || v->dosver == dos_key())) return v;
         *pp = v->next; v->next = NULL; var_free(v);   /* stale */
         break;
     }
@@ -1129,6 +1135,9 @@ static int bind_unit0(const gl12_key *k)
     else active(0);
     if (k->var == GV_DOSSMOOTH) tile_params(g, RB_LINEAR, RB_LINEAR, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE, -1);
     else if (k->var == GV_DOSPAIR) tile_params(g, RB_NEAREST, RB_NEAREST, GL_REPEAT, GL_CLAMP_TO_EDGE, -1);
+    else if (k->var == GV_DOS_PAD) tile_params(g, RB_NEAREST, RB_NEAREST,
+        g->pw == t->w && t->ws == RB_REPEAT ? GL_REPEAT : GL_CLAMP_TO_EDGE,
+        g->ph == t->h && t->wt == RB_REPEAT ? GL_REPEAT : GL_CLAMP_TO_EDGE, -1);
     else tile_params(g, t->min, t->mag, t->ws == RB_REPEAT ? GL_REPEAT : GL_CLAMP_TO_EDGE, t->wt == RB_REPEAT ? GL_REPEAT : GL_CLAMP_TO_EDGE, k->lod);
     return 1;
 }

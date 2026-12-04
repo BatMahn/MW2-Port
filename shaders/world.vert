@@ -323,32 +323,43 @@ void main() {
     vec3 sc = (u_view * vec4(a_sphere.xyz, 1.0)).xyz;
     if (dot(sc, sc) > (u_far + a_sphere.w) * (u_far + a_sphere.w) || -sc.z - a_sphere.w > u_far) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
   }
-  // the DOS fog key (MW2.EXE 0x3e1de -> *0x97080 = 0x38ae0 -> 0x38ee0): one per polygon - the largest of its corners'
-  // camera z (quarter units: dos_camz; the list key DAT_0014fcc0 = 0) - and the level less ((key << 4) / LITE +24) >> 4,
-  // not the pixel's depth in cm. The polygon's corners from this layer's buffer: its fan triangles back to the one that
-  // starts it (edge bit 4) and on to the one that closes it (bit 2); -1 (the pixel depth) for a vertex not found there
+  // DOS sorts and shades each face from the same camera-space key (MW2.EXE 0x3e46c..0x3e508).
+  // The fan starts at edge bit 4 and ends at edge bit 2. A missing face leaves the key at -1,
+  // which makes fog use pixel depth.
   v_dkey = -1.0;
 #if DOS_LOOK
   float far_depth = 4.0 * u_far;
   bool check_far = u_dos != 0 && far_depth > 0.0 && pit == 0 && v_bb == 0 && u_unlit == 0 &&
                    dos_camz(a_pos) > far_depth;
-  if (u_dos != 0 && (check_far || u_dos_fogdist > 0.0)) {
+  bool polygon_depth = u_dos == 1 && u_dos_near > 0 && u_dos_smooth == 0 && pit == 0 && v_bb == 0 &&
+                       u_unlit == 0 && u_shadow == 0 && u_wire.a == 0.0;
+  if (u_dos != 0 && (polygon_depth || check_far || u_dos_fogdist > 0.0)) {
     int vid = vertex_id, t = vid / 3, k, c;
     if (abs(dos_vf(vid, 0) - a_pos.x) + abs(dos_vf(vid, 2) - a_pos.z) < 0.01) {
       for (k = 0; k < 16 && t > 0; k++) { if (((int(dos_vf(3 * t, 12) + 0.5) % 32 / 3) & 4) != 0) break; t--; }
       float km = -1e9, nearest = 1e9;
+      int mode = int(a_color.r * 16.0) & 6, total = 0, corners = 0;
       for (k = 0; k < 16; k++) {
         int b = 3 * (t + k);
-        for (c = 0; c < 3; c++) {
+        bool last = ((int(dos_vf(b, 12) + 0.5) % 32 / 3) & 2) != 0;
+        for (c = k == 0 ? 0 : 1; c < (last ? 3 : 2); c++) {
           float z = dos_camz(dos_vpos(b + c));
           nearest = min(nearest, z);
           km = max(km, z);
+          if ((mode & 2) != 0) { total += int(z); corners++; }
         }
-        if (((int(dos_vf(b, 12) + 0.5) % 32 / 3) & 2) != 0) break;
+        if (last) break;
       }
-      v_dkey = km;
+      v_dkey = (mode & 2) != 0 ? float(total / corners) : (mode & 4) != 0 ? nearest : km;
       // MW2.EXE 0x3e1de rejects a polygon only when all its corners exceed the far depth.
       if (check_far && nearest > far_depth) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      // The DOS draw list uses one sort key per face (0x3e4d8 and 0x3d040).
+      // Keep geometric depth on near-plane crossings so hardware clipping stays in place.
+      else if (polygon_depth && nearest >= float(u_dos_near) &&
+               gl_Position.w > 0.0 && abs(gl_Position.z) <= gl_Position.w) {
+        float depth = u_dos_depth.x + u_dos_depth.y / v_dkey;
+        if (depth >= -1.0 && depth < 1.0) gl_Position.z = depth * gl_Position.w;
+      }
     }
   }
 #endif
@@ -358,6 +369,7 @@ void main() {
   { float vz = max(-v_viewpos.z, 1.0); v_tivf = 1.0 - (u_tifog.y > 0.0 ? 1.0 - min(1.0, vz / u_tifog.y) : 1.0) * u_tifog.w; }
   v_normal = nrm; v_uv = a_uv; v_color = a_color; v_texsel = int(floor(a_texsel + 0.5)); v_sphere_bits = floatBitsToInt(a_sphere);
 #if DOS_LOOK
+  if (u_dos != 0) v_color.r = floor(a_color.r + 0.5);
   if (native_pit) {
     // The cockpit can straddle the near plane. Use perspective interpolation
     // so the shades at the new clipped corners stay inside the polygon's ramp.
@@ -382,14 +394,19 @@ void main() {
   v_cockpit = 0;
   v_cockpit_count = 0;
 #endif
-  v_tic = a_tic.rgb; v_ticm = int(a_tic.a + 0.5); v_gs = a_uv; v_uvl = a_uv;
+#if DOS_LOOK
+  v_dos_extra = ivec4(floatBitsToInt(a_tic.rgb), 0);
+#else
+  v_tic = a_tic.rgb;
+#endif
+  v_ticm = int(a_tic.a + 0.5); v_gs = a_uv; v_uvl = a_uv;
   int hi = e / 32; e -= hi * 32; int corner = e - 3 * (e / 3);
   v_bary = vec3(corner == 0 ? 1.0 : 0.0, corner == 1 ? 1.0 : 0.0, corner == 2 ? 1.0 : 0.0); v_emask = (e / 3) | (hi << 3);
 #if DOS_LOOK
   int kind = int(a_color.r + 0.5);
-  if (u_dos == 1 && pit == 0 && u_dos_smooth == 0 && u_dos_near > 0 && (kind == 2 || kind == 3)) {
-    // The first vertex of each textured fan triangle repeats the first corner.
-    int first = kind == 2 ? vertex_id - vertex_id % 3 : int(span_selector + 0.5) - 1;
+  if (u_dos == 1 && pit == 0 && u_dos_smooth == 0 && u_dos_near > 0 && kind >= 1 && kind <= 3) {
+    // Each fan triangle repeats the polygon's first corner.
+    int first = kind == 3 ? int(span_selector + 0.5) - 1 : vertex_id - vertex_id % 3;
     v_dos_light = int(dos_polygon_light(first >= 0 ? dos_vpos(first) : p, nrm));
   }
   bool affine = v_texsel < 0 && ((-v_texsel) & 4) != 0;

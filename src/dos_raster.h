@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 enum { DOS_COCKPIT_NEAR = 32 };
+enum { DOS_DEPTH_AVERAGE = 2, DOS_DEPTH_NEAREST = 4 };
 
 /* 0x3a4b9 normalizes a face by scaling its cross product to bit 29 and
  * looking up the squared length from the high words of its components. */
