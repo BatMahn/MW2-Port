@@ -973,6 +973,16 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   neighbouring shaded triangle on both backends. The DOS opening,
   camera inset, effects and Bone Machine checks pass on Vulkan
   with the production queue active.
+- The GPU texture fan reader originally accepts triangles and
+  quadrilaterals. A probe extending it to six authored corners
+  gains 125 matches in the stationary set and 5,634 in the
+  moving set, with 53 lost matches in the moving Falcon Trial.
+  The affected pixels alternate between texture indices 0x60
+  and 0x61. The stationary XGA Falcon Trial still falls back on
+  the top terrain face. Its six authored corners project outside
+  three sides of the viewport, and clipping can exceed the six
+  corners passed directly to the fragment shader. The six-corner
+  extension is kept in the probe pending those comparisons.
 - Plum Wine's DropShip hull has a face whose projected corners lie
   on a diagonal at SVGA. At XGA they are (542,166), (528,181),
   (520,189) and (538,171), giving a signed doubled area of 10 square pixels
