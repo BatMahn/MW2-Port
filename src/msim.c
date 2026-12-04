@@ -2341,8 +2341,8 @@ static void blow_off(msim *s, int unit, unsigned mask, unsigned old, int keep_po
         mech3d_pose(mech, (const anim_set *)mech->pose_anim, mech->pose_t);
         if (m != mech) mech3d_pose_like((mech3d *)m, mech);
     }
-    const int ground_vehicle = unit >= 0 && s->actors[unit].unit_class == 4;
-    if (msim_dos_int && (unit < 0 || ground_vehicle) &&
+    const int vehicle = unit >= 0 && (s->actors[unit].unit_class == 2 || s->actors[unit].unit_class == 4);
+    if (msim_dos_int && (unit < 0 || vehicle) &&
         (mask & ~old & (1u << 3)) && s->col_lod && s->col_lod_ok) {
         /* 0x2589d removes the arm locations, including vehicle weapon mounts.
          * Death switches to representation 1 (0x2569b) before the head and

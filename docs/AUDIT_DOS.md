@@ -2193,6 +2193,12 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   carried slope normal adds no drag on the flat approach. The repair vehicle settles at the
   recorded point and the grazing missile bursts at (4493, 0, 19839) on tick 16085.
   All 3,538 draws match through tick 21823.
+  On the longer SVGA capture, the repair vehicle loses its centre torso
+  on tick 36498. DOS releases the windshield through the head location
+  before the remaining centre subtree (0x258cd). Applying the vehicle
+  detachment sequence to class 2 assigns the original launch velocities
+  to all nine pieces. The windshield bounces on tick 36554. All 7,793
+  draws match through tick 40208, and both result files match byte for byte.
 - **DOS debriefing records.** Paired ejections in Pyre Light and Cadet Training report the
   failure at 15 seconds. `MW2MSN.CFG` now records the resolution time and leaves it at −1
   on an early exit. In the successful Cadet Training replay, the same throttle preset and
