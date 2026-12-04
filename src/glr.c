@@ -58,7 +58,9 @@ typedef struct {
     int first, part, polygon, sequence, scene_order;
     uint16_t flags;
     uint8_t count, flat;
-#if !defined(MW2_RB_GL12)
+#if defined(MW2_RB_GL12)
+    uint8_t texture_switch;
+#else
     float sphere[4];
     uint8_t sort_only, cockpit, scrub, scrub_root;
 #endif
@@ -1044,8 +1046,11 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                 }
                 if (r->dos && !model->extended) {   /* the DOS colour word (MW2.EXE 0x38ae3): (kind, base index, intensity) */
                     int ty = (q->color >> 12) & 7;
-                    if ((ty >= 5 || ty == 3) && batch < GLR_SLOTS) { poly_col[0] = 2; poly_col[1] = 0; poly_col[2] = 255; }
-                    else if (ty == 0 || ty == 2 || ty == 3) { poly_col[0] = 0; poly_col[1] = (float)((q->color >> 4) & 0xff); poly_col[2] = 0; }
+                    if ((ty >= 5 || ty == 3) && batch < GLR_SLOTS) {
+                        poly_col[0] = 2;
+                        poly_col[1] = (float)(((q->color >> 8) & 15) * 16);  /* Ramp used when textures are switched off. */
+                        poly_col[2] = 255;
+                    } else if (ty == 0 || ty == 2 || ty == 3) { poly_col[0] = 0; poly_col[1] = (float)((q->color >> 4) & 0xff); poly_col[2] = 0; }
                     else { poly_col[0] = ty == 4 ? 3.0f : 1.0f; poly_col[1] = (float)(((q->color >> 8) & 0xf) * 16); poly_col[2] = ty >= 5 ? 255.0f : (float)(q->color & 0xff); }
                 } else if (r->dos && r->visual_archive) {
                     /* A mesh unique to the starting archive keeps its shape.
@@ -1191,6 +1196,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                              * viewport clipping and span width (MW2.EXE 0x3be28 and 0x67342). */
                             if (material == 6) f[11] = (float)-(notex_cls | 4 | 8);
                             if (material == 7) f[11] = (float)-(notex_cls | 4);
+                            if ((part->objtype & 0xf0) == 0x50) f[11] -= 16.0f;
                         }
                         if (tk2) f[11] = (float)-k2cls;   /* (v_ticm 3: drawn only with its class's textures off) */
                         /* Positive selectors use exact DOS spans. A negative selector uses native interpolation
@@ -1252,7 +1258,9 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                     const float kind = floorf(first[8] + 0.5f);
                     entry->flat = kind >= 0 && kind <= 1 && batch == GLR_SLOTS;
                     memcpy(entry->normal, first + 3, sizeof entry->normal);
-#if !defined(MW2_RB_GL12)
+#if defined(MW2_RB_GL12)
+                    if (kind == 2 && first[11] < 0.0f) entry->texture_switch = -(int)first[11] & 3;
+#else
                     memcpy(entry->sphere, psph, sizeof entry->sphere);
 #endif
                     for (j = 0; j < q->n; j++) {
@@ -2204,7 +2212,8 @@ static void dos_draw_depths(glr *r, const float eye[3], const int64_t rows[3][3]
 #if defined(MW2_RB_GL12)
             tie = i && keys[i] == keys[i - 1] ? tie + 1 : 0;
             const int tied = tie || (i + 1 < count && keys[i] == keys[i + 1]);
-            if (item->layer != li || !item->face->flat || (!item->clipped && !tied)) continue;
+            const int flat = item->face->flat || (item->face->texture_switch & r->F.u_notex);
+            if (item->layer != li || !flat || (!item->clipped && !tied)) continue;
             const int key = keys[i] & ~0x40000000;
             const float z = r->F.u_dos_depth[0] + r->F.u_dos_depth[1] / (float)key - (float)tie * 0.000001f;
 #else

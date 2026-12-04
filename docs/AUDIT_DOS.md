@@ -1000,7 +1000,20 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   786,430 of 786,432 indices. The terrain-textures-off capture has
   a separate material difference. DOS converts material 0x56dc
   to a flat 0x1061 for the long roof face when terrain textures
-  are disabled. The port had continued to sample the texture.
+  are disabled. Both production renderers now use the authored
+  palette ramp and flat spans for those texture switches.
+  With the larger polygons enabled, the four Vulkan texture-switch
+  captures gain 32,772 exact matches with no losses. The roof and
+  XGA span samples are covered by the opening surface test, and
+  all 14 Vulkan and 12 OpenGL replay checks pass.
+- A separate 49-mission SVGA opening sweep gains 23,769 exact
+  indices and loses 811 against the renderer with the clip order
+  correction alone. Bronze Anvil contributes 809 losses, largely
+  at the transition between material 0x5028 and the sky or other
+  faces. OpenGL agrees with the updated Vulkan result on 807 of
+  those pixels, which points to remaining behavior shared by both
+  span implementations. The fifth Jade Falcon cadet exercise
+  contributes the other two losses.
 - Plum Wine's DropShip hull has a face whose projected corners lie
   on a diagonal at SVGA. At XGA they are (542,166), (528,181),
   (520,189) and (538,171), giving a signed doubled area of 10 square pixels

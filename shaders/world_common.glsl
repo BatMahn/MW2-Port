@@ -112,8 +112,12 @@ vec3 dos_vpos(int k) { return vec3(u_dos_vtx[k * 13], u_dos_vtx[k * 13 + 1], u_d
 // Varyings use 13 locations here. The DOS stages use the remaining three for clipped polygon corners.
 #if DOS_LOOK
 #define V_LOC_MATERIAL VLOC(6) flat VARY ivec4 v_dos_extra;
+#define V_LOC_DEPTH VLOC(10) flat VARY ivec4 v_rank_values;
+#define V_LOC_FOG VLOC(12) flat VARY ivec4 v_texture_corner7;
 #else
 #define V_LOC_MATERIAL VLOC(6) VARY vec3 v_tic;
+#define V_LOC_DEPTH VLOC(10) flat VARY float v_dkey;
+#define V_LOC_FOG VLOC(12) noperspective VARY float v_tivf;
 #endif
 #define V_LOCATIONS \
     VLOC(0) VARY vec3 v_normal; \
@@ -126,9 +130,9 @@ vec3 dos_vpos(int k) { return vec3(u_dos_vtx[k * 13], u_dos_vtx[k * 13 + 1], u_d
     VLOC(7) flat VARY ivec4 v_i0; \
     VLOC(8) flat VARY ivec4 v_i1; \
     VLOC(9) flat VARY ivec4 v_sphere_bits; \
-    VLOC(10) flat VARY float v_dkey; \
+    V_LOC_DEPTH \
     VLOC(11) noperspective VARY vec4 v_np; \
-    VLOC(12) noperspective VARY float v_tivf;
+    V_LOC_FOG
 #define VLOC(n) layout(location = n)
 #define v_texsel v_i0.x
 #define v_emask  v_i0.y
