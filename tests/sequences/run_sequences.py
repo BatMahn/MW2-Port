@@ -9896,6 +9896,27 @@ def dos_opening_surface_raster(c):
 
 
 @sequence
+def dos_outline_uses_active_palette(c):
+    """The Falcon Trial floor lines use the current DOS palette."""
+    tick = 658
+    frames = ' '.join(map(str, range(168, tick + 43, 14)))
+    samples = (
+        ('normal', [], 0, (32, 60, 170)),
+        ('amplified', [(1.0, 'l')], 1, (0, 48, 215)),
+    )
+    for name, keys, vision, expected in samples:
+        run = c.run(f'_{name}', secs=3.8, throttle=0, mech=None, mission='CIN2SCN1',
+                    dos_look=True, size='640x480', keys=keys, shots=[((tick - 21) / 182, 'floor')],
+                    env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_CLAN': '1',
+                         'MW2_RENDER': '640x480', 'SDL_AUDIODRIVER': 'none'})
+        c(run.at(3.5).get('vision') == vision, f'{name} vision is active')
+        width, _, pixels = ppm(run.shots['floor'])
+        offset = (309 * width + 327) * 3
+        colour = tuple(pixels[offset:offset + 3])
+        c(colour == expected, f'{name} floor outline takes colour 7 from the DOS palette', str(colour))
+
+
+@sequence
 def dos_opening_ranked_gouraud(c):
     """Check ranked Gouraud edges and terrain tied around moving point lights."""
     tick = 812

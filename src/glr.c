@@ -174,7 +174,7 @@ struct glr {
     int    kl_n[GLR_LAYERS], kl_cap[GLR_LAYERS];
 };
 
-#define KL_F 14   /* an outline edge: two ends, colour, part sphere and enhancement flag */
+#define KL_F 15   /* an outline edge: two ends, RGB, part sphere, enhancement flag and palette index */
 
 /* The program: shaders/world.vert and world.frag (the OpenGL 3.3 program's shaders, compiled offline for every backend
  * into src/rb_shaders.c; see scripts/gen_shaders.py). Its uniforms are r->F (rb_world_frame: the camera, lights, the
@@ -841,6 +841,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                             d[6] = (float)palette[ci][0] / 255.0f; d[7] = (float)palette[ci][1] / 255.0f; d[8] = (float)palette[ci][2] / 255.0f;
                             memcpy(d + 9, psph, 4 * sizeof *d);   /* the part's sphere: the view-distance cull */
                             d[13] = (float)trial_grid;
+                            d[14] = (float)ci;
                             r->kl_n[li]++;
                         }
                         if (outline) {
@@ -3315,12 +3316,19 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
                         const float q[4][3] = {{A[0] - sd[0] * ha, A[1] - sd[1] * ha, A[2] - sd[2] * ha}, {A[0] + sd[0] * ha, A[1] + sd[1] * ha, A[2] + sd[2] * ha},
                                                {B[0] + sd[0] * hb, B[1] + sd[1] * hb, B[2] + sd[2] * hb}, {B[0] - sd[0] * hb, B[1] - sd[1] * hb, B[2] - sd[2] * hb}};
                         static const int QK[6] = {0, 1, 2, 0, 2, 3};
-                        int j;
-                        for (j = 0; j < 6; j++) {
+                        float colour[3];
+                        if (v->wire) {
+                            colour[0] = 60.0f / 255.0f;
+                            colour[1] = colour[2] = 0.0f;
+                        } else if (r->dos) {
+                            const uint8_t *rgb = r->dos_img[16][(int)d[14]];
+                            for (int c = 0; c < 3; c++) colour[c] = (float)rgb[c] / 255.0f;
+                        } else {
+                            memcpy(colour, d + 6, sizeof colour);
+                        }
+                        for (int j = 0; j < 6; j++) {
                             f = env_vertex(f, q[QK[j]][0], q[QK[j]][1], q[QK[j]][2], 0, 1, 0, 0, 0);
-                            f[-5] = v->wire ? 60.0f / 255.0f : d[6];
-                            f[-4] = v->wire ? 0.0f : d[7];
-                            f[-3] = v->wire ? 0.0f : d[8];
+                            memcpy(f - 5, colour, sizeof colour);
                         }
                         nv += 6;
                     }
