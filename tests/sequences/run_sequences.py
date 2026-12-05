@@ -9876,7 +9876,10 @@ def dos_opening_surface_raster(c):
                                      # The gunships use their own affiliation's camouflage slot.
                                      (91, 6, (0, 0, 24)), (173, 81, (0, 0, 24)), (523, 187, (16, 28, 44)),
                                      # Horizontal segments partway down a textured edge consume a row.
-                                     (606, 254, (109, 154, 150)), (607, 254, (109, 154, 150)))),
+                                     (606, 254, (109, 154, 150)), (607, 254, (109, 154, 150)),
+                                     # The decorative terrain detail and gunship depths determine the overlap.
+                                     (356, 210, (97, 138, 134)), (352, 181, (93, 134, 130)),
+                                     (319, 258, (109, 154, 150)))),
         ('JILLSCN1', '1', '640x480', ((409, 214, (24, 36, 48)), (409, 220, (20, 32, 40)), (409, 228, (16, 28, 36)),
                                      (109, 41, (16, 16, 20)), (85, 19, (12, 12, 16)))),
         ('TNJ6SCN1', '1', '640x480', ((45, 157, (20, 36, 40)), (28, 140, (16, 32, 36)))),

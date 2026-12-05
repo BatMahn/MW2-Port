@@ -7,6 +7,11 @@
 enum { DOS_COCKPIT_NEAR = 32 };
 enum { DOS_DEPTH_AVERAGE = 2, DOS_DEPTH_NEAREST = 4 };
 
+static inline int dos_original_resolution(int w, int h)
+{
+    return (w == 320 && h == 200) || (w == 640 && h == 480) || (w == 1024 && h == 768);
+}
+
 /* 0x3a4b9 normalizes a face by scaling its cross product to bit 29 and
  * looking up the squared length from the high words of its components. */
 static inline void dos_native_face_normal(const float cross[3], float normal[3])

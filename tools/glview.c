@@ -10208,7 +10208,7 @@ int main(int argc, char **argv)
                     .near_clip = 1 + (int32_t)(((int64_t)zoom * half_width) >> 17)
                 };
                 msim_camera_lods(&g_sim, &camera);
-                if (msim_dos_int && msim_scenery_draw_lods(&g_sim, &g_mech)) g_mm_world_dirty = 1;
+                if (msim_dos_int && msim_scenery_draw_lods(&g_sim, &g_mech, &camera)) g_mm_world_dirty = 1;
                 for (k = 0; k < g_actor_count; k++)
                     total += g_actors[k].mech.part_count + (g_tex_kind == 3);
                 if (show_pl || (g_cockpit && g_pl_ok)) total += g_pl.part_count + (g_plpit_ok ? g_plpit.part_count : 0);
@@ -10412,6 +10412,13 @@ int main(int argc, char **argv)
                     all.parts[all.part_count++] = pp;
                 }
                 if (all.parts && g_sim.paths && g_sim.world) {   /* world parts carried by path tasks (PTBL): as placed now */
+                    int painter_order = 0;
+#ifndef MW2_CLASSIC_MAC
+                    const int narrow_cockpit = !g_render_w && VIEW_IN_COCKPIT && !g_satmap;
+                    const int draw_width = narrow_cockpit ? cockpit_width(camera_w, camera_h) : camera_w;
+                    painter_order = g_tex_kind == 3 && dos_gouraud != GLR_DOS_GOURAUD_INTERPOLATED &&
+                                    !g_dos_sky_smooth && g_vision != 2 && dos_original_resolution(draw_width, camera_h);
+#endif
                     int q, nm = 0;
                     mech3d_part *grown;
                     for (q = 0; q < g_sim.world->part_count; q++) nm += g_sim.world->parts[q].moving && !g_sim.world->parts[q].hidden;
@@ -10423,14 +10430,18 @@ int main(int argc, char **argv)
                                 *cp = g_sim.world->parts[q];
                                 cp->moving = 0;
                                 if (msim_dos_int && g_tex_kind == 3) {
-                                    const int detail = msim_dos_moving_lod(cp, &camera);
+                                    const int detail = msim_dos_model_lod(cp, &camera);
                                     if (detail > 0) {
                                         cp->model.objects += detail;
                                         cp->model.object_count = 1;
                                     }
                                 }
-                                carried_in_front(g_sim.world, q, cp, (g_camode == 3 || g_camode == 4) ? g_cam_eye : v.eye);
-                                carried_attachments(q, cp, (g_camode == 3 || g_camode == 4) ? g_cam_eye : v.eye);
+                                /* The DOS queue needs the gunship's actual attachment depths. */
+                                if (!painter_order) {
+                                    const float *eye = (g_camode == 3 || g_camode == 4) ? g_cam_eye : v.eye;
+                                    carried_in_front(g_sim.world, q, cp, eye);
+                                    carried_attachments(q, cp, eye);
+                                }
                                 all.part_count++;
                             }
                     }

@@ -3092,7 +3092,7 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
             r->F.u_dos_tex_scale = (uint32_t)((uint64_t)zoom * hw);
             U2(r->F.u_dos_depth, -proj[10], 4.0f * proj[14]);
             if (!v->solo && v->ortho_w <= 0.0f && r->F.u_dos == 1 && r->F.u_dos_near > 0 &&
-                !r->F.u_dos_smooth && ((w == 320 && h == 200) || (w == 640 && h == 480) || (w == 1024 && h == 768)))
+                !r->F.u_dos_smooth && dos_original_resolution(w, h))
                 dos_priority_outlines = dos_draw_depths(r, eye, (const int64_t (*)[3])R, w, h, sh2,
                     (const int64_t (*)[3])camera, zoom, aspect, &dos_outline_offset, &dos_outline_vertices);
             if (primary) {   /* the HUD's markers use the main camera, even after an inset draws */

@@ -489,8 +489,8 @@ void msim_dos_initial_lods(msim *s, float lod_scale);
 void msim_camera_lods(msim *s, const msim_camera *camera);
 void msim_dos_target_display_lod(msim *s, int actor);
 void msim_dos_satellite_lods(msim *s, const float eye[3]);
-int  msim_scenery_draw_lods(const msim *s, mech3d *world);
-int  msim_dos_moving_lod(const mech3d_part *part, const msim_camera *camera);
+int  msim_scenery_draw_lods(const msim *s, mech3d *world, const msim_camera *camera);
+int  msim_dos_model_lod(const mech3d_part *part, const msim_camera *camera);
 int  msim_unit_repr(const msim *s, int k);
 const mech3d *msim_unit_hull(const msim *s, int k);
 /* A move (x0, z0) -> (*x, *z) refused by msim_can_step_hr (engine 0x1000b5e0 on a world hit, then 0x10019310's second
