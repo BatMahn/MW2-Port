@@ -1207,22 +1207,6 @@ typedef struct {
     dos_tex_point start, slope;
 } dos_tex_edge;
 
-static dos_tex_edge dos_tex_make_edge(dos_tex_point a, dos_tex_point b)
-{
-    if (a.y > b.y) { dos_tex_point tmp = a; a = b; b = tmp; }
-    dos_tex_edge e = {0};
-    e.y0 = a.y;
-    e.y1 = b.y;
-    int height = e.y1 - e.y0;
-    if (height == 0) return e;
-    e.start = a;
-    e.start.x = a.x * 65536 + 0x8000;
-    e.slope.x = (b.x - a.x) * 65536 / height;
-    e.slope.depth = (b.depth - a.depth) / (double)height;
-    for (int k = 0; k < 3; k++) e.slope.attr[k] = (b.attr[k] - a.attr[k]) / height;
-    return e;
-}
-
 static dos_tex_point dos_tex_row(const dos_tex_edge *edge, int y)
 {
     const int elapsed = y - edge->y0;
@@ -1233,9 +1217,9 @@ static dos_tex_point dos_tex_row(const dos_tex_edge *edge, int y)
     return point;
 }
 
-/* The affine mapper walks in both directions from the last top corner.
- * The first edges skip horizontal segments. Later ones consume a row. */
-static void dos_affine_edges(const dos_tex_point *v, int n, int bottom, dos_tex_edge edges[24])
+/* The DOS texture mappers walk in both directions from the last top corner.
+ * The first edges skip horizontal segments. Later ones consume a row (0x666e5). */
+static void dos_texture_edges(const dos_tex_point *v, int n, int bottom, dos_tex_edge edges[24])
 {
     int top = 0;
     for (int i = 1; i < n; i++)
@@ -1416,12 +1400,8 @@ static int dos_textured_spans(const wv *v0, gl12_key key, int material)
     dos_tex_edge edges[24];
     const int first_row = top < 0 ? 0 : top;
     const int last_row = bottom < h ? bottom : h - 1;
-    if (material == 7) {
-        memset(edges, 0, (size_t)n * sizeof *edges);
-        dos_affine_edges(v, n, bottom, edges);
-    } else {
-        for (int j = 0; j < n; j++) edges[j] = dos_tex_make_edge(v[j], v[(j + 1) % n]);
-    }
+    memset(edges, 0, (size_t)n * sizeof *edges);
+    dos_texture_edges(v, n, bottom, edges);
     const int last_edge_row = material == 7 && last_row > first_row ? last_row : bottom;
     for (int y = first_row; y <= last_row; y++) {
         const int choose_y = y == last_edge_row ? y - 1 : y;

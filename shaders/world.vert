@@ -622,8 +622,9 @@ void main() {
   }
   bool affine = v_texsel < 0 && ((-v_texsel) & 4) != 0;
   bool clipped_affine = v_texsel < 0 && ((-v_texsel) & 8) != 0;
+  // Scenery outside the texture-toggle classes still uses DOS perspective spans.
   if (u_dos == 1 && (affine ? u_dos_near > 0 : u_dos_near >= 321) && pit == 0 && v_bb == 0 && u_unlit == 0 &&
-      u_shadow == 0 && u_wire.a == 0.0 && kind == 2 && v_texsel < 0 &&
+      u_shadow == 0 && u_wire.a == 0.0 && kind == 2 && v_texsel <= 0 &&
       (u_vp == vec2(320, 200) || u_vp == vec2(640, 480) || u_vp == vec2(1024, 768))) {
     dos_texture_corners(vertex_id, affine ? (clipped_affine ? 6 : 7) : 5);
   }

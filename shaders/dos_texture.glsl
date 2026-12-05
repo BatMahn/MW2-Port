@@ -241,9 +241,9 @@ ivec2 dos_texture_block(ivec3 left, ivec3 right, int width, int x, bool exact) {
   return uv + (x - start) * (length == 16 ? delta >> 4 : delta / length);
 }
 
-// MW2.EXE 0x5b549 starts both edge walks at the last top corner.
-bool dos_affine_edge(dos_texture_vertex poly[DOS_TEXTURE_MAX_CLIPPED], int count,
-                     int top, int direction, int select_row, int row, out ivec4 edge) {
+// Both DOS texture mappers start their edge walks at the last top corner.
+bool dos_texture_edge(dos_texture_vertex poly[DOS_TEXTURE_MAX_CLIPPED], int count,
+                      int top, int direction, int select_row, int row, out ivec4 edge) {
   int index = top, start = poly[top].xy.y;
   bool first = true;
   for (int i = 0; i < count; i++) {
@@ -294,26 +294,12 @@ bool dos_texture_uv(out vec2 uv) {
   if (row < 0 || row > bottom) return false;
   int mode = flags & DOS_TEXTURE_MODE_MASK;
   ivec4 edge[2];
-  if (mode == 16) {
-    int first = max(poly[top].xy.y, 0), last = min(bottom, int(u_vp.y) - 1);
-    if (row < first || bottom == poly[top].xy.y) return false;
-    int select_row = max(first, min(row, last - 1));
-    if (!dos_affine_edge(poly, count, top, 1, select_row, row, edge[0]) ||
-        !dos_affine_edge(poly, count, top, -1, select_row, row, edge[1])) return false;
-  } else {
-    int edge_row = min(row, bottom - 1);
-    int hits = 0;
-    for (int i = 0; i < count; i++) {
-      dos_texture_vertex a = poly[i], b = poly[(i + 1) % count];
-      if (a.xy.y > b.xy.y) { dos_texture_vertex tmp = a; a = b; b = tmp; }
-      if (edge_row < a.xy.y || edge_row >= b.xy.y) continue;
-      int height = b.xy.y - a.xy.y, elapsed = row - a.xy.y;
-      int x = (a.xy.x << 16) + 0x8000 + ((b.xy.x - a.xy.x) << 16) / height * elapsed;
-      edge[hits++] = ivec4(x, a.uvq + (b.uvq - a.uvq) / height * elapsed);
-      if (hits == 2) break;
-    }
-    if (hits < 2) return false;
-  }
+  int first = max(poly[top].xy.y, 0);
+  int last = mode == 16 ? min(bottom, int(u_vp.y) - 1) : bottom;
+  if (row < first || bottom == poly[top].xy.y) return false;
+  int select_row = max(first, min(row, last - 1));
+  if (!dos_texture_edge(poly, count, top, 1, select_row, row, edge[0]) ||
+      !dos_texture_edge(poly, count, top, -1, select_row, row, edge[1])) return false;
   ivec4 left = edge[0], right = edge[1];
   if (left.x > right.x) { ivec4 tmp = left; left = right; right = tmp; }
   int start = left.x >> 16, width = (right.x >> 16) - start + 1, x = pixel.x - start;
