@@ -9854,7 +9854,10 @@ def dos_opening_surface_raster(c):
         ('MAROSCN1', '0', '640x480', ((616, 93, (8, 8, 8)), (78, 58, (12, 16, 16)), (620, 303, (4, 4, 4)),
                                     (256, 123, (32, 85, 93)), (268, 200, (16, 16, 16)))),
         # DOS suspends the world range limit for the detached sky tree.
-        ('TAN_SCN1', '1', '640x480', ((156, 229, (44, 36, 28)), (238, 237, (32, 32, 24)))),
+        ('TAN_SCN1', '1', '640x480', ((156, 229, (44, 36, 28)), (238, 237, (32, 32, 24)),
+                                    # Fixed-point cockpit placement preserves stipple phase across the strut.
+                                    (177, 440, (32, 44, 44)), (150, 451, (36, 48, 48)), (124, 470, (36, 48, 48)))),
+        ('KIM_SCN1', '0', '640x480', ((434, 359, (56, 40, 40)), (553, 392, (4, 4, 8)))),
         ('BLONSCN1', '1', '640x480', ((18, 101, (32, 85, 93)), (38, 213, (0, 0, 0)))),
         # Gold detaches the pedestal, which leaves the sidewalk outside the range exception.
         ('GOLDSCN1', '0', '640x480', ((196, 242, (0, 0, 0)), (288, 242, (12, 16, 12)))),
