@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.46 (2026-12-05)
+
+- **Armor Veil.** Match DOS when UserStar objective 12 succeeds. Both friendly DropShips power up and activate their scripted GOTO orders, then hold their starting positions.
+
 ## v2.45 (2026-12-05)
 
 - Add project metadata for recomp.board with the port's release status, platforms, and game data requirements.
