@@ -1657,15 +1657,19 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   with the attacker and interrupted its firing check. With the original
   turn, all 855 sampled unit positions between ticks 15504 and 16350 match,
   as do all 3,727 draws through tick 16350, including the firing check on
-  tick 16053. The 325-second capture matches its first 8,775 draws. The next
-  difference is on tick 32244, when the port reports a torso hit on SILVENS4
-  that is absent from the DOS damage trace. On the launch update (32208),
-  the Warhammer's eye and muzzle positions match DOS. Its accumulated hip
-  matrix differs in scale. That changes the eye ray's Z component from
-  −16895 in DOS to −16897 in the port, in 16.16 units. The DOS ray misses the
-  distant `S_BPRSRA` structure's bounding sphere. The port's ray crosses it
-  and moves gun convergence from 9,054 cm to 102,588 cm. Substituting only
-  the captured hip matrix reproduces the original sphere rejection.
+  tick 16053.
+- Destruction of the industrial equipment on tick 24738 allocates eight
+  additional wreck nodes through 0x503cf. Each takes its normalization period
+  from the shared animation phase. DOS then detaches the pieces in reverse
+  order through 0x2b640. Advancing the phase at allocation and keeping each
+  node's period preserves the Warhammer's hip normalization before it fires
+  again on ticks 32208 and 32217. Without those allocations, the first shot's
+  eye ray crosses the distant `S_BPRSRA` structure's sphere and moves gun
+  convergence from 9,054 cm to 102,588 cm. The sequence checks both original
+  convergence distances, 9,054 cm and 8,967 cm.
+  The 325-second capture agrees for the first 8,840 random draws. The next
+  draw comes from a debris rebound on tick 32433 in the port and tick 32442
+  in DOS.
 - The original debris routine (0x2b930) agreed with the port's flight and landing updates on flat,
   upward-sloping and downward-sloping terrain. A separate regression checks that a limb's
   detachment uses the latest world transform after its root has moved. The live Aquiline Fire

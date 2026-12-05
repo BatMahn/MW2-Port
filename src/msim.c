@@ -4910,6 +4910,12 @@ static void launch_wreck_parts(msim *s, int q)
             break;
         }
     }
+    /* 0x503cf allocates the extra siblings in model order before
+     * 0x2b640 detaches them in reverse order. Each new node takes a
+     * normalization period from the shared animation phase. */
+    const unsigned first_sibling_period = s->dos_anim_phase;
+    if (msim_dos_int && pieces > 1 && s->chunky && s->debris_count < MSIM_MAX_DEBRIS)
+        s->dos_anim_phase = 64 + ((first_sibling_period + 7u * (unsigned)(pieces - 1)) & 127u);
     for (int i = 0; s->chunky && i < pieces && s->debris_count < MSIM_MAX_DEBRIS; i++) {
         const int piece = msim_dos_int ? pieces - 1 - i : i;
         msim_debris *dd = &s->debris[s->debris_count++];
@@ -4922,6 +4928,8 @@ static void launch_wreck_parts(msim *s, int q)
         int32_t sphere[4] = {0};
         if (msim_dos_int) mech3d_dos_model_sphere(&shape, sphere);
         debris_start_motion(s, dd, sphere[3], c, -1);
+        if (msim_dos_int && piece > 0)
+            dd->dos_rot_left = 64 + ((first_sibling_period + 7u * (unsigned)(piece - 1)) & 127u);
         if (split) {
             memcpy(dd->dos_centre, sphere, sizeof dd->dos_centre);
             if (piece > 0) {

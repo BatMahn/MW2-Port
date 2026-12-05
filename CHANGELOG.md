@@ -4,6 +4,7 @@
 
 - Add project metadata for recomp.board with the port's release status, platforms, and game data requirements.
 - Use the original signed heading when a fleeing ’Mech chooses which way to turn. In Silver Staff this prevents an early collision and restores the nearby attacker's firing check.
+- Give additional DOS wreck pieces their original animation normalization periods. This restores the Warhammer's later pulse convergence in Silver Staff after the industrial equipment is destroyed.
 
 ## v2.44 (2026-12-04)
 
