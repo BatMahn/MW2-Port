@@ -1512,8 +1512,8 @@ static void world_tri(const wv *v0, const wv *v1, const wv *v2)
                 f = truncf(127.0f * dot3(nf, light));
             }
         }
-        lev = floorf(floorf(Cc / 2.0f) * (floorf(f * (128.0f - F->u_dos_amb) / 128.0f) + F->u_dos_amb) / 1088.0f);
-        /* DOS 0x38ee0 uses a signed distance. Negative fog brightens faces. */
+        /* DOS 0x38ee0 truncates the signed light quotient before applying fog. */
+        lev = truncf(floorf(Cc / 2.0f) * (floorf(f * (128.0f - F->u_dos_amb) / 128.0f) + F->u_dos_amb) / 1088.0f);
         if (F->u_dos_fogdist != 0.0f)
             lev -= fl->dkey >= 0.0f ? (float)(((int)fl->dkey * 16 / (int)F->u_dos_fogdist) >> 4) : floorf((-ctr[2] > 0 ? -ctr[2] : 0.0f) / F->u_dos_fogdist);
         lev = lev < 0 ? 0 : lev > 15 ? 15 : lev;
