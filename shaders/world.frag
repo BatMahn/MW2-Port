@@ -193,8 +193,12 @@ vec3 dos_palette_spans(float lev, float flat_index) {
           if (i > 0 && a_behind != b_behind) {
             int lo = a_behind ? prev : curr, hi = a_behind ? curr : prev;
             V[m] = dos_screen_point(dos_clip_point(a, b, near));
-            CF[m++] = dos_plane_lerp(int(floor(C[lo] * 65536.0 + 0.5)), int(floor(C[hi] * 65536.0 + 0.5)),
-                                     near - cam[lo].z, cam[hi].z - cam[lo].z);
+            // Clip the original colour before selecting its brightness nibble (0x3bb80).
+            int raw_lo = int(floor(dos_gshade(I[lo], 1.0) * 65536.0 + 0.5));
+            int raw_hi = int(floor(dos_gshade(I[hi], 1.0) * 65536.0 + 0.5));
+            int colour = dos_plane_lerp(raw_lo, raw_hi, near - cam[lo].z, cam[hi].z - cam[lo].z);
+            CF[m++] = !exact_pit && colour >= 0x300000
+                    ? (colour & ~0xfffff) + ((colour & 0xf0000) >> 4) * (int(lev) + 1) : colour;
           }
           if (i < n && !b_behind) {
             V[m] = dos_screen_point(b);
