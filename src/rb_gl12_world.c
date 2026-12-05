@@ -1172,20 +1172,17 @@ static int dos_tex_axis(const dos_tex_point *v, int axis)
 
 static dos_tex_point dos_tex_crossing(dos_tex_point a, dos_tex_point b, int axis, int limit)
 {
-    if (dos_tex_axis(&a, axis) > dos_tex_axis(&b, axis)) {
-        const dos_tex_point t = a;
-        a = b;
-        b = t;
-    }
+    /* The viewport clipper rounds the edge fraction and interpolates from
+     * the current vertex back to the previous one (MW2.EXE 0x7496c). */
     const int64_t one = INT64_C(1) << 30;
-    const int64_t weight = (limit - dos_tex_axis(&a, axis)) * one /
-                           (dos_tex_axis(&b, axis) - dos_tex_axis(&a, axis));
+    const int span = abs(dos_tex_axis(&a, axis) - dos_tex_axis(&b, axis));
+    const int64_t weight = (abs(limit - dos_tex_axis(&b, axis)) * one + span / 2) / span;
     dos_tex_point v;
-    v.x = a.x + (int)(((b.x - a.x) * weight + (one >> 1)) >> 30);
-    v.y = a.y + (int)(((b.y - a.y) * weight + (one >> 1)) >> 30);
-    v.depth = a.depth + (b.depth - a.depth) * (double)weight / (double)one;
+    v.x = b.x + (int)(((a.x - b.x) * weight + (one >> 1)) >> 30);
+    v.y = b.y + (int)(((a.y - b.y) * weight + (one >> 1)) >> 30);
+    v.depth = b.depth + (a.depth - b.depth) * (double)weight / (double)one;
     for (int k = 0; k < 3; k++)
-        v.attr[k] = a.attr[k] + (((b.attr[k] - a.attr[k]) * weight + (one >> 1)) >> 30);
+        v.attr[k] = b.attr[k] + (((a.attr[k] - b.attr[k]) * weight + (one >> 1)) >> 30);
     return v;
 }
 

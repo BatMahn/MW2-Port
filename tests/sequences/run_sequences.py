@@ -9878,6 +9878,9 @@ def dos_opening_surface_raster(c):
         ('JILLSCN1', '1', '640x480', ((409, 214, (24, 36, 48)), (409, 220, (20, 32, 40)), (409, 228, (16, 28, 36)),
                                      (109, 41, (16, 16, 20)), (85, 19, (12, 12, 16)))),
         ('TNJ6SCN1', '1', '640x480', ((45, 157, (20, 36, 40)), (28, 140, (16, 32, 36)))),
+        # Viewport clipping rounds the texture edge before advancing its pixel spans.
+        ('PINKSCN1', '1', '640x480', ((93, 37, (8, 8, 8)), (176, 81, (0, 0, 0)))),
+        ('AQUASCN1', '0', '640x480', ((586, 0, (12, 12, 12)), (572, 4, (12, 12, 12)))),
         # XGA catches both the textured span edge and its overlap with the shaded terrain.
         ('CINDSCN1', '1', '1024x768', ((349, 388, (12, 16, 20)), (665, 388, (12, 16, 20)),
                                     (355, 389, (4, 4, 8)), (665, 265, (4, 4, 8)), (560, 264, (0, 0, 0)))),
