@@ -109,11 +109,11 @@ typedef struct {
 int bwd_gps_decode(const bwd_chunk *c, bwd_gps *out);
 
 /* PTBL: a named path (engine chunk handler 0x10042b00 -> path table 0x101e8e20, 0x744 bytes per path, at most 64
- * paths): char name[64], then up to 64 points of 7 i32 (read as floats):
+ * paths): char name[64], then up to 64 points of 7 i32:
  *   x, y, z (game units, in the moving node's parent frame), pitch, yaw, roll (degrees), ticks (1/182 s) the segment
  *   from this point to the next takes (the last point's: the closing segment back to point 0, used by "loop") */
 #define BWD_PATH_MAX_POINTS 64
-typedef struct { float p[3], pitch, yaw, roll; int32_t ticks; } bwd_path_point;
+typedef struct { float p[3]; int32_t pitch, yaw, roll, ticks; } bwd_path_point;
 typedef struct {
     char           name[65];
     int            count;

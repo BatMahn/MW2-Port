@@ -29,6 +29,7 @@
 - Use the original DOS keypad glance timing when turning and returning to center. Draw intermediate angles between simulation updates on high-refresh displays.
 - Clip oversized DOS textured polygons before computing perspective coordinates. The Falcon Trial floor stays visible and samples the original texture when the cockpit pans.
 - Wait for the DOS startup sequence before recording scripted waypoint visits. Cold Crescent shows the starting waypoint as unvisited while the ’Mech powers up.
+- Use the original DOS angles and vertex rounding for moving scenery. The departing DropShip in Temper Edge banks at its original angles and preserves the edge of its hull.
 
 ## v2.44 (2026-12-04)
 
