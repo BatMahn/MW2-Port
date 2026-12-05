@@ -34,7 +34,7 @@
 typedef struct {
     float clip[4];
     float normal[3], uv[2], color[3], viewpos[3], world[3], tic[3], sph[4];
-    float dkey, tivf, flat_depth;
+    float dkey, tivf, ranked_depth;
     int texsel, emask, bb, tif, dnib, ticm, cockpit_rank, dos_far, sphere_culled;
 } wv;
 
@@ -111,7 +111,7 @@ static void vertex_stage(int vid, int i, wv *o, dos_polygon_depth_cache *depth)
     float p[4], nrm[3], q[4];
     int e, pit, hi, corner;
     if (!a) a = Z;
-    o->flat_depth = F->u_dos && tc[3] == 1.0f ? tc[0] : -2.0f;
+    o->ranked_depth = F->u_dos && tc[3] == 1.0f ? tc[0] : -2.0f;
     e = (int)(a[12] + 0.5f); pit = e / 65536;
     e -= 65536 * pit;
     o->dnib = e / 2048; e -= o->dnib * 2048;
@@ -806,8 +806,8 @@ static int dos_palette_spans(const wv *v0, int lev, int flat)
     }
     if (cockpit) {
         pc = dos_cockpit_depth(v0->cockpit_rank);
-    } else if (flat >= 0 && v0->flat_depth >= -1.0f) {
-        pc = v0->flat_depth;
+    } else if (v0->ranked_depth >= -1.0f) {
+        pc = v0->ranked_depth;
     } else if (flat >= 0 && clipped && v0->dkey > 0.0f) {
         int key = 0;
         for (i = 0; i < m; i++) if (depth[i] > key) key = depth[i];

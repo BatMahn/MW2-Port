@@ -7,6 +7,7 @@
 - Give DOS wreck pieces their original animation normalization periods, including reused scenery nodes and models with more than two pieces. This restores the Warhammer's later pulse convergence and the timing of the industrial wreck's rebounds in Silver Staff.
 - Switch destroyed DOS ’Mechs to the wreck model detail level before detaching the remaining pieces. The Silver Staff Mad Dog's detached leg now uses the original collision bounds and rebounds on the recorded frame.
 - Apply signed DOS fog distances and truncate the signed lighting calculation as DOS does. GREYSCN1 now brightens distant surfaces with the original shade levels.
+- Preserve the DOS face depth when OpenGL clips Gouraud polygons near the camera. Marooned's cockpit struts now draw in front of the clipped faces behind them.
 
 ## v2.44 (2026-12-04)
 
