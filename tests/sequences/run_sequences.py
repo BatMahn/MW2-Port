@@ -9866,7 +9866,9 @@ def dos_opening_surface_raster(c):
                                     (206, 315, (56, 40, 40)), (142, 413, (56, 40, 40)),
                                     # The near roof extends past the DOS rasterizer's screen coordinate range.
                                     (57, 80, (69, 48, 73)), (29, 45, (56, 40, 60)))),
-        ('TEALSCN1', '0', '640x480', ((217, 232, (255, 203, 130)), (195, 224, (219, 105, 40)))),
+        ('TEALSCN1', '0', '640x480', ((217, 232, (255, 203, 130)), (195, 224, (219, 105, 40)),
+                                    # The animated light object shades both sides of the cockpit.
+                                    (3, 154, (12, 16, 20)), (60, 478, (65, 81, 69)))),
         # Grey's negative fog distance brightens the terrain at each depth.
         ('GREYSCN1', '0', '640x480', ((96, 51, (93, 154, 146)), (491, 161, (81, 138, 134)),
                                     (629, 222, (40, 77, 77)), (219, 110, (8, 8, 8)))),

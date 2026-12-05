@@ -274,9 +274,11 @@ unsigned mech3d_fly_mask(const int loc_gone[8]);
 
 typedef struct world3d_paths world3d_paths;
 /* The mission's path tasks over `world` (from world3d_mission of the same scene): marks the carried parts `moving`.
- * NULL if the mission has none. */
+ * NULL if the mission has neither tasks nor a light bound to a world object. */
 world3d_paths *world3d_paths_load(prj_archive *a, const char *scene, mech3d *world);
 int  world3d_paths_tasks(const world3d_paths *p);
+/* DOS LITO (0x4f714, 0x10584) replaces the light position with the object's current world position. */
+void world3d_paths_light(const world3d_paths *p, float position[3]);
 void world3d_paths_dos_seed(world3d_paths *p, const char *record, int node, unsigned period, int32_t yaw);
 /* Run the tasks at time `now_ticks` (1/182 s since the mission start) and place the carried parts. Parts whose tasks
  * have all ended stay where they are and lose `moving` (fixed world objects again: the caller rebuilds its static mesh and

@@ -1728,6 +1728,7 @@ struct world3d_paths {
     int      *part_rec, *part_node;   /* per world part: the record / OBJ node it hangs on when carried, -1 */
     int       nparts;
     int       dos_started;
+    int       light_record, light_node;   /* LITO: record index + 1, and its OBJ index */
 };
 
 static void wp_yaw(wp_xf *x, float deg)
@@ -2127,15 +2128,17 @@ world3d_paths *world3d_paths_load(prj_archive *a, const char *scene, mech3d *wor
             const bwd_chunk *c = &br->chunks[k];
             bwd_tsk tk;
             char mode[96] = "", rot[96] = "", name[96] = "";
-            int pi;
+            int pi = -1;
             wp_task *t;
             if (strcmp(c->tag, "PTBL") == 0) {
                 if (P->npath < 64 && bwd_ptbl_decode(c, &P->paths[P->npath]) == 0) P->npath++;
                 continue;
             }
-            if (bwd_tsk_decode(c, &tk) != 0 || tk.type < 0 || tk.type == 3 || tk.type > 5 || tk.node < 0 || tk.node >= WP_NODES) continue;
-            pi = -1;
-            if (tk.type == 5) {
+            const int light = strcmp(c->tag, "LITO") == 0 && c->size >= 2;
+            if (light) tk.node = (int16_t)(c->data[0] | c->data[1] << 8);
+            else if (bwd_tsk_decode(c, &tk) != 0 || tk.type < 0 || tk.type == 3 || tk.type > 5) continue;
+            if (tk.node < 0 || tk.node >= WP_NODES) continue;
+            if (!light && tk.type == 5) {
                 if (sscanf(tk.params, "%95[^,],%95[^,],%95[^,]", mode, rot, name) < 3) continue;
                 for (pi = 0; pi < P->npath && strcmp(P->paths[pi].name, name) != 0; pi++) {}
                 if (pi == P->npath) continue;                /* no such path (yet): the task ends at its first run */
@@ -2160,6 +2163,11 @@ world3d_paths *world3d_paths_load(prj_archive *a, const char *scene, mech3d *wor
                 }
             }
             if (!P->recs[ri].present[tk.node]) continue;
+            if (light) {
+                P->light_record = ri + 1;
+                P->light_node = tk.node;
+                continue;
+            }
             t = realloc(P->tasks, (size_t)(P->ntask + 1) * sizeof *t);
             if (!t) continue;
             P->tasks = t;
@@ -2220,10 +2228,10 @@ world3d_paths *world3d_paths_load(prj_archive *a, const char *scene, mech3d *wor
         }
     }
     bwd_mission_free(&m);
-    if (P->ntask == 0) { world3d_paths_free(P); return NULL; }
+    if (P->ntask == 0 && !P->light_record) { world3d_paths_free(P); return NULL; }
     /* DOS 0x35f90 visits the placed objects in their original order.
      * Within one object, 0x17310 prepends tasks to that object's list. */
-    if (mech3d_dos_hips)
+    if (mech3d_dos_hips && P->ntask > 1)
         qsort(P->tasks, (size_t)P->ntask, sizeof *P->tasks, wp_dos_task_order);
     P->nparts = world->part_count;
     P->part_rec = malloc((size_t)(P->nparts > 0 ? P->nparts : 1) * sizeof *P->part_rec);
@@ -2289,6 +2297,14 @@ world3d_paths *world3d_paths_load(prj_archive *a, const char *scene, mech3d *wor
 }
 
 int world3d_paths_tasks(const world3d_paths *p) { return p ? p->ntask : 0; }
+
+void world3d_paths_light(const world3d_paths *P, float position[3])
+{
+    wp_xf transform;
+    if (P && P->light_record &&
+        wp_world(&P->recs[P->light_record - 1], P->light_node, &transform, 0) == 0)
+        memcpy(position, transform.t, sizeof transform.t);
+}
 
 static int wp_rotation_for(const world3d_paths *P, int i, const char *record, int node)
 {
