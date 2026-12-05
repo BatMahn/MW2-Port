@@ -58,12 +58,14 @@ dos_texture_vertex dos_texture_point(ivec3 camera, ivec2 uv, bool affine) {
 }
 
 dos_texture_vertex dos_texture_crossing(dos_texture_vertex a, dos_texture_vertex b, int axis, int limit) {
-  if (a.xy[axis] > b.xy[axis]) { dos_texture_vertex tmp = a; a = b; b = tmp; }
-  uint distance = uint(limit - a.xy[axis]);
-  int weight = int(dos_word_div(uvec2(distance << 30, distance >> 2), uint(b.xy[axis] - a.xy[axis])));
-  for (int i = 0; i < 2; i++) a.xy[i] += dos_multiply30(b.xy[i] - a.xy[i], weight);
-  for (int i = 0; i < 3; i++) a.uvq[i] += dos_multiply30(b.uvq[i] - a.uvq[i], weight);
-  return a;
+  // Round the edge fraction from the current vertex back to the previous one.
+  uint span = uint(abs(a.xy[axis] - b.xy[axis]));
+  uint distance = uint(abs(limit - b.xy[axis]));
+  uint low = distance << 30, rounded = low + (span >> 1);
+  int weight = int(dos_word_div(uvec2(rounded, (distance >> 2) + uint(rounded < low)), span));
+  for (int i = 0; i < 2; i++) b.xy[i] += dos_multiply30(a.xy[i] - b.xy[i], weight);
+  for (int i = 0; i < 3; i++) b.uvq[i] += dos_multiply30(a.uvq[i] - b.uvq[i], weight);
+  return b;
 }
 
 int dos_clip_texture(inout dos_texture_vertex poly[DOS_TEXTURE_MAX_CLIPPED], int n, int sides) {
