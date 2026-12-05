@@ -2362,25 +2362,26 @@ static void blow_off(msim *s, int unit, unsigned mask, unsigned old, int keep_po
         if (m != mech) mech3d_pose_like((mech3d *)m, mech);
     }
     const int vehicle = unit >= 0 && (s->actors[unit].unit_class == 2 || s->actors[unit].unit_class == 4);
-    if (msim_dos_int && (unit < 0 || vehicle) &&
-        (mask & ~old & (1u << 3)) && s->col_lod && s->col_lod_ok) {
-        /* 0x2589d removes the arm locations, including vehicle weapon mounts.
-         * Death switches to representation 1 (0x2569b) before the head and
-         * remaining centre subtree are detached. */
-        for (int loc = 5; loc <= 6; loc++)
-            for (int q = 0; q < m->part_count; q++)
-                blow_off_part(s, unit, m, q, mask & (1u << loc), old);
+    if (msim_dos_int && (mask & ~old & (1u << 3)) && s->col_lod && s->col_lod_ok) {
+        const int loose_mounts = unit < 0 || vehicle;
+        /* 0x2589d removes the arm locations, including vehicle weapon mounts. */
+        if (loose_mounts)
+            for (int loc = 5; loc <= 6; loc++)
+                for (int q = 0; q < m->part_count; q++)
+                    blow_off_part(s, unit, m, q, mask & (1u << loc), old);
+        /* Death switches to representation 1 (0x2569b), including when
+         * the last active mesh on an NPC was a distant representation. */
         const int slot = unit < 0 ? s->actor_count : unit;
         const mech3d *base = unit < 0 ? &s->pl_mech : &s->actors[unit].mech;
         const char *skel = unit < 0 ? s->player_skel : s->actors[unit].skel;
         const unsigned char repr = pose_collision_lod(s, slot, 1, skel, base);
         m = repr ? &s->col_lod[slot][repr - 1] : base;
-        old |= (1u << 5) | (1u << 6);
-        for (int q = 0; q < m->part_count; q++)
-            blow_off_part(s, unit, m, q, mask & (1u << 1), old);
-        old |= 1u << 1;
-        dos_blow_off_remaining(s, unit, m, mask, old);
-        return;
+        if (loose_mounts) {
+            old |= (1u << 5) | (1u << 6);
+            for (int q = 0; q < m->part_count; q++)
+                blow_off_part(s, unit, m, q, mask & (1u << 1), old);
+            old |= 1u << 1;
+        }
     }
     if (msim_dos_int) {
         dos_blow_off_remaining(s, unit, m, mask, old);

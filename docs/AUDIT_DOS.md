@@ -1672,10 +1672,12 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   one allocation at a time, including all three siblings of the four-piece
   wreck. A pipe fragment begins with the original 112-update countdown.
   Its centre is 1 cm higher at tick 32433, so it rebounds on ticks 32442
-  and 32451 after its first landing at 32397. The 325-second capture now
-  agrees for the first 16,557 random draws. The next difference is a
-  DOS debris rebound on tick 58542 with no corresponding port draw
-  during that update.
+  and 32451 after its first landing at 32397. Later, the Mad Dog switches
+  to representation 1 when destroyed (0x2569b). Its detached leg starts
+  at (100501, 297, −55784) in both versions. The original sphere extends
+  197 cm below its centre for terrain checks. The distant representation
+  used 162 cm and missed the rebound on tick 58542. The 325-second capture
+  matches all 17,054 random draws with the original wreck representation.
 - The original debris routine (0x2b930) agreed with the port's flight and landing updates on flat,
   upward-sloping and downward-sloping terrain. A separate regression checks that a limb's
   detachment uses the latest world transform after its root has moved. The live Aquiline Fire
