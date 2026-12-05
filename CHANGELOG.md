@@ -11,6 +11,7 @@
 - Draw the original DOS sky object's tree beyond the normal view distance. This restores distant scenery in Tan, Marooned and Blonde, and selects Gold's sky object without drawing its distant sidewalk over the horizon.
 - Apply live DOS palette changes to scenery outlines, including the Falcon Trial floor grid when Light Amplification is enabled.
 - Place cockpit geometry with the original DOS fixed-point transforms. This restores the correct strut edges and alternating shades in Tan and corrects cockpit pixels in Kim and Bronze Anvil.
+- Draw the DOS Falcon Trial floor grid at its authored height with the original pixel lines and draw priority, so the arena covers the lines where it should.
 
 ## v2.44 (2026-12-04)
 
