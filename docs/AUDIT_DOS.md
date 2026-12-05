@@ -1227,7 +1227,11 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   the 49 SVGA openings on OmarDell, the Grey frame gains 55,384 matches on
   OpenGL and 55,395 on Vulkan. OpenGL gains 55,386 and loses two of its
   previous matches. The other 48 frames are identical to their controls.
-  The surface sequence checks three terrain samples in the Grey frame.
+  Before applying fog, DOS also truncates the signed lighting division
+  toward zero. At (219,110), a light score of −90 gives shade 0 before
+  fog and shade 1 after fog. This restores another 557 indices per
+  backend, giving 307,181 of 307,200 on OpenGL and an exact frame on
+  Vulkan. The surface sequence checks four samples from the Grey frame.
 - The DOS loading fades at 0x153e7 and 0x3eb78 seed the same accumulator used by
   mission exit (0x58ecd). The port derives the seed from the backdrop and the
   final frame of the loading overlay. In Pyre Light with the mission's LWOCOLM

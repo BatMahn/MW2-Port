@@ -332,8 +332,8 @@ void main() {
         f = trunc(127.0 * dot(nf, light));
       }
     }
-    float lev = floor(floor(C / 2.0) * (floor(f * (128.0 - u_dos_amb) / 128.0) + u_dos_amb) / 1088.0);
-    // DOS 0x38ee0 uses a signed distance. Negative fog brightens faces.
+    // DOS 0x38ee0 truncates the signed light quotient before applying fog.
+    float lev = trunc(floor(C / 2.0) * (floor(f * (128.0 - u_dos_amb) / 128.0) + u_dos_amb) / 1088.0);
     if (u_dos_fogdist != 0.0) lev -= v_dkey >= 0.0 ? float((int(v_dkey) * 16 / int(u_dos_fogdist)) >> 4) : floor(max(-v_viewpos.z, 0.0) / u_dos_fogdist);
     int shade = int(clamp(lev, 0.0, 15.0));
     // MW2.EXE 0x38e38 remaps the level before 0x38e87 dispatches by material.
