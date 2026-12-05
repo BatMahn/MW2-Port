@@ -171,7 +171,7 @@ static void vertex_stage(int vid, int i, wv *o, dos_polygon_depth_cache *depth)
         const int check_far = far_depth > 0.0f && pit == 0 && !o->bb && !G.D.u_unlit && dos_camz(a) > far_depth;
         const int polygon_depth = g12_exact_spans && F->u_dos_near > 0 && !F->u_dos_smooth &&
                                   pit == 0 && !o->bb && !G.D.u_unlit && !G.D.u_shadow && G.D.u_wire[3] <= 0.0f;
-        if ((polygon_depth || check_far || F->u_dos_fogdist > 0.0f) &&
+        if ((polygon_depth || check_far || F->u_dos_fogdist != 0.0f) &&
             fabsf(dos_vf(vid, 0) - a[0]) + fabsf(dos_vf(vid, 2) - a[2]) < 0.01f) {
             /* DOS rejects a polygon only when every source corner is beyond far (MW2.EXE 0x3e1de). */
             int tri = vid / 3;
@@ -1513,7 +1513,8 @@ static void world_tri(const wv *v0, const wv *v1, const wv *v2)
             }
         }
         lev = floorf(floorf(Cc / 2.0f) * (floorf(f * (128.0f - F->u_dos_amb) / 128.0f) + F->u_dos_amb) / 1088.0f);
-        if (F->u_dos_fogdist > 0.0f)
+        /* DOS 0x38ee0 uses a signed distance. Negative fog brightens faces. */
+        if (F->u_dos_fogdist != 0.0f)
             lev -= fl->dkey >= 0.0f ? (float)(((int)fl->dkey * 16 / (int)F->u_dos_fogdist) >> 4) : floorf((-ctr[2] > 0 ? -ctr[2] : 0.0f) / F->u_dos_fogdist);
         lev = lev < 0 ? 0 : lev > 15 ? 15 : lev;
         /* DOS 0x38e38-0x38e87: apply the damage nibble after light and fog have selected a level. */

@@ -401,7 +401,7 @@ void main() {
                    dos_camz(a_pos) > far_depth;
   bool polygon_depth = u_dos == 1 && u_dos_near > 0 && u_dos_smooth == 0 && pit == 0 && v_bb == 0 &&
                        u_unlit == 0 && u_shadow == 0 && u_wire.a == 0.0;
-  if (u_dos != 0 && (polygon_depth || check_far || u_dos_fogdist > 0.0)) {
+  if (u_dos != 0 && (polygon_depth || check_far || u_dos_fogdist != 0.0)) {
     int vid = vertex_id, t = vid / 3, k, c;
     if (abs(dos_vf(vid, 0) - a_pos.x) + abs(dos_vf(vid, 2) - a_pos.z) < 0.01) {
       for (k = 0; k < 16 && t > 0; k++) { if (((int(dos_vf(3 * t, 12) + 0.5) % 32 / 3) & 4) != 0) break; t--; }

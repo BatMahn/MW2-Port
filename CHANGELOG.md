@@ -6,6 +6,7 @@
 - Use the original signed heading when a fleeing ’Mech chooses which way to turn. In Silver Staff this prevents an early collision and restores the nearby attacker's firing check.
 - Give DOS wreck pieces their original animation normalization periods, including reused scenery nodes and models with more than two pieces. This restores the Warhammer's later pulse convergence and the timing of the industrial wreck's rebounds in Silver Staff.
 - Switch destroyed DOS ’Mechs to the wreck model detail level before detaching the remaining pieces. The Silver Staff Mad Dog's detached leg now uses the original collision bounds and rebounds on the recorded frame.
+- Apply signed DOS fog distances on both renderers. GREYSCN1 now brightens distant surfaces as the original does.
 
 ## v2.44 (2026-12-04)
 

@@ -1222,6 +1222,12 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   the same rule on OpenGL and Vulkan restores 59 VGA and 220 SVGA sky pixels
   at Pyre Light's horizon on each backend, with no regressions in either
   paired frame.
+- In GREYSCN1, the original uses a fog distance of −190,000 cm. The signed
+  division and arithmetic shift at 0x38ee0 increase the shade level. Across
+  the 49 SVGA openings on OmarDell, the Grey frame gains 55,384 matches on
+  OpenGL and 55,395 on Vulkan. OpenGL gains 55,386 and loses two of its
+  previous matches. The other 48 frames are identical to their controls.
+  The surface sequence checks three terrain samples in the Grey frame.
 - The DOS loading fades at 0x153e7 and 0x3eb78 seed the same accumulator used by
   mission exit (0x58ecd). The port derives the seed from the backdrop and the
   final frame of the loading overlay. In Pyre Light with the mission's LWOCOLM
