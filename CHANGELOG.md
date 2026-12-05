@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Add project metadata for recomp.board with the port's release status, platforms, and game data requirements.
+- Use the original signed heading when a fleeing ’Mech chooses which way to turn. In Silver Staff this prevents an early collision and restores the nearby attacker's firing check.
 
 ## v2.44 (2026-12-04)
 
