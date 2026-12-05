@@ -1147,7 +1147,7 @@ int main(int argc, char **argv)
     prj_archive *a;
     int i, first = 2, nscenes = 0, fails = 0, own_stars = 1;
     const char *stars_dir = NULL, *player_loadout = NULL;
-    char **scenes = NULL;
+    const char **scenes = NULL;
     if (argc < 2) { fprintf(stderr, "usage: %s MW2.PRJ [-dos] [-v] [-t max_seconds] [-no-fallback] [-offline-net] [-player LOADOUT] [SCENE ...]\n", argv[0]); return 2; }
     for (; first < argc && argv[first][0] == '-'; first++) {
         if (strcmp(argv[first], "-v") == 0) g_verbose = 1;
@@ -1223,14 +1223,25 @@ int main(int argc, char **argv)
                player_loadout ? player_loadout : "Timber Wolf");
     }
     dp_add_roots_from_env();
-    if (first < argc) { scenes = argv + first; nscenes = argc - first; }
-    else {
-        int t = prj_find_type(a, "BWD");
-        scenes = calloc((size_t)prj_symbol_count(a, t) + 1, sizeof *scenes);
-        for (i = 0; scenes && i < prj_symbol_count(a, t); i++)
-            if (is_scene(prj_symbol_name(a, t, i))) scenes[nscenes++] = strdup(prj_symbol_name(a, t, i));
+    const int type = prj_find_type(a, "BWD");
+    const int limit = first < argc ? argc - first : prj_symbol_count(a, type);
+    scenes = calloc((size_t)limit + 1, sizeof *scenes);
+    if (scenes) {
+        for (i = 0; i < limit; i++) {
+            const char *name = first < argc ? argv[first + i] : prj_symbol_name(a, type, i);
+            if (first < argc || is_scene(name)) scenes[nscenes++] = name;
+        }
+    } else {
+        perror("calloc scenes");
+        fails++;
     }
-    if (nscenes == 1) { int r = run_scene(a, scenes[0]); prj_close(a); cleanup_stars(stars_dir); return r; }
+    if (nscenes == 1) {
+        int r = run_scene(a, scenes[0]);
+        free(scenes);
+        prj_close(a);
+        cleanup_stars(stars_dir);
+        return r;
+    }
     for (i = 0; i < nscenes; i++) {
         pid_t p;
         int st;
@@ -1244,6 +1255,7 @@ int main(int argc, char **argv)
             fails++;
         }
     }
+    free(scenes);
     prj_close(a);
     cleanup_stars(stars_dir);
     return fails ? 1 : 0;
