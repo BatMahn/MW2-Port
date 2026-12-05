@@ -319,7 +319,14 @@ void main() {
     int kind = int(v_color.r + 0.5); float base = floor(v_color.g + 0.5), C = floor(v_color.b + 0.5);
     // DOS index textures use nearest sampling at level zero. The material branches can diverge within a pixel quad.
     // kind 4: a type 3 billboard - its texel indices as they are (0x38ae3 returns a 0x3000 word unshaded)
-    if (kind == 4) { vec4 tb = textureLod(u_tex, v_uv / u_texsize, 0.0); if (tb.a < 0.5) discard; o_color = vec4(dos_colour(floor(tb.r * 255.0 + 0.5)), 1.0); return; }
+    if (kind == 4) {
+      vec2 uv = v_uv;
+      if (v_cockpit_count < 0 && !dos_texture_uv(uv)) discard;
+      vec4 tb = textureLod(u_tex, uv / u_texsize, 0.0);
+      if (tb.a < 0.5) discard;
+      o_color = vec4(dos_colour(floor(tb.r * 255.0 + 0.5)), 1.0);
+      return;
+    }
     float nl = length(v_normal);
     // one-sided (0x3e1de): a polygon is drawn only when its normal faces the eye - (v0 - eye) . n < 0 - and lit by the
     // same normal, signed (0x3e086: 127 cos; behind the light below the ambient). The DOS normal (0x380a0 -> 0x3a4b9)

@@ -62,7 +62,7 @@ typedef struct {
     uint8_t texture_switch, gouraud;
 #else
     float sphere[4];
-    uint8_t sort_only, cockpit, scrub, scrub_root;
+    uint8_t sort_only, cockpit, scrub, scrub_root, sprite;
 #endif
 } glr_dos_face;
 
@@ -622,6 +622,7 @@ static void dos_record_sprite(glr_dos_face *face, const mech3d_part *part, int p
     const wtb_poly *poly = &object->polys[polygon];
     const float cy = cosf(part->yaw * 3.14159265f / 180.0f), sy = sinf(part->yaw * 3.14159265f / 180.0f);
     dos_record_face(face, part, pi, polygon, 3, -1, part->dos_draw_flags);
+    face->sprite = 1;
     for (int i = 0; i < 3; i++)
         dos_record_corner(face->corner[i], part, &object->verts[poly->idx[i]], cy, sy);
     float first[3], second[3];
@@ -901,8 +902,9 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                      * the edge's screen length, corner UVs (0,0) (0,1) (1,1) (1,0) (0x1009dfe0); its bitmap from the
                      * Titanium bank 0 (0x10001375 without + 0x100), the vertex colour 0xc8 grey (drawn below) */
 #if !defined(MW2_RB_GL12)
+                    glr_dos_face *sprite = NULL;
                     if (pass == 1 && dos_faces && !part->dos_pit && q->n == 3) {
-                        glr_dos_face *sprite = &dos_faces[dos_count++];
+                        sprite = &dos_faces[dos_count++];
                         dos_record_sprite(sprite, part, pi, o, k);
                         memcpy(sprite->sphere, psph, sizeof sprite->sphere);
                     }
@@ -919,7 +921,17 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                             for (k4 = 0; k4 < q->n; k4++) if (o->polys[k - 1].idx[k4] == q->idx[k3]) hit = 1;
                             same = hit;
                         }
-                        if (same) continue;
+                        if (same) {
+#if !defined(MW2_RB_GL12)
+                            /* Either winding can enter the DOS queue. They share the emitted quad. */
+                            if (sprite && dos_count > 1 && sprite[-1].sprite &&
+                                sprite[-1].part == pi && sprite[-1].polygon == k - 1) {
+                                sprite->first = sprite[-1].first;
+                                sprite->sort_only = sprite[-1].sort_only;
+                            }
+#endif
+                            continue;
+                        }
                     }
                     for (k2 = 0; k2 < q->n; k2++) {
                         const wtb_vertex *vv = &o->verts[q->idx[k2]];
@@ -928,6 +940,12 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                     }
                     if (ft < 0 || tp < 0) continue;
                     if (pass == 0) { count[bb0 + bs] += 6; continue; }
+#if !defined(MW2_RB_GL12)
+                    if (sprite) {
+                        sprite->first = (int)pos[bb0 + bs];
+                        sprite->sort_only = 0;
+                    }
+#endif
                     {
                         const wtb_vertex *vf = &o->verts[ft], *vt = &o->verts[tp];
                         const int foot_x = wtb_vertex_x(vf, r->dos), foot_y = wtb_vertex_y(vf, r->dos), foot_z = wtb_vertex_z(vf, r->dos);
@@ -2316,7 +2334,11 @@ static void dos_vertex_depth(glr_layer *layer, float **depth, const glr_dos_face
         memset(*depth, 0, bytes);
         layer->dos_depth_bound = 1;
     }
+#if !defined(MW2_RB_GL12)
+    const int end = face->first + (face->sprite ? 6 : 3 * (face->count - 2));
+#else
     const int end = face->first + 3 * (face->count - 2);
+#endif
     for (int j = face->first; j < end; j++) {
         (*depth)[4 * j] = z;
         (*depth)[4 * j + 3] = mode;
@@ -2427,6 +2449,11 @@ static int dos_draw_depths(glr *r, const float eye[3], const int64_t rows[3][3],
 #endif
             dos_face_key(&item, eye, rows, w, h, shifts, r->F.u_dos_near, r->F.u_far * 4.0f, NULL);
             if (item.key) queue[count++] = item;
+#if !defined(MW2_RB_GL12)
+            /* An offscreen source triangle can generate a quad inside the frame.
+             * Hide that quad unless one of its windings survives the DOS queue. */
+            else if (face->sprite && !face->sort_only) queue[capacity - 1 - rejected++] = item;
+#endif
         }
     }
     int *keys = indices + capacity;
