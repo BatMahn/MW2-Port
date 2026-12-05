@@ -1667,9 +1667,15 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   eye ray crosses the distant `S_BPRSRA` structure's sphere and moves gun
   convergence from 9,054 cm to 102,588 cm. The sequence checks both original
   convergence distances, 9,054 cm and 8,967 cm.
-  The 325-second capture agrees for the first 8,840 random draws. The next
-  draw comes from a debris rebound on tick 32433 in the port and tick 32442
-  in DOS.
+  At the second collapse, the existing node keeps the period assigned when
+  its scene object was loaded. The additional nodes each advance the phase
+  one allocation at a time, including all three siblings of the four-piece
+  wreck. A pipe fragment begins with the original 112-update countdown.
+  Its centre is 1 cm higher at tick 32433, so it rebounds on ticks 32442
+  and 32451 after its first landing at 32397. The 325-second capture now
+  agrees for the first 16,557 random draws. The next difference is a
+  DOS debris rebound on tick 58542 with no corresponding port draw
+  during that update.
 - The original debris routine (0x2b930) agreed with the port's flight and landing updates on flat,
   upward-sloping and downward-sloping terrain. A separate regression checks that a limb's
   detachment uses the latest world transform after its root has moved. The live Aquiline Fire
