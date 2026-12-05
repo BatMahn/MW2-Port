@@ -730,8 +730,6 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
             const int interpolate_dos = r->dos_gouraud != GLR_DOS_GOURAUD_EXACT && !part->dos_pit;
             const int draw_object = r->dos && li != GLR_ACTORS && model == &part->model ? part->dos_draw_object : 0;
             const wtb_object *o = model->object_count > 0 ? &model->objects[draw_object] : NULL;
-            const int trial_wall = r->dos && !model->extended && li != GLR_ACTORS &&
-                                   strcmp(part->model_name, "S_1WALLA") == 0;
             const int monorail = r->dos && !model->extended && li != GLR_ACTORS &&
                                  strncmp(part->model_name, "S_BMNRL", 7) == 0 &&
                                  part->model_name[7] >= 'B' && part->model_name[7] <= 'G';
@@ -778,18 +776,6 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                     else memcpy(point->sphere, psph, sizeof point->sphere);
                 }
 #endif
-                wtb_poly wall_corner;
-                if (trial_wall && k == 3 && o->poly_count == 6 && q->n == 3 &&
-                    o->polys[5].n == 4 && q->idx[0] == o->polys[5].idx[2] &&
-                    o->verts[q->idx[1]].y < o->verts[o->polys[5].idx[1]].y &&
-                    o->verts[q->idx[2]].y > o->verts[o->polys[5].idx[1]].y) {
-                    /* The wall's upper triangle was cut to the bottom of
-                     * the wall. End it at the lower quad's shared corner
-                     * so its shade cannot compete for depth across the quad. */
-                    wall_corner = *q;
-                    wall_corner.idx[1] = o->polys[5].idx[1];
-                    q = &wall_corner;
-                }
                 float face[3], e1[3], e2[3], poly_col[3], ti_vmin;
                 size_t pfirst;
                 int c0, pidx, ti_flat, tk4, tk2, tik = 0, k2c = 0, k2cls = 0, ti_fx;
@@ -1332,7 +1318,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                              * exact rasterizer's signed 16.16 span range.
                              * Keep their original palette and light, with
                              * clipped polygon coverage on both backends. */
-                            f[11] = trial_wall || monorail ? 0.0f :
+                            f[11] = monorail ? 0.0f :
                                     (float)(pfirst + 1) * (interpolate_dos ? -1.0f : 1.0f);
                         }
                         if (r->dos && !part->tint && batch == GLR_SLOTS && poly_col[0] >= 0 && poly_col[0] <= 1)

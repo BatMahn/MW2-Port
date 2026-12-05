@@ -10975,6 +10975,21 @@ def wolf_trial_wall_shading(c):
 
 
 @sequence
+def wolf_trial_wall_original_winding(c):
+    """The original upper triangle meets the lower quad without a band of haze."""
+    tick = 812
+    frames = ' '.join(map(str, range(168, tick + 43, 14)))
+    run = c.run(secs=5, throttle=0, mech=None, mission='JENNSCN1', dos_look=True, size='640x480',
+                shots=[((tick - 21) / 182, 'opening')], env={'MW2_TEST_FRAME_TICKS': frames,
+                     'MW2_RENDER': '640x480', 'MW2_CLAN': '0', 'SDL_AUDIODRIVER': 'none'})
+    width, _, pixels = ppm(run.shots['opening'])
+    for x, y, expected in ((512, 236, (4, 4, 8)), (505, 237, (4, 4, 8)), (364, 239, (0, 0, 0))):
+        offset = (y * width + x) * 3
+        sample = tuple(pixels[offset:offset + 3])
+        c(sample == expected, f'the DOS wall matches the original shade at ({x}, {y})', str(sample))
+
+
+@sequence
 def cold_crescent_monorail_stays_visible(c):
     """The track remains visible when the nearby scrub grid is repositioned."""
     for name, x in (('west', -139000), ('east', -137000)):
