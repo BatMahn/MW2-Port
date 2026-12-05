@@ -9851,6 +9851,7 @@ def dos_opening_surface_raster(c):
         # Grey's negative fog distance brightens the terrain at each depth.
         ('GREYSCN1', '0', '640x480', ((96, 51, (93, 154, 146)), (491, 161, (81, 138, 134)),
                                     (629, 222, (40, 77, 77)), (219, 110, (8, 8, 8)))),
+        ('MAROSCN1', '0', '640x480', ((616, 93, (8, 8, 8)), (78, 58, (12, 16, 16)), (620, 303, (4, 4, 4)))),
         # The gunship rotors are coplanar in DOS and use both transparent and opaque texels.
         ('BRONSCN1', '1', '640x480', ((60, 39, (81, 117, 117)), (283, 18, (28, 28, 28)), (528, 193, (28, 28, 28)),
                                      (512, 211, (20, 28, 32)), (513, 211, (20, 28, 32)))),

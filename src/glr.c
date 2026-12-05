@@ -59,7 +59,7 @@ typedef struct {
     uint16_t flags;
     uint8_t count, flat;
 #if defined(MW2_RB_GL12)
-    uint8_t texture_switch;
+    uint8_t texture_switch, gouraud;
 #else
     float sphere[4];
     uint8_t sort_only, cockpit, scrub, scrub_root;
@@ -1331,6 +1331,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                         dos_fallback_normal(part, entry->normal);
 #if defined(MW2_RB_GL12)
                     if (kind == 2 && first[11] < 0.0f) entry->texture_switch = -(int)first[11] & 3;
+                    entry->gouraud = kind == 3 && batch == GLR_SLOTS;
 #else
                     memcpy(entry->sphere, psph, sizeof entry->sphere);
 #endif
@@ -2361,7 +2362,9 @@ static void dos_draw_depths(glr *r, const float eye[3], const int64_t rows[3][3]
             tie = i && keys[i] == keys[i - 1] ? tie + 1 : 0;
             const int tied = tie || (i + 1 < count && keys[i] == keys[i + 1]);
             const int flat = item->face->flat || (item->face->texture_switch & r->F.u_notex);
-            if (item->layer != li || !flat || (!item->clipped && !tied)) continue;
+            /* A clipped Gouraud span still uses the sorted face depth. */
+            const int ranked = flat ? item->clipped || tied : item->face->gouraud && item->clipped;
+            if (item->layer != li || !ranked) continue;
             const int key = keys[i] & ~0x40000000;
             const float z = r->F.u_dos_depth[0] + r->F.u_dos_depth[1] / (float)key - (float)tie * 0.000001f;
 #else

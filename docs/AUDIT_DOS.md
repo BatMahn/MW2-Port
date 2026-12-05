@@ -1232,6 +1232,13 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   fog and shade 1 after fog. This restores another 557 indices per
   backend, giving 307,181 of 307,200 on OpenGL and an exact frame on
   Vulkan. The surface sequence checks four samples from the Grey frame.
+- The Marooned cockpit struts overlap a Gouraud face that crosses the
+  near plane. DOS sorts that face at the clipped polygon's depth key,
+  using its far portion at 10,600 depth units. OpenGL previously
+  interpolated depth into the near portion and covered the struts that
+  DOS draws at 6,576 to 7,724 units. Keeping the sorted depth on the
+  clipped spans restores 28,536 Marooned indices. Across 49 openings,
+  the change gains 31,165 matches and loses one in MAR2SCN1.
 - The DOS loading fades at 0x153e7 and 0x3eb78 seed the same accumulator used by
   mission exit (0x58ecd). The port derives the seed from the backdrop and the
   final frame of the loading overlay. In Pyre Light with the mission's LWOCOLM
