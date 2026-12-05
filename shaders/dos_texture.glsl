@@ -26,6 +26,8 @@ uint dos_word_div(uvec2 numerator, uint divisor) {
   return estimate - adjust;
 }
 
+#include "dos_outer.glsl"
+
 // Packed into the negative corner count, above the texture mode bits.
 const int DOS_TEXTURE_BOUNDS = 32;
 const int DOS_TEXTURE_REBUILD = 64;
@@ -49,12 +51,12 @@ int dos_multiply30(int value, int weight) {
   return int(((product.y + uint(rounded < product.x)) << 2) | (rounded >> 30));
 }
 
-dos_texture_vertex dos_texture_point(ivec3 camera, ivec2 uv, bool affine) {
-  if (affine) return dos_texture_vertex(dos_screen_point(camera), ivec3(uv, camera.z));
+dos_texture_vertex dos_texture_point(dos_outer_corner corner, bool affine) {
+  if (affine) return dos_texture_vertex(corner.screen, ivec3(corner.raw, corner.camera.z));
   // MW2.EXE 0x3bdd7 divides (zoom * half-width) << 16 by camera depth.
   uint scale = u_dos_tex_scale;
-  int q = int(dos_word_div(uvec2(scale << 16, scale >> 16), uint(camera.z)));
-  return dos_texture_vertex(dos_screen_point(camera), ivec3(dos_multiply30(uv.x, q), dos_multiply30(uv.y, q), q));
+  int q = int(dos_word_div(uvec2(scale << 16, scale >> 16), uint(corner.camera.z)));
+  return dos_texture_vertex(corner.screen, ivec3(dos_multiply30(corner.raw.x, q), dos_multiply30(corner.raw.y, q), q));
 }
 
 dos_texture_vertex dos_texture_crossing(dos_texture_vertex a, dos_texture_vertex b, int axis, int limit) {
@@ -119,6 +121,7 @@ int dos_project_texture(int start, int corners, int material,
   }
 
   int count = 0;
+  dos_outer_corner wide[DOS_OUTER_CORNERS];
   for (int i = 0; i < corners; i++) {
     int prev = (i + corners - 1) % corners;
     bool behind = camera[i].z < u_dos_near, prev_behind = camera[prev].z < u_dos_near;
@@ -129,16 +132,21 @@ int dos_project_texture(int start, int corners, int material,
       ivec2 clipped_uv;
       for (int axis = 0; axis < 2; axis++)
         clipped_uv[axis] = dos_plane_lerp(uv[lo][axis], uv[hi][axis], step, span);
-      poly[count++] = dos_texture_point(dos_clip_point(camera[lo], camera[hi], u_dos_near), clipped_uv, affine);
+      ivec3 clipped = dos_clip_point(camera[lo], camera[hi], u_dos_near);
+      wide[count++] = dos_outer_corner(clipped, dos_screen_point(clipped), clipped_uv);
     }
-    if (!behind) poly[count++] = dos_texture_point(camera[i], uv[i], affine);
+    if (!behind) wide[count++] = dos_outer_corner(camera[i], dos_screen_point(camera[i]), uv[i]);
   }
+  bool outer_clip = false;
+  for (int i = 0; i < count; i++) outer_clip = outer_clip || dos_outer_screen(wide[i].screen);
+  if (outer_clip) count = dos_outer_clip(wide, count);
   if (count < 3) return 0;
 
   int sides = 0;
   for (int i = 0; i < count; i++) {
-    ivec2 p = poly[i].xy;
-    if (any(greaterThan(abs(p), ivec2(16000)))) return 0;
+    if (wide[i].camera.z <= 0) return 0;
+    poly[i] = dos_texture_point(wide[i], affine);
+    ivec2 p = wide[i].screen;
     if (p.x < 0) sides |= 1;
     if (p.y < 0) sides |= 2;
     if (p.x >= int(u_vp.x)) sides |= 4;
