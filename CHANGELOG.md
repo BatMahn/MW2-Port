@@ -18,6 +18,7 @@
 - Match DOS rounding when clipping texture coordinates at the viewport edge. Transparent texture details at the top of Aqua and Pink now sample the original pixels.
 - Draw DOS perspective textures with the original scanline edge timing. Vulkan now uses those spans for scenery outside the Object and Terrain texture controls, restoring texture details in Aqua, Cyan and Wolf Cadet Training.
 - Draw DOS scrub billboards with their original pixel bounds, texture samples and foreground ordering on the GPU renderer. Plum Wine's opening viewport matches the DOS captures at 320 × 200 and 640 × 480.
+- Preserve the original DOS wall geometry and clip its shaded spans at the viewport. This restores wall edges and colours in Scorching Sand and the other Wolf Trials.
 
 ## v2.44 (2026-12-04)
 
