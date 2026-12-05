@@ -292,6 +292,35 @@ bool dos_pack_flat_corner(ivec2 point, int i, inout ivec3 rows) {
   v_dos_corners[i >> 2][i & 3] = int((uint(point.x) & 0xffffu) | (uint(point.y) << 16));
   return true;
 }
+
+// MW2.EXE 0x3b990 builds a scrub quad from two integer screen points.
+void dos_billboard_span(int edge, int corner) {
+  ivec3 top_camera = dos_camera_point(a_normal), foot_camera = dos_camera_point(a_pos);
+  if (min(top_camera.z, foot_camera.z) < u_dos_near) return;
+  ivec2 top = dos_screen_point(top_camera), foot = dos_screen_point(foot_camera);
+  ivec2 half_edge = (foot - top) >> 1;
+  ivec2 side = ivec2(half_edge.y, -half_edge.x);
+  if (any(greaterThan(max(abs(top), abs(foot)) + abs(side), ivec2(32767)))) return;
+  if (((edge / 3) & 4) == 0) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+  ivec2 points[4] = ivec2[4](top - side, top + side, foot + side, foot - side);
+  ivec2 last_texel = (ivec2(u_texsize) - 1) << 16;
+  vec2 screen[20]; float depth[20];
+  vec4 top_clip = u_mvp * vec4(a_normal, 1.0), foot_clip = u_mvp * vec4(a_pos, 1.0);
+  for (int i = 0; i < 4; i++) {
+    ivec3 texel = ivec3(i == 1 || i == 2 ? last_texel.x : 0, i >= 2 ? last_texel.y : 0,
+                        i >= 2 ? foot_camera.z : top_camera.z);
+    ivec4 packed = dos_pack_texture(dos_texture_vertex(points[i], texel));
+    if (i < 3) v_dos_corners[i] = packed;
+    else v_sphere_bits = packed;
+    screen[i] = vec2(points[i].x, u_vp.y - float(points[i].y)) - 0.5 * u_vp;
+    depth[i] = i >= 2 ? foot_clip.z / foot_clip.w : top_clip.z / top_clip.w;
+  }
+  v_cockpit_count = -(4 | 16 | DOS_TEXTURE_BOUNDS);
+  gl_Position = dos_inset_span_position(screen, depth, 4, corner);
+}
 #endif
 
 void main() {
@@ -622,6 +651,10 @@ void main() {
   }
   bool affine = v_texsel < 0 && ((-v_texsel) & 4) != 0;
   bool clipped_affine = v_texsel < 0 && ((-v_texsel) & 8) != 0;
+  if (u_dos == 1 && v_bb != 0 && kind == 4 && u_dos_near > 0 && u_unlit == 0 && u_wire.a == 0.0 &&
+      (u_vp == vec2(320, 200) || u_vp == vec2(640, 480) || u_vp == vec2(1024, 768))) {
+    dos_billboard_span(e, corner);
+  }
   // Scenery outside the texture-toggle classes still uses DOS perspective spans.
   if (u_dos == 1 && (affine ? u_dos_near > 0 : u_dos_near >= 321) && pit == 0 && v_bb == 0 && u_unlit == 0 &&
       u_shadow == 0 && u_wire.a == 0.0 && kind == 2 && v_texsel <= 0 &&

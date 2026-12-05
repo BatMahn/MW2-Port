@@ -9948,6 +9948,11 @@ def dos_opening_ranked_gouraud(c):
         ('PUCESCN1', '1', ((51, 243, (0, 77, 113)), (540, 250, (0, 81, 121)))),
         # The DropShip's two point lights influence the order of terrain faces.
         ('PINKSCN1', '1', ((341, 16, (36, 4, 12)), (542, 93, (24, 0, 12)))),
+        # DOS samples the scrub sprites on integer spans and draws the foreground over them.
+        ('PLUMSCN1', '1', ((42, 259, (65, 44, 24)), (245, 270, (65, 44, 24)),
+                           (291, 310, (65, 44, 24)), (586, 253, (36, 32, 24)))),
+        # An offscreen source triangle cannot paint a scrub sprite at the viewport edge.
+        ('TNJ4SCN1', '1', ((0, 252, (56, 44, 32)), (0, 329, (56, 44, 32)))),
     )
     for mission, clan, samples in cases:
         run = c.run(f'_{mission}', secs=5, throttle=0, mech=None, mission=mission, dos_look=True, size='640x480',
