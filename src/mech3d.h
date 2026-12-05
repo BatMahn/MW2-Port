@@ -38,6 +38,7 @@ typedef struct {
     int       dos_draw_point;    /* a posed DUMMY root in the renderer's temporary actor layer */
     int       dos_draw_sequence; /* insertion order of a live unit representation */
     int       dos_scene_order;    /* one-based order of an authored scene object */
+    int       dos_world_tex_offset; /* the DOS structure's AFFL, applied to its camouflage and insignia */
     int       flat;          /* draw untextured, in each polygon's palette colour (cockpit frame) */
     int       objtype;       /* world objects: OBJ type word (bwd_obj.objtype); 0 for mech parts */
     int       parent_obj;    /* world objects: the OBJ parent's index in the same record (-1 none) */

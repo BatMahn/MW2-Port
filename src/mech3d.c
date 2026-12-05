@@ -327,6 +327,8 @@ void mech3d_free(mech3d *m)
 
 #include <math.h>
 
+static int32_t rd32s(const uint8_t *p) { return (int32_t)((uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24); }
+
 typedef struct {
     int     present;
     int16_t parent;
@@ -339,6 +341,7 @@ typedef struct {
     int colour_task;
     int effect_pool;
     int thing, destroyed_variant, path_root;
+    int dos_tex_offset;
     int32_t scale[3];
 } wnode;
 
@@ -366,11 +369,18 @@ static int world3d_append_chunks(prj_archive *a, const char *record, const bwd_c
                                  int n, int with_damaged, mech3d *out)
 {
     int k, i, poly_type = prj_find_type(a, "POLY"), rc = -1, max = MAX_NODES * 4, scrg_obj = -1;
+    int affl = 0, in_block = 0;
     wnode *nodes = calloc((size_t)max, sizeof *nodes);
     if (n <= 0 || !nodes) goto done;
     for (k = 0; k < n; k++) {
         bwd_obj o;
         bwd_tsk task;
+        if (strcmp(chunks[k].tag, "BLK") == 0) in_block = 1;
+        if (strcmp(chunks[k].tag, "ENDB") == 0) in_block = 0;
+        if (strcmp(chunks[k].tag, "AFFL") == 0 && chunks[k].size >= 4) {
+            int team = rd32s(chunks[k].data);
+            affl = team >= 0 && team < 64 ? team : 0;
+        }
         if (strcmp(chunks[k].tag, "XPLO") == 0 && chunks[k].size >= 6) {
             int index = chunks[k].data[0] | chunks[k].data[1] << 8;
             if (index < max) nodes[index].effect_pool = 1;
@@ -380,6 +390,9 @@ static int world3d_append_chunks(prj_archive *a, const char *record, const bwd_c
             int index = d[0] | d[1] << 8, destroyed = d[2] | d[3] << 8;
             if (index < max && (d[18] || d[19])) nodes[index].thing = 1;
             if (destroyed < max && destroyed != index) nodes[destroyed].destroyed_variant = 1;
+            /* DOS loads the structure's models with the GT affiliation (0x3658b, 0x4fde0). */
+            if (in_block && index < max) nodes[index].dos_tex_offset = affl;
+            if (in_block && destroyed < max) nodes[destroyed].dos_tex_offset = affl;
         }
         if (bwd_tsk_decode(&chunks[k], &task) == 0 && task.node >= 0 && task.node < max) {
             if (task.type == 1) nodes[task.node].colour_task = 1;
@@ -432,6 +445,7 @@ static int world3d_append_chunks(prj_archive *a, const char *record, const bwd_c
         p->objtype = nodes[i].objtype;
         p->dos_draw_flags = nodes[i].draw_flags;
         p->dos_scene_order = out->part_count + 1;
+        p->dos_world_tex_offset = nodes[i].dos_tex_offset;
         snprintf(p->rec, sizeof p->rec, "%.10s", record);
         p->obj_index = i;
         p->parent_obj = nodes[i].parent;
@@ -541,7 +555,6 @@ typedef struct {
     dos_matrix dos_pose;
     int set;
 } blk_place;
-static int32_t rd32s(const uint8_t *p) { return (int32_t)((uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24); }
 /* the centre (x, z) of a record's first BLK box (0x10024ba0: size < 0 -> corner + size, size = -size; centre x 0.5);
  * 0 when the record has none */
 static int blk_centre(const bwd_mission *m, const char *name, float c[2])

@@ -1010,8 +1010,10 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                     int ty = (q->color >> 12) & 7, bs = ty == 3 ? (q->color >> 4) & 0xff : q->color & 0xff;
                     /* DOS hulls use 0x7800 for star camouflage and 0x7814 for star insignia.
                      * INSTMAP1, for example, puts the Instant Action enemy camouflage in slot 1. */
-                    if (ty >= 5 && (bs == GLR_SLOT_CAMO || bs == GLR_SLOT_INSIGNIA) &&
-                        slot >= 0 && slot < GLR_SLOTS && slots && slots[slot]) bs = slot;
+                    if (ty >= 5 && (bs == GLR_SLOT_CAMO || bs == GLR_SLOT_INSIGNIA)) {
+                        if (part->dos_scene_order) slot = bs + part->dos_world_tex_offset;
+                        if (slot >= 0 && slot < GLR_SLOTS && slots && slots[slot]) bs = slot;
+                    }
                     batch = GLR_SLOTS;
                     if ((ty >= 5 || ty == 3) && !part->flat && slots && slots[bs]) batch = bs;
                 }

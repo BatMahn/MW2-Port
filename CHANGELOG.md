@@ -13,6 +13,7 @@
 - Place cockpit geometry with the original DOS fixed-point transforms. This restores the correct strut edges and alternating shades in Tan and corrects cockpit pixels in Kim and Bronze Anvil.
 - Draw the DOS Falcon Trial floor grid at its authored height with the original pixel lines and draw priority, so the arena covers the lines where it should.
 - Clip oversized projected DOS faces before shading their pixel spans. This restores the Falcon Trial roof colours on OpenGL and Vulkan.
+- Use the authored affiliation for DOS scenery and vehicles that have a structure record. The Falcon gunships in Bronze Anvil now wear their original camouflage colours.
 
 ## v2.44 (2026-12-04)
 
