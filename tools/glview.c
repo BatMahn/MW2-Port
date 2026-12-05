@@ -1289,21 +1289,40 @@ static int ui_click(void)
     return 1;
 }
 static float g_fade_level = 1.0f;   /* the opening fade: 0 black .. 1 done */
-static int   g_voice_off;   /* the VOICE slider at 0: the outcome is shown as text instead (0x10031440) */
+static int   g_voice_off;   /* the VOICE slider is at zero or audio is unavailable */
 static int   g_radio_qn;    /* radio lines waiting (the msim end sequence waits for none, DAT_1024f6bc) */
 static int   g_radio_waiting;   /* mission radio lines queued, not yet playing (the voice queue lets them go first) */
 /* mission radio messages (mtbl node start / finish SNDS names): on the voice channel, one at a time - a message that
  * arrives while another plays waits for it */
-static void on_radio(void *user, const char *name)
+static void on_radio(void *user, const char *name, const char *text)
 {
-    static char queue[8][12];
-    static int qn, qpri[8], flushed;
+    static struct radio_line { char name[12], text[52]; int priority; } queue[8];
+    static int qn, flushed;
     static int32_t t_free = -100000;
     static unsigned char *pcm;
+    static int32_t caption_at = -1;
     (void)user;
+    if (msim_dos_int && g_sim_ok && g_voice_off) {
+        /* 0x41e96 posts one caption on each simulation update. The caption
+         * lasts 1820 ticks without holding up the mission result or exit prompt. */
+        g_radio_qn = g_radio_waiting = 0;
+        if (name) {
+            if (text && qn < (int)(sizeof queue / sizeof queue[0])) {
+                snprintf(queue[qn].name, sizeof queue[qn].name, "%s", name);
+                snprintf(queue[qn].text, sizeof queue[qn].text, "%s", text);
+                queue[qn++].priority = g_sim.ending ? 0x50 : 0x32;
+            }
+        } else if (qn && caption_at != g_sim.now) {
+            caption_at = g_sim.now;
+            if (queue[0].text[0]) hud_message_ex(queue[0].text, 1820, 50);
+            memmove(queue, queue + 1, (size_t)--qn * sizeof queue[0]);
+        }
+        return;
+    }
     if (!g_sfx) {
         qn = g_radio_qn = g_radio_waiting = flushed = 0;
         t_free = -100000;
+        caption_at = -1;
         free(pcm);
         pcm = NULL;
         return;
@@ -1313,7 +1332,7 @@ static void on_radio(void *user, const char *name)
     if (!flushed && g_sim.end_flush_at && g_sim.now >= g_sim.end_flush_at) {
         /* the end sequence's flush (0x10031640(1)): queued lines below priority 0x50 dropped (the outcome line is 0x50) */
         int a = 0, b;
-        for (b = 0; b < qn; b++) if (qpri[b] >= 0x50) { memcpy(queue[a], queue[b], sizeof queue[0]); qpri[a++] = qpri[b]; }
+        for (b = 0; b < qn; b++) if (queue[b].priority >= 0x50) queue[a++] = queue[b];
         qn = a;
         flushed = 1;
     }
@@ -1327,14 +1346,17 @@ static void on_radio(void *user, const char *name)
         if (sfx_voice_busy(g_sfx)) { t_free = now; return; }
         if (!qn || !g_ma || now - t_free < 1200) return;
         st = prj_find_type(g_ma, "SNDS");
-        id = st >= 0 ? prj_find_id(g_ma, st, queue[0]) : -1;
-        if (mw2_development_env("MW2_STATE_DUMP")) printf("RADIO now=%d %s id=%d\n", (int)g_sim.now, queue[0], id);   /* TEST hook (tests/sequences) */
-        if (id > 0) sfx_play_voice(g_sfx, id, 1.0f);
-        else {   /* not in the archive: the disc's voice files - KEATING\<name>.SFL (the training instructor) */
+        id = st >= 0 && queue[0].name[0] ? prj_find_id(g_ma, st, queue[0].name) : -1;
+        if (mw2_development_env("MW2_STATE_DUMP")) printf("RADIO now=%d %s id=%d\n", (int)g_sim.now, queue[0].name, id);   /* TEST hook (tests/sequences) */
+        int played = 0;
+        if (id > 0) {
+            played = !queue[0].text[0] || sfx_voice_audible(g_sfx, id);
+            if (played) sfx_play_voice(g_sfx, id, 1.0f);
+        } else if (queue[0].name[0]) {   /* not in the archive: the disc's voice files - KEATING\<name>.SFL (the training instructor) */
             char path[32];
             unsigned char *raw;
             size_t size;
-            snprintf(path, sizeof path, "KEATING/%s.SFL", queue[0]);
+            snprintf(path, sizeof path, "KEATING/%s.SFL", queue[0].name);
             if (dp_read_file(path, &raw, &size) == 0) {
                 unsigned char *decoded = NULL;
                 int len = sfx_decode_sflx(raw, size, &decoded);
@@ -1342,27 +1364,29 @@ static void on_radio(void *user, const char *name)
                     sfx_stop_pcm(g_sfx, pcm);
                     free(pcm);
                     pcm = decoded;
-                    sfx_play_pcm_voice(g_sfx, pcm, len, 11025, 1.0f);
+                    played = sfx_play_pcm_voice(g_sfx, pcm, len, 11025, 1.0f) == 0;
                 } else {
                     free(decoded);
                 }
                 free(raw);
             }
         }
-        memmove(queue[0], queue[1], sizeof queue[0] * 7); memmove(qpri, qpri + 1, sizeof qpri[0] * 7); qn--;
+        if (!played && queue[0].text[0]) hud_message_ex(queue[0].text, 1820, 50);
+        memmove(queue, queue + 1, (size_t)--qn * sizeof queue[0]);
         return;
     }
     if (mw2_development_env("MW2_RADIO_TRACE")) fprintf(stderr, "radio %s\n", name);
     if (qn < 8) {   /* lines queued together play in their numbered order (trn1_01S, the 41 s introduction, before trn1_02S) */
         int q2 = qn++;
         g_sim.radio_busy = 1;
-        snprintf(queue[q2], sizeof queue[0], "%s", name);
-        qpri[q2] = g_sim.ending ? 0x50 : 0x32;   /* the outcome line (queued as the end begins) outranks the flush */
-        while (q2 > 0 && strncasecmp(queue[q2 - 1], queue[q2], 5) == 0 && strcasecmp(queue[q2 - 1], queue[q2]) > 0) {   /* same series only */
-            char tmp[12];
-            int tp = qpri[q2 - 1];
-            memcpy(tmp, queue[q2 - 1], 12); memcpy(queue[q2 - 1], queue[q2], 12); memcpy(queue[q2], tmp, 12);
-            qpri[q2 - 1] = qpri[q2]; qpri[q2] = tp;
+        snprintf(queue[q2].name, sizeof queue[q2].name, "%s", name);
+        snprintf(queue[q2].text, sizeof queue[q2].text, "%s", text ? text : "");
+        queue[q2].priority = g_sim.ending ? 0x50 : 0x32;
+        while (q2 > 0 && strncasecmp(queue[q2 - 1].name, queue[q2].name, 5) == 0 &&
+               strcasecmp(queue[q2 - 1].name, queue[q2].name) > 0) {
+            struct radio_line tmp = queue[q2 - 1];
+            queue[q2 - 1] = queue[q2];
+            queue[q2] = tmp;
             q2--;
         }
     }
@@ -8482,7 +8506,7 @@ int main(int argc, char **argv)
                 }
             }
         }
-        if (g_sim_ok && g_world) on_radio(NULL, NULL);   /* the radio queue */
+        if (g_sim_ok && g_world && !(msim_dos_int && g_voice_off)) on_radio(NULL, NULL, NULL);   /* the radio queue */
         if (g_auto_on && mw2_development_env("MW2_MOUSE")) {   /* TEST ONLY: "secs:dx:dy,..." mouse motion (SDL relative units) at autopilot times */
             static int msent;
             const char *q = mw2_development_env("MW2_MOUSE");
@@ -10076,11 +10100,12 @@ int main(int argc, char **argv)
                 if (!msim_dos_int && !g_mm_depth && !g_paused) obj_sounds();    /* object sound tasks (TSK type 4) */
                 target_upkeep();   /* the sim drops destroyed targets (0x10016280 / 0x10046a90), HUD or not */
                 if (g_tex_kind == 3) dos_time_of_day(r, g_sim.now);   /* DOS: the time-of-day palette */
+                if (msim_dos_int && g_voice_off) on_radio(NULL, NULL, NULL);
                 if (g_sim.ending && !g_end_announced) {
-                    /* the outcome is a voice line (msim queues it); its text shows only with the voice off (0x10031440:
-                     * 0x712 ticks at priority 0x32) */
+                    /* The 3D editions show the outcome text when speech is off.
+                     * DOS takes its text directly from the radio queue. */
                     const char *t = msim_outcome_text(&g_sim);
-                    if (g_voice_off && t) hud_message_ex(t, 0x712, 0x32);
+                    if (g_voice_off && t && !msim_dos_int) hud_message_ex(t, 0x712, 0x32);
                     g_end_announced = 1;
                 }
             } else if (g_sim_ok && g_patrol) {
@@ -12618,7 +12643,7 @@ cleanup:
     g_actor_count = 0;
     if (g_pl_ok) { mech3d_free(&g_pl); g_pl_ok = 0; }
     sfx_destroy(g_sfx); g_sfx = NULL;
-    on_radio(NULL, NULL);
+    on_radio(NULL, NULL, NULL);
     if (r) glr_destroy(r);
     hud_sprite_free(&g_wire_image);
     free(g_wire_pixels); g_wire_pixels = NULL; g_wire_capacity = 0;

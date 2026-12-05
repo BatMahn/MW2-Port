@@ -2838,6 +2838,20 @@ def voice_off_cfg():
 
 
 @sequence
+def dos_objective_radio_captions(c):
+    """Simultaneous objectives put their muted radio captions on successive DOS updates."""
+    frames = ' '.join(map(str, range(168, 855, 14)))
+    run = c.run(secs=5, throttle=0, mech=None, mission='MAR2SCN1', dos_look=True, size='640x480',
+                env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_RENDER': '640x480',
+                     'MW2_CLAN': '0', 'SDL_AUDIODRIVER': 'none'})
+    expected = ((168, 'Drop Site: Omega successful.'), (182, 'Enemy Destroyed successful.'),
+                (196, 'Mission successful.'), (728, 'Press any key to exit...'))
+    for tick, caption in expected:
+        time = run.msg_time(caption)
+        actual = round(time * 182 / 1000) if time is not None else None
+        c(actual == tick, f'{caption} appears on the original DOS update', str(actual))
+
+@sequence
 def dos_end_prompt(c):
     """the DOS end (MW2.EXE 0x16e80): the player's star resolved (here: self-destruct, failed at once), the radio idle
     (DAT_00097ddc; the voice off so it is idle in simulation time) - "Press any key to exit..." past 3 whole seconds
