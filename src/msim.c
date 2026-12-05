@@ -346,8 +346,13 @@ static int tgt_within(msim *s, int table, int type, int idx)
         }
     }
     if ((ux - tx) * (ux - tx) + (uy - ty) * (uy - ty) + (uz - tz) * (uz - tz) > r * r) return 0;
-    if (type == 1 && table == 0 && s->navs[idx].shown) s->navs[idx].visited = 1;   /* 0x10009b80: the player's side has been there (0x20;
-                                                     * the player's unit, a nav with NAVP +16 set - DOS 0x16190 the same) */
+    /* DOS 0x1637d requires the startup flag set at 0x28253 to record a
+     * scripted visit. The objective's distance test succeeds independently. */
+    if (type == 1 && table == 0 && s->navs[idx].shown) {
+        const int can_mark = !msim_dos_int || (!s->player_unit.destroyed &&
+            (s->now > s->player_online_at || mw2_development_env("MW2_NO_STARTUP")));
+        if (can_mark) s->navs[idx].visited = 1;
+    }
     return 1;
 }
 static int tgt_test(msim *s, int table, uint32_t kind, int type, int idx)

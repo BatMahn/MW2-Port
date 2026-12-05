@@ -9208,6 +9208,19 @@ def dos_radar_integers(c):
 
 
 @sequence
+def dos_scripted_nav_visit_waits_for_startup(c):
+    """Cold Crescent marks its starting waypoint when the DOS startup finishes."""
+    run = c.run(secs=8.8, throttle=0, mission='CYANSCN1', mech='maddog/mdg00std',
+                dos_look=True, dump='/0.1')
+    before, after = run.at(4.3), run.at(8.4)
+    start_nav = 1 << 11
+    c(before['pow'] == 1 and not (before['navseen'] & start_nav),
+      'the starting waypoint remains unvisited during startup', str((before['pow'], before['navseen'])))
+    c(after['pow'] == 2 and after['navseen'] & start_nav,
+      'the scripted route marks the waypoint once startup finishes', str((after['pow'], after['navseen'])))
+
+
+@sequence
 def dos_radar_dropship(c):
     """the Wolf Dropship early in YELLSCN1 (agent HD): DOSBox 1024 x 768 / 640 x 480 shows it on the radar from the first
     HUD frame - a friendly thing blip (RGPF) just behind the player, then moving out across the ring and gone - and the
