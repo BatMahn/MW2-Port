@@ -47,7 +47,7 @@ layout(std140, set = UBO_SET, binding = 1) uniform WorldDraw {
     vec3  u_tint;      int   u_first;    // u_first: the draw's first vertex in the layer (gl_VertexID = u_first + gl_VertexIndex)
     vec2  u_texsize;   int   u_textured; int u_unlit;
     int   u_shadow;    float u_alpha;    int u_blend;  int u_tinton;
-    int   u_mga_lod;   int   u_horizon;  int u_tilit;
+    int   u_mga_lod;   int   u_horizon;  int u_tilit; int u_dos_depth_mode;
 };
 
 #define u_pit_rank(i) u_pit_rank4[(i) >> 2][(i) & 3]

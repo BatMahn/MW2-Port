@@ -59,7 +59,7 @@ typedef struct {
     uint16_t flags, outline_colour;   /* outline palette index + 1, zero for a filled face */
     uint8_t count;
     float sphere[4];
-    uint8_t sort_only, cockpit, scrub, scrub_root, sprite;
+    uint8_t sort_only, cockpit, scrub, scrub_root, sprite, depth_mode;
 } glr_dos_face;
 
 typedef struct {
@@ -124,6 +124,7 @@ struct glr {
     glr_scaled_model *visual_scaled;
     /* the DOS edition */
     int    dos;
+    int    dos_last_depth_mode;
     glr_dos_gouraud dos_gouraud;
     int    prog;                            /* RB_PROG_WORLD, or RB_PROG_WORLD_DOS for the DOS look (glr_use_variant) */
     rb_tex dos_tex;                         /* 256 x 17: rows 0-15 the LUMA table (as indices), row 16 the palette (RGB) */
@@ -585,6 +586,7 @@ static void dos_record_face(glr_dos_face *face, const mech3d_part *part,
         .first = first, .part = part_index, .polygon = polygon,
         .sequence = part->dos_draw_sequence, .scene_order = part->dos_scene_order,
         .flags = (uint16_t)flags, .count = (uint8_t)count,
+        .depth_mode = part->dos_draw_flags & (DOS_DEPTH_AVERAGE | DOS_DEPTH_NEAREST),
         .sort_only = first < 0 || part->dos_pit,
         .cockpit = part->dos_pit != 0,
         .scrub = part->scrg != 0, .scrub_root = part->scrg_root != 0,
@@ -1985,6 +1987,7 @@ void glr_set_dos(glr *r, const uint8_t pal[256][3], const uint8_t *luma)
     uint8_t (*img)[256][4] = r->dos_img;
     int x, y;
     r->dos = pal != NULL;
+    r->dos_last_depth_mode = 0;
     glr_use_variant(r, r->dos);
     if (!pal) return;
     for (y = 0; y < 16; y++)
@@ -2013,7 +2016,7 @@ void glr_draw_rect(glr *r, const glr_view *v, int x0, int y0, int w, int h) { dr
  * whose corners are all nearer than the near plane (DAT_0014feb0 = 32, quarter units; DOSBox) is dropped, a crossing
  * edge gets a corner on the plane (0x3de4e: x, y interpolated with imul / idiv), each corner projected (0x3dfb7) with
  * its window outcode (left 1, right 2, top 4, bottom 8); the polygon is listed only when 3 or more corners remain and
- * no outcode bit is common to all (DAT_0014fcd0), its key the largest corner depth (DAT_0014fcc0 flags clear). The list,
+ * no outcode bit is common to all (DAT_0014fcd0). The key uses the depth mode left by the main world pass. The list,
  * in the order the polygons came (the set's parts, each polygon in turn: DOSBox, the head piece's record addresses), is
  * sorted by 0x3cea0 - a quicksort, largest key first, that does not keep equal keys in order - and drawn from the
  * first (0x3d040). ranks[n]: polygon n's place, -1 not listed. pf / ps: the projection's integers (glr_draw_rect) */
@@ -2345,7 +2348,8 @@ static void dos_outline_edge(dos_outline_buffer *out, const int start[2], const 
 /* Preserve the DOS sort while submitting geometry in material batches. */
 static int dos_draw_depths(glr *r, const float eye[3], const int64_t rows[3][3],
                            int w, int h, const int shifts[2], const int64_t camera[3][3],
-                           uint32_t focal, uint32_t aspect, size_t *line_offset, int *line_vertices)
+                           uint32_t focal, uint32_t aspect, size_t *line_offset, int *line_vertices,
+                           int *depth_mode)
 {
     const int zoom[2] = {(int)focal, (int)(dos_round16((int64_t)focal * aspect) * w / h)};
     const int normaliser[2] = {dos_plane_normaliser(zoom[0]), dos_plane_normaliser(zoom[1])};
@@ -2358,6 +2362,7 @@ static int dos_draw_depths(glr *r, const float eye[3], const int64_t rows[3][3],
     int *indices = malloc((size_t)capacity * 2 * sizeof *indices);
     if (!queue || !indices) { free(queue); free(indices); return 0; }
     int count = 0;
+    glr_dos_queue_entry last_shape = {0};
     for (int li = 0; li < GLR_LAYERS; li++) {
         const glr_layer *layer = &r->layer[li];
         if (li == GLR_SKY) continue;
@@ -2369,6 +2374,15 @@ static int dos_draw_depths(glr *r, const float eye[3], const int64_t rows[3][3],
                 part = face->part;
                 outside = (face->sphere[3] > 0.0f || face->count == 1) &&
                           dos_sphere_outside(face->sphere, eye, camera, zoom, normaliser);
+                /* The main pass sets its flags once per accepted shape (0x3cfb3),
+                 * even if none of that shape's faces enter the painter sort. */
+                if (!outside && !face->cockpit &&
+                    (!last_shape.face || dos_submission_order(&last_shape, &item) < 0)) {
+                    const float dx = face->sphere[0] - eye[0], dy = face->sphere[1] - eye[1];
+                    const float dz = face->sphere[2] - eye[2], limit = r->F.u_far + face->sphere[3];
+                    if (r->F.u_far <= 0.0f || dx * dx + dy * dy + dz * dz <= limit * limit)
+                        last_shape = item;
+                }
             }
             if (outside) {
                 if (!face->sort_only) queue[capacity - 1 - rejected++] = item;
@@ -2381,6 +2395,7 @@ static int dos_draw_depths(glr *r, const float eye[3], const int64_t rows[3][3],
             else if (face->sprite && !face->sort_only) queue[capacity - 1 - rejected++] = item;
         }
     }
+    if (last_shape.face) *depth_mode = last_shape.face->depth_mode;
     int *keys = indices + capacity;
     qsort(queue, (size_t)count, sizeof *queue, dos_submission_order);
     for (int i = 0; i < count; i++) { indices[i] = i; keys[i] = queue[i].key; }
@@ -2432,12 +2447,15 @@ static int dos_draw_depths(glr *r, const float eye[3], const int64_t rows[3][3],
     free(queue);
     return !out.failed;
 }
-static void dos_pit_ranks(const glr *r, const int64_t R[3][3], const float eye_gl[3], int w, int h, const int ps[2], int *ranks)
+static void dos_pit_ranks(const glr *r, const int64_t R[3][3], const float eye_gl[3], int w, int h,
+                          const int ps[2], int depth_mode, int *ranks)
 {
     int id[GLR_PIT_MAX], key[GLR_PIT_MAX], nl = 0, o, k, c;
     double E[3] = {floor(eye_gl[0] + 0.5), floor(eye_gl[1] + 0.5), floor(-eye_gl[2] + 0.5)};
     for (o = 0; o < r->pit_n; o++) {
         int nv = r->pit_nv[o], cam[WTB_MAX_POLY_VERTS][3], beh[WTB_MAX_POLY_VERTS], all_beh = 1, cnt = 0, kmax = INT_MIN, oand = 15;
+        int nearest = INT_MAX;
+        int64_t total = 0;
         ranks[o] = -1;
         for (k = 0; k < nv; k++) {
             const float *W = r->pit_v[o][k];
@@ -2475,10 +2493,16 @@ static void dos_pit_ranks(const glr *r, const int64_t R[3][3], const float eye_g
                 if (sy < 0) oc |= 4;
                 oand &= oc;
                 if (pz[k2] > kmax) kmax = pz[k2];
+                if (pz[k2] < nearest) nearest = pz[k2];
+                total += pz[k2];
                 cnt++;
             }
         }
-        if ((cnt > 2 || nv < 3) && oand == 0) { id[nl] = o; key[nl] = kmax; nl++; }
+        if ((cnt > 2 || nv < 3) && oand == 0) {
+            id[nl] = o;
+            key[nl++] = depth_mode & DOS_DEPTH_AVERAGE ? (int)(total / cnt) :
+                        depth_mode & DOS_DEPTH_NEAREST ? nearest : kmax;
+        }
     }
     if (nl > 1) glr_dos_depth_sort(id, key, 0, nl - 1);
     for (k = 0; k < nl; k++) ranks[id[k]] = k;
@@ -3048,8 +3072,10 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
     r->F.u_notex = (v->notex_actors ? 1 : 0) | (v->notex_world ? 2 : 0);
     if (r->pfade > 0 && !r->dos) rb_texture(2, r->ptab_tex);
     r->D.u_unlit = 0;
+    r->D.u_dos_depth_mode = -1;
     size_t dos_outline_offset = 0;
     int dos_outline_vertices = 0, dos_priority_outlines = 0;
+    int sky_depth_mode = -1;
     if (r->dos) {   /* the DOS edition's shading: the LUMA / palette table on unit 1 */
         rb_texture(1, r->dos_tex);
         r->F.u_dos = v->wire ? 0 : 1;
@@ -3091,10 +3117,16 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
             U2(r->F.u_dos_ps, sh2[0], sh2[1]);
             r->F.u_dos_tex_scale = (uint32_t)((uint64_t)zoom * hw);
             U2(r->F.u_dos_depth, -proj[10], 4.0f * proj[14]);
+            int cockpit_depth_mode = 0;
             if (!v->solo && v->ortho_w <= 0.0f && r->F.u_dos == 1 && r->F.u_dos_near > 0 &&
-                !r->F.u_dos_smooth && dos_original_resolution(w, h))
+                !r->F.u_dos_smooth && dos_original_resolution(w, h)) {
+                /* Sky is drawn before the main pass and keeps the previous mode. */
+                sky_depth_mode = cockpit_depth_mode = r->dos_last_depth_mode;
                 dos_priority_outlines = dos_draw_depths(r, eye, (const int64_t (*)[3])R, w, h, sh2,
-                    (const int64_t (*)[3])camera, zoom, aspect, &dos_outline_offset, &dos_outline_vertices);
+                    (const int64_t (*)[3])camera, zoom, aspect, &dos_outline_offset, &dos_outline_vertices,
+                    &cockpit_depth_mode);
+                if (primary) r->dos_last_depth_mode = cockpit_depth_mode;
+            }
             if (primary) {   /* the HUD's markers use the main camera, even after an inset draws */
                 memcpy(r->dos_R, R, sizeof r->dos_R);
                 r->dos_sh[0] = sh2[0]; r->dos_sh[1] = sh2[1]; r->dos_vw = w; r->dos_vh = h; r->dos_ok = 1;
@@ -3103,7 +3135,7 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
             }
             if (r->pit_n > 0) {   /* the cockpit set's draw order */
                 int rk[GLR_PIT_MAX];
-                dos_pit_ranks(r, (const int64_t (*)[3])R, eye, w, h, sh2, rk);
+                dos_pit_ranks(r, (const int64_t (*)[3])R, eye, w, h, sh2, cockpit_depth_mode, rk);
                 for (k3 = 0; k3 < r->pit_n; k3++) {
                     r->F.u_pit_rank4[k3 >> 2][k3 & 3] = rk[k3];
                     if (r->F.u_dos != 0 && rk[k3] >= 0) {
@@ -3163,7 +3195,10 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
 
     if (L->vertex_count == 0) continue;
     /* DOS 0x105ad suspends the far limit for the detached sky tree. */
-    if (li == GLR_SKY) r->F.u_far = 0.0f;
+    if (li == GLR_SKY) {
+        r->F.u_far = 0.0f;
+        r->D.u_dos_depth_mode = sky_depth_mode;
+    }
     if (r->ti_slots && !r->dos) ti_colours(r, li, v, view, eye);   /* the Titanium per-vertex colours */
     {   static const float off0[4] = {0, 0, 0, 0}; UV(r->D.u_mono, li == 1 ? v->mono : off0, 4); }
     {   /* image enhancement: lines, world red, actors (mechs, cockpit) blue (DOS w) */
@@ -3277,6 +3312,7 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
     if (li == GLR_SKY) {
         rb_clear((const float[4]){0}, 0, 1);
         r->F.u_far = scene_far;
+        r->D.u_dos_depth_mode = -1;
     }
     }
     if (ablend) alpha_pass(r, v, view, eye, adefer, minf, magf);

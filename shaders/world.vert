@@ -564,7 +564,8 @@ void main() {
     if (abs(dos_vf(vid, 0) - a_pos.x) + abs(dos_vf(vid, 2) - a_pos.z) < 0.01) {
       for (k = 0; k < 16 && t > 0; k++) { if (((int(dos_vf(3 * t, 12) + 0.5) % 32 / 3) & 4) != 0) break; t--; }
       float km = -1e9, nearest = 1e9;
-      int mode = int(a_color.r * 16.0) & 6, total = 0, corners = 0;
+      int mode = u_dos_depth_mode >= 0 ? u_dos_depth_mode : int(a_color.r * 16.0) & 6;
+      int total = 0, corners = 0;
       for (k = 0; k < 16; k++) {
         int b = 3 * (t + k);
         bool last = ((int(dos_vf(b, 12) + 0.5) % 32 / 3) & 2) != 0;

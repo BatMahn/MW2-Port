@@ -24,6 +24,7 @@
 - Restore the DOS objective and mission result text when speech is unavailable. Muted radio messages appear in their original order, and the exit prompt preserves the first objective message.
 - Apply DOS shade levels after near-plane clipping so the terrain keeps the original palette bands in Pyre Light.
 - Move the DOS scene light with the object assigned by the mission. This restores the changing cockpit shades in Teal.
+- Use the original world draw flags for the separate cockpit and sky passes. This restores the overlapping struts in Aqua, Blonde and Fuchsia and the dome shading in Marooned.
 
 ## v2.44 (2026-12-04)
 
