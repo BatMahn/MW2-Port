@@ -26,6 +26,7 @@
 - Move the DOS scene light with the object assigned by the mission. This restores the changing cockpit shades in Teal.
 - Use the original world draw flags for the separate cockpit and sky passes. This restores the overlapping struts in Aqua, Blonde and Fuchsia and the dome shading in Marooned.
 - Keep the player's DOS radar marker visible when a contact overlaps it.
+- Use the original DOS keypad glance timing when turning and returning to center. Draw intermediate angles between simulation updates on high-refresh displays.
 
 ## v2.44 (2026-12-04)
 
