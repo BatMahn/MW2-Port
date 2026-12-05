@@ -12,6 +12,7 @@
 - Apply live DOS palette changes to scenery outlines, including the Falcon Trial floor grid when Light Amplification is enabled.
 - Place cockpit geometry with the original DOS fixed-point transforms. This restores the correct strut edges and alternating shades in Tan and corrects cockpit pixels in Kim and Bronze Anvil.
 - Draw the DOS Falcon Trial floor grid at its authored height with the original pixel lines and draw priority, so the arena covers the lines where it should.
+- Clip oversized projected DOS faces before shading their pixel spans. This restores the Falcon Trial roof colours on OpenGL and Vulkan.
 
 ## v2.44 (2026-12-04)
 
