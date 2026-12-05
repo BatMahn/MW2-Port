@@ -136,9 +136,7 @@ struct glr {
 #define GLR_PIT_MAX 128
     int    pit_n, pit_nv[GLR_PIT_MAX];
     float  pit_v[GLR_PIT_MAX][WTB_MAX_POLY_VERTS][3];
-#if !defined(MW2_RB_GL12)
     float  pit_normal[GLR_PIT_MAX][3];
-#endif
     /* the palette fade of the 3D editions (0x1002ad50): textured polygons in a flat colour, untextured ones toward a
      * target palette by their palette index (glr_set_world_fade) */
     rb_tex ptab_tex;
@@ -1064,6 +1062,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                         }
                     }
                 }
+                const float cockpit_cross[3] = {face[0], face[1], -face[2]};
                 int wface = 0;   /* face[] already in world (game) coordinates */
                 if (r->dos && !model->extended && part->has_rot) {
                     /* DOS (one-sided, 0x3e1de): the posed polygon's own normal - a scaled object (the laser bolts, 3 x 3 x
@@ -1189,6 +1188,18 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                     int k4, c4;   /* (its corners as the fan below places them) */
                     pit_o = r->pit_n++;
                     r->pit_nv[pit_o] = q->n;
+                    if (fixed_cockpit && (cockpit_cross[0] || cockpit_cross[1] || cockpit_cross[2])) {
+                        /* DOS normalizes the model face before applying the cockpit pose. */
+                        float normal[3];
+                        int32_t local[3], world[3];
+                        dos_native_face_normal(cockpit_cross, normal);
+                        for (int axis = 0; axis < 3; axis++)
+                            local[axis] = (int32_t)llroundf(normal[axis] * (axis == 2 ? -536870912.0f : 536870912.0f));
+                        dos_matrix_point(&cockpit_pose, local, world);
+                        for (int axis = 0; axis < 3; axis++)
+                            r->pit_normal[pit_o][axis] = (float)(world[axis] - cockpit_pose.p[axis]) /
+                                                         (axis == 2 ? -536870912.0f : 536870912.0f);
+                    }
                     for (k4 = 0; k4 < q->n; k4++) {
                         const wtb_vertex *v4 = &o->verts[q->idx[k4]];
                         float *w4 = r->pit_v[pit_o][k4];
@@ -1246,13 +1257,12 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                         /* Titanium: the model's own normal, unturned (mercsw 0x1002ecaa reads the vertex's +0x40 as made at
                          * load, 0x10003df0; 0x10004934 turns only positions and polygon normals), its length kept */
                         if (ti && !ti_world_normals) { f[3] = nx; f[4] = ny; f[5] = -nz; }
-#if !defined(MW2_RB_GL12)
-                        if (pit_o >= 0 && j == 1 && a == 0) {
+                        if (pit_o >= 0 && j == 1 && a == 0 &&
+                            (!fixed_cockpit || !(cockpit_cross[0] || cockpit_cross[1] || cockpit_cross[2]))) {
                             float length = sqrtf(f[3] * f[3] + f[4] * f[4] + f[5] * f[5]);
                             for (int axis = 0; axis < 3; axis++)
                                 r->pit_normal[pit_o][axis] = length > 0.0f ? -f[3 + axis] / length : 0.0f;
                         }
-#endif
                         if (fixed_cockpit) {
                             /* Rasterization and the cockpit sort share the rounded pose. */
                             if (pit_o >= 0) memcpy(f, r->pit_v[pit_o][tri[a]], 3 * sizeof *f);
@@ -3161,14 +3171,12 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
                 dos_pit_ranks(r, (const int64_t (*)[3])R, eye, w, h, sh2, rk);
                 for (k3 = 0; k3 < r->pit_n; k3++) {
                     r->F.u_pit_rank4[k3 >> 2][k3 & 3] = rk[k3];
-#if !defined(MW2_RB_GL12)
-                    if (r->F.u_dos == 1 && rk[k3] >= 0) {
+                    if (r->F.u_dos != 0 && rk[k3] >= 0) {
                         const float *corner = r->pit_v[k3][0];
                         const float position[3] = {corner[0], corner[1], -corner[2]};
                         r->F.u_pit_light4[k3 >> 2][k3 & 3] = dos_polygon_light(position, r->pit_normal[k3],
                                                                             r->F.u_dos_lpos, r->F.u_dos_dir);
                     }
-#endif
                 }
             }
         }

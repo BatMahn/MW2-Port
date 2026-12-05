@@ -35,7 +35,7 @@ typedef struct {
     float clip[4];
     float normal[3], uv[2], color[3], viewpos[3], world[3], tic[3], sph[4];
     float dkey, tivf, ranked_depth;
-    int texsel, emask, bb, tif, dnib, ticm, cockpit_rank, dos_far, sphere_culled;
+    int texsel, emask, bb, tif, dnib, ticm, cockpit_rank, cockpit_light, dos_far, sphere_culled;
 } wv;
 
 enum { NOT_COCKPIT = -2 };
@@ -152,6 +152,7 @@ static void vertex_stage(int vid, int i, wv *o, dos_polygon_depth_cache *depth)
     if (pit > 0 && F->u_dos != 0) {   /* the DOS cockpit set's draw order */
         int ix = pit - 1 < 127 ? pit - 1 : 127, rk = F->u_pit_rank4[ix >> 2][ix & 3];
         o->cockpit_rank = rk;
+        o->cockpit_light = F->u_pit_light4[ix >> 2][ix & 3];
         if (rk < 0) { o->clip[0] = o->clip[1] = o->clip[2] = 2.0f; o->clip[3] = 1.0f; }
         else o->clip[2] = dos_cockpit_depth(rk) * o->clip[3];
     }
@@ -1585,12 +1586,12 @@ static void world_tri(const wv *v0, const wv *v1, const wv *v2)
         if (kind == 0) { dos_flat(v, (int)base); return; }
         f = 127.0f;
         if (nl > 0.0f) {
-            if (g12_exact_spans && (v0->cockpit_rank >= 0 ||
-                (kind >= 1 && kind <= 3 && !F->u_dos_smooth && F->u_dos_near > 0))) {
+            if (g12_exact_spans && v0->cockpit_rank >= 0) {
+                f = (float)v0->cockpit_light;
+            } else if (g12_exact_spans && kind >= 1 && kind <= 3 && !F->u_dos_smooth && F->u_dos_near > 0) {
                 float normal[3];
-                if (v0->cockpit_rank < 0) dos_native_face_normal(n, normal);
-                f = (float)dos_polygon_light(v0->world, v0->cockpit_rank >= 0 ? nf : normal,
-                                             F->u_dos_lpos, F->u_dos_dir);
+                dos_native_face_normal(n, normal);
+                f = (float)dos_polygon_light(v0->world, normal, F->u_dos_lpos, F->u_dos_dir);
             } else {
                 float light[3];
                 for (c = 0; c < 3; c++) light[c] = F->u_dos_lpos[c] - (F->u_dos_dir ? 0.0f : wc[c]);

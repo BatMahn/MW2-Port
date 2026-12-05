@@ -9861,7 +9861,9 @@ def dos_opening_surface_raster(c):
         # DOS suspends the world range limit for the detached sky tree.
         ('TAN_SCN1', '1', '640x480', ((156, 229, (44, 36, 28)), (238, 237, (32, 32, 24)),
                                     # Fixed-point cockpit placement preserves stipple phase across the strut.
-                                    (177, 440, (32, 44, 44)), (150, 451, (36, 48, 48)), (124, 470, (36, 48, 48)))),
+                                    (177, 440, (32, 44, 44)), (150, 451, (36, 48, 48)), (124, 470, (36, 48, 48)),
+                                    # Rotate the normalized model normal into the cockpit pose.
+                                    (253, 80, (40, 52, 52)))),
         ('KIM_SCN1', '0', '640x480', ((434, 359, (56, 40, 40)), (553, 392, (4, 4, 8)))),
         ('BLONSCN1', '1', '640x480', ((18, 101, (32, 85, 93)), (38, 213, (0, 0, 0)))),
         # Gold detaches the pedestal, which leaves the sidewalk outside the range exception.
@@ -9873,7 +9875,9 @@ def dos_opening_surface_raster(c):
                                      (512, 211, (20, 28, 32)), (513, 211, (20, 28, 32)),
                                      # The gunships use their own affiliation's camouflage slot.
                                      (91, 6, (0, 0, 24)), (173, 81, (0, 0, 24)), (523, 187, (16, 28, 44)))),
-        ('JILLSCN1', '1', '640x480', ((409, 214, (24, 36, 48)), (409, 220, (20, 32, 40)), (409, 228, (16, 28, 36)))),
+        ('JILLSCN1', '1', '640x480', ((409, 214, (24, 36, 48)), (409, 220, (20, 32, 40)), (409, 228, (16, 28, 36)),
+                                     (109, 41, (16, 16, 20)), (85, 19, (12, 12, 16)))),
+        ('TNJ6SCN1', '1', '640x480', ((45, 157, (20, 36, 40)), (28, 140, (16, 32, 36)))),
         # XGA catches both the textured span edge and its overlap with the shaded terrain.
         ('CINDSCN1', '1', '1024x768', ((349, 388, (12, 16, 20)), (665, 388, (12, 16, 20)),
                                     (355, 389, (4, 4, 8)), (665, 265, (4, 4, 8)), (560, 264, (0, 0, 0)))),
