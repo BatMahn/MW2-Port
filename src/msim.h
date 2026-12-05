@@ -123,8 +123,8 @@ typedef struct {
     int32_t      dos_chunk_rot[MSIM_DOS_CHUNK_COUNT][9], dos_chunk_sphere[2][4];
     int          dos_chunk_count;
     unsigned     dos_anim_phase;   /* DOS local-matrix normalization period */
-    struct msim_spin_seed *dos_spin_seeds;
-    int          dos_spin_count;
+    struct msim_scene_seed *dos_scene_seeds;
+    int          dos_scene_seed_count;
     int         *dos_anim_order;   /* actor animation task creation order */
     int          dos_anim_count;
     const mech3d *dos_player_model;

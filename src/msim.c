@@ -516,28 +516,43 @@ static void dos_init_actor_anim(msim *s, int actor)
     mech3d_dos_anim_init(&ac->mech, player && actor_has_animation(ac) ? &ac->anim : NULL, player, &s->dos_anim_phase);
 }
 
-struct msim_spin_seed {
+enum { DOS_SCENE_SPIN = 1, DOS_SCENE_WRECK = 2 };
+
+struct msim_scene_seed {
     char record[11];
     int node;
+    unsigned uses;
     unsigned period;
     int32_t yaw;
 };
 
-static void dos_init_spin(msim *s, const bwd_record *record, const bwd_obj *obj)
+static int gt_is_debris(const bwd_chunk *c)
 {
+    return !strcmp(c->tag, "GT") && c->size >= 68 &&
+           (c->data[21] & 0x80) && (c->data[18] & 0xf0) != 0x70;
+}
+
+static void dos_init_scene_seed(msim *s, const bwd_record *record, const bwd_obj *obj)
+{
+    unsigned uses = 0;
     for (int i = 0; i < record->chunk_count; i++) {
+        const bwd_chunk *c = &record->chunks[i];
         bwd_tsk task;
-        if (bwd_tsk_decode(&record->chunks[i], &task) != 0 || (task.type != 0 && task.type != 2) || task.node != obj->index) continue;
-        struct msim_spin_seed *seeds = realloc(s->dos_spin_seeds, (size_t)(s->dos_spin_count + 1) * sizeof *seeds);
-        if (!seeds) return;
-        s->dos_spin_seeds = seeds;
-        struct msim_spin_seed *seed = &seeds[s->dos_spin_count++];
-        snprintf(seed->record, sizeof seed->record, "%.10s", record->name);
-        seed->node = obj->index;
-        seed->period = s->dos_anim_phase;
-        seed->yaw = obj->rotation[1];
-        return;
+        if (bwd_tsk_decode(c, &task) == 0 && (task.type == 0 || task.type == 2) && task.node == obj->index)
+            uses |= DOS_SCENE_SPIN;
+        if (gt_is_debris(c) && (int16_t)(c->data[0] | c->data[1] << 8) == obj->index)
+            uses |= DOS_SCENE_WRECK;
     }
+    if (!uses) return;
+    struct msim_scene_seed *seeds = realloc(s->dos_scene_seeds, (size_t)(s->dos_scene_seed_count + 1) * sizeof *seeds);
+    if (!seeds) return;
+    s->dos_scene_seeds = seeds;
+    struct msim_scene_seed *seed = &seeds[s->dos_scene_seed_count++];
+    snprintf(seed->record, sizeof seed->record, "%.10s", record->name);
+    seed->node = obj->index;
+    seed->uses = uses;
+    seed->period = s->dos_anim_phase;
+    seed->yaw = obj->rotation[1];
 }
 
 static void dos_init_chunk(msim *s, const bwd_record *record, int obj_index, const bwd_obj *obj)
@@ -567,10 +582,11 @@ static void dos_init_anim_record(msim *s, const bwd_mission *mission, int index,
     seen[index] = 1;
     const bwd_record *record = &mission->records[index];
     int pool = strcasecmp(record->name, "MW2_SHT1") == 0;
-    int has_spin = 0;
-    for (int k = 0; k < record->chunk_count && !has_spin; k++) {
+    int needs_seed = 0;
+    for (int k = 0; k < record->chunk_count && !needs_seed; k++) {
+        const bwd_chunk *c = &record->chunks[k];
         bwd_tsk task;
-        has_spin = bwd_tsk_decode(&record->chunks[k], &task) == 0 && (task.type == 0 || task.type == 2);
+        needs_seed = gt_is_debris(c) || (bwd_tsk_decode(c, &task) == 0 && (task.type == 0 || task.type == 2));
     }
     for (int k = 0; k < record->chunk_count; k++) {
         const bwd_chunk *chunk = &record->chunks[k];
@@ -585,7 +601,7 @@ static void dos_init_anim_record(msim *s, const bwd_mission *mission, int index,
                 break;
             }
         } else if (bwd_obj_decode(chunk, &obj) == 0 && (pool || obj.parent != -2)) {
-            if (has_spin) dos_init_spin(s, record, &obj);
+            if (needs_seed) dos_init_scene_seed(s, record, &obj);
             if (pool) dos_init_chunk(s, record, k, &obj);
             s->dos_anim_phase = 64 + ((s->dos_anim_phase + 7) & 127);
         } else if (bwd_gps_decode(chunk, &gps) == 0) {
@@ -4238,7 +4254,7 @@ void msim_free(msim *s)
     free(s->los_terrain); free(s->los_terrain_box); s->los_terrain = NULL; s->los_terrain_box = NULL; s->los_terrain_count = 0;
     world3d_paths_free(s->paths); s->paths = NULL;
     free(s->dos_anim_order);
-    free(s->dos_spin_seeds); s->dos_spin_seeds = NULL; s->dos_spin_count = 0;
+    free(s->dos_scene_seeds); s->dos_scene_seeds = NULL; s->dos_scene_seed_count = 0;
     terrain_release(s->terrain); s->terrain = NULL;
     free(s->clist_seq); s->clist_seq = NULL; s->clist_seq_n = 0;
     free(s->dos_hulls); s->dos_hulls = NULL;
@@ -4889,6 +4905,16 @@ static int part_destroyed(const msim *s, int q)
 
 enum { GT_DEBRIS_DORMANT = 1, GT_DEBRIS_SPENT, GT_DEBRIS_PENDING };
 
+static unsigned dos_wreck_period(const msim *s, const mech3d_part *part)
+{
+    for (int i = 0; i < s->dos_scene_seed_count; i++) {
+        const struct msim_scene_seed *seed = &s->dos_scene_seeds[i];
+        if ((seed->uses & DOS_SCENE_WRECK) && seed->node == part->obj_index && !strcasecmp(seed->record, part->rec))
+            return seed->period;
+    }
+    return 100;
+}
+
 static void launch_wreck_parts(msim *s, int q)
 {
     mech3d_part *c = &s->world->parts[q];
@@ -4912,10 +4938,12 @@ static void launch_wreck_parts(msim *s, int q)
     }
     /* 0x503cf allocates the extra siblings in model order before
      * 0x2b640 detaches them in reverse order. Each new node takes a
-     * normalization period from the shared animation phase. */
+     * normalization period from the shared animation phase. In the
+     * 64..191 range, advancing by 64 + ((phase + 7) & 127) adds 71
+     * to the zero-based period modulo 128. */
     const unsigned first_sibling_period = s->dos_anim_phase;
     if (msim_dos_int && pieces > 1 && s->chunky && s->debris_count < MSIM_MAX_DEBRIS)
-        s->dos_anim_phase = 64 + ((first_sibling_period + 7u * (unsigned)(pieces - 1)) & 127u);
+        s->dos_anim_phase = 64 + ((first_sibling_period - 64 + 71u * (unsigned)(pieces - 1)) & 127u);
     for (int i = 0; s->chunky && i < pieces && s->debris_count < MSIM_MAX_DEBRIS; i++) {
         const int piece = msim_dos_int ? pieces - 1 - i : i;
         msim_debris *dd = &s->debris[s->debris_count++];
@@ -4928,8 +4956,9 @@ static void launch_wreck_parts(msim *s, int q)
         int32_t sphere[4] = {0};
         if (msim_dos_int) mech3d_dos_model_sphere(&shape, sphere);
         debris_start_motion(s, dd, sphere[3], c, -1);
-        if (msim_dos_int && piece > 0)
-            dd->dos_rot_left = 64 + ((first_sibling_period + 7u * (unsigned)(piece - 1)) & 127u);
+        if (msim_dos_int)
+            dd->dos_rot_left = piece == 0 ? dos_wreck_period(s, c) :
+                               64 + ((first_sibling_period - 64 + 71u * (unsigned)(piece - 1)) & 127u);
         if (split) {
             memcpy(dd->dos_centre, sphere, sizeof dd->dos_centre);
             if (piece > 0) {
@@ -8819,7 +8848,7 @@ static void buildings_init(msim *s, const mech3d *w)
                     free(mark);
                 }
             }
-            if (((d[20] | d[21] << 8) & 0x8000) && (d[18] & 0xf0) != 0x70)   /* a debris node (0x10025450 / 0x10015530) */
+            if (gt_is_debris(&c[k]))   /* a debris node (0x10025450 / 0x10015530) */
                 for (q = 0; q < w->part_count; q++)
                     if (w->parts[q].obj_index == a && strcmp(w->parts[q].rec, w->parts[i].rec) == 0) w->parts[q].gt_debris = 1;
             /* 0x10046c20 takes no damage at 0 hit points or with flag 0x0004 (+20, the runtime "destroyed" bit);
@@ -8929,9 +8958,10 @@ void msim_set_world(msim *s, const mech3d *world)
         /* path tasks first: the carried parts are flagged `moving` and kept out of the static lists below */
         world3d_paths_free(s->paths);
         s->paths = s->arch && s->scene[0] ? world3d_paths_load(s->arch, s->scene, (mech3d *)world) : NULL;
-        for (int k = 0; k < s->dos_spin_count; k++) {
-            const struct msim_spin_seed *seed = &s->dos_spin_seeds[k];
-            world3d_paths_dos_seed(s->paths, seed->record, seed->node, seed->period, seed->yaw);
+        for (int k = 0; k < s->dos_scene_seed_count; k++) {
+            const struct msim_scene_seed *seed = &s->dos_scene_seeds[k];
+            if (seed->uses & DOS_SCENE_SPIN)
+                world3d_paths_dos_seed(s->paths, seed->record, seed->node, seed->period, seed->yaw);
         }
         buildings_init(s, world);
     }
