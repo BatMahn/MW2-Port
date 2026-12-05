@@ -11048,6 +11048,21 @@ def silver_staff_native_flee_turn(c):
 
 
 @sequence
+def silver_staff_native_pulse_convergence(c):
+    """Allocating the industrial wreckage leaves the Warhammer's later pulses on the DOS aim line."""
+    end = 32316
+    run = c.run(secs=end / 182 + 0.01, throttle=0, twist=0, mission='SILVSCN1', dos_look=True,
+                mech='maddog/mdg00std', size='640x480',
+                env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, range(168, end + 1, 9))),
+                     'SDL_AUDIODRIVER': 'none', 'MW2_AI_AIM_TRACE': '1'},
+                files={'MW2DIF.CFG': bytes((0, 1, 1, 1, 1, 1, 0, 0))})
+    shots = re.findall(r'^aiaim (176\.97|177\.02) actor 1 w 26 hit (\d) dist \d+ range (\d+) conv (\d+) eye ',
+                       run.out, re.MULTILINE)
+    c(shots == [('176.97', '0', '9124', '9054'), ('177.02', '1', '8703', '8967')],
+      'both pulses use the original DOS convergence distances', str(shots))
+
+
+@sequence
 def silver_staff_native_player_wall_jolt(c):
     """The cockpit holds its last position on contact, then settles as the mech keeps pushing."""
     ticks = ' '.join(map(str, range(168, 2521, 14)))
