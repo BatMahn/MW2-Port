@@ -1659,7 +1659,13 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   as do all 3,727 draws through tick 16350, including the firing check on
   tick 16053. The 325-second capture matches its first 8,775 draws. The next
   difference is on tick 32244, when the port reports a torso hit on SILVENS4
-  that is absent from the DOS damage trace.
+  that is absent from the DOS damage trace. On the launch update (32208),
+  the Warhammer's eye and muzzle positions match DOS. Its accumulated hip
+  matrix differs in scale. That changes the eye ray's Z component from
+  −16895 in DOS to −16897 in the port, in 16.16 units. The DOS ray misses the
+  distant `S_BPRSRA` structure's bounding sphere. The port's ray crosses it
+  and moves gun convergence from 9,054 cm to 102,588 cm. Substituting only
+  the captured hip matrix reproduces the original sphere rejection.
 - The original debris routine (0x2b930) agreed with the port's flight and landing updates on flat,
   upward-sloping and downward-sloping terrain. A separate regression checks that a limb's
   detachment uses the latest world transform after its root has moved. The live Aquiline Fire
