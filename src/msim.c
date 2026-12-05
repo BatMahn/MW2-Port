@@ -1769,6 +1769,13 @@ static void node_assign(msim *s, int table, int leader)
     n = &s->logic.tables[table].nodes[cur];
     kind = n->kind;
     if (kind == 0 || (kind & 0xe10)) return;
+    /* In DOS Armor Veil both DropShips wake and select GOTO after
+     * UserStar objective 12, but stay at their starting positions. */
+    const char *group = s->actors[leader].group;
+    if (msim_dos_int && cur == 1 && kind == MTBL_K_REACH &&
+        strcasecmp(s->scene, "PUCESCN1") == 0 &&
+        (strcasecmp(group, "PUCEFRS1") == 0 || strcasecmp(group, "PUCEFRS2") == 0) &&
+        (strcasecmp(n->target, "PUCEGOF1") == 0 || strcasecmp(n->target, "PUCEGOF2") == 0)) return;
     for (q = 0; q < s->actor_count; q++)
         if (s->actors[q].table == table && s->armed[q] && !s->units[q].destroyed && !(s->powered_down && s->powered_down[q])) members++;
     if (!members) return;
