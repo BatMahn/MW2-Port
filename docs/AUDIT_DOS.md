@@ -1649,9 +1649,17 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   runs the FOLLOW exit at 0x22af9 through the transition at 0x232c0. Clearing
   the temporary formation waypoint restores the attack waypoint (116918,
   -6283), the Warhammer's turn and the Rifleman's firing roll on tick 11616.
-  All 1,786 draws match through tick 11814. The extended invulnerable-player
-  capture matches its first 3,620 draws. A later firing check on tick 16053
-  still differs.
+  All 1,786 draws match through tick 11814.
+- Later in that replay the fleeing unit keeps the signed heading from 0x2758d.
+  The flee handler (0x2262d) turns the target bearing by 180 degrees, then
+  0x229e0 corrects the steering error by one revolution. Using the display
+  heading reversed the unit's turn on tick 15909. The unit collided early
+  with the attacker and interrupted its firing check. With the original
+  turn, all 855 sampled unit positions between ticks 15504 and 16350 match,
+  as do all 3,727 draws through tick 16350, including the firing check on
+  tick 16053. The 325-second capture matches its first 8,775 draws. The next
+  difference is on tick 32244, when the port reports a torso hit on SILVENS4
+  that is absent from the DOS damage trace.
 - The original debris routine (0x2b930) agreed with the port's flight and landing updates on flat,
   upward-sloping and downward-sloping terrain. A separate regression checks that a limb's
   detachment uses the latest world transform after its root has moved. The live Aquiline Fire

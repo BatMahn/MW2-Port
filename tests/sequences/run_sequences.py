@@ -11031,6 +11031,23 @@ def silver_staff_sighting_releases_formation_waypoint(c):
 
 
 @sequence
+def silver_staff_native_flee_turn(c):
+    """The fleeing mech keeps the original turn direction while walking in reverse."""
+    end = 16062
+    run = c.run(secs=end / 182 + 0.01, throttle=0, twist=0, mission='SILVSCN1', dos_look=True,
+                mech='maddog/mdg00std', size='640x480', dump='/0.001',
+                env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, range(168, end + 1, 9))),
+                     'SDL_AUDIODRIVER': 'none', 'MW2_WATCH_ACTOR': '3'},
+                files={'MW2DIF.CFG': bytes((0, 1, 1, 1, 1, 1, 0, 0))})
+    samples = {state['now'] * 182 // 1000: state for state in run.states}
+    expected = {15909: (14558, 56954, 24.6), 15936: (14491, 56808, 28.1),
+                16053: (14259, 56702, 58.4)}
+    actual = {tick: tuple(samples.get(tick, {}).get(key) for key in ('w_x', 'w_z', 'w_hd'))
+              for tick in expected}
+    c(actual == expected, 'the fleeing mech matches the original positions and headings', str(actual))
+
+
+@sequence
 def silver_staff_native_player_wall_jolt(c):
     """The cockpit holds its last position on contact, then settles as the mech keeps pushing."""
     ticks = ' '.join(map(str, range(168, 2521, 14)))

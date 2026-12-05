@@ -7409,7 +7409,10 @@ static void test_drop(const char *r)
     g_sim.units[a].dos_vel[0] = 0;
     g_sim.units[a].dos_vel[1] = (int32_t)lrintf((dz > 0 ? -hs : hs) * (65536.0f / 182.0f));
     if (g_sim.air_speed) g_sim.air_speed[a] = hs;
-    if (g_sim.minds) g_sim.minds[a].speed = hs;
+    if (g_sim.minds) {
+        g_sim.minds[a].speed = hs;
+        g_sim.minds[a].dos_heading = (int32_t)lrintf(g_actors[a].mech.heading * 65536.0f);
+    }
 }
 /* MW2_TEST_NODE_OK="t:node[:table],..." completes an authored node at t. */
 static void test_node_ok(const char *r)

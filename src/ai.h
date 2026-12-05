@@ -193,6 +193,7 @@ struct ai_mind {
     int   goal_pt;           /* active manoeuvre or return waypoint index in the DOS navigation table */
     int   dodge_fwd;         /* +0x17a from the DOS warning (0x2e6a6); start_manoeuvre zeroes it before case 11 reads it (left jet always) */
     float leg_srv;           /* DOS look: the leg turn servo's value c[0xf], deg/s (MW2.EXE servo +0x34, T 0.3 s = 54 ticks) */
+    int32_t dos_heading;     /* signed 16.16 remainder used by DOS flee steering */
     int   drive_slow;        /* servo +0x24's T: 0 = 36.2 ticks (0x100190d0) until a walk key flagged 0x10 runs, then 90.5 */
     int   targets_player;    /* this step's enemy is the player (+0x14e == player | 0x200): the MISLTRCK check (0x10031e30) */
     int   dos_warning_unit;  /* unit in the current aim reference (DOS +0xdc), -2 if none */

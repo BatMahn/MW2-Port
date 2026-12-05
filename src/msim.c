@@ -1001,6 +1001,7 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
         if (msim_dos_int) {
             s->minds[i].dos_nav = &s->dos_nav;
             s->minds[i].goal_pt = -1;
+            s->minds[i].dos_heading = (int32_t)lrintf(actors[i].mech.heading * 65536.0f);
         }
         if (ai_seed) s->minds[i].rng ^= (unsigned)strtoul(ai_seed, NULL, 0) * 2654435761u;
         else if (msim_dos_int) {
@@ -3077,7 +3078,8 @@ static void actor_move(msim *s, int i, float dt, int dos_ticks, int starting, in
                     if (s->units[i].immobile) rate = 0.0f;
                 }
                 msim_dos_walk(&s->units[i], hd0, m->spd_servo, ac->speed, freev, jdir, dos_ticks, dos_move);
-                msim_dos_leg_step(&m->leg_srv, rate, &ac->mech.heading, dos_ticks);
+                float step = msim_dos_leg_step(&m->leg_srv, rate, &ac->mech.heading, dos_ticks);
+                m->dos_heading = (m->dos_heading + (int32_t)lrintf(step * 65536.0f)) % (360 * 65536);
                 msim_dos_project_velocity(&s->units[i], ac->mech.heading, &m->speed, s->across ? &s->across[i] : NULL);
             } else ac->mech.heading = wrap180(ac->mech.heading + rate * sdt);
             if (!msim_dos_int && freev && s->across && ac->mech.heading != hd0) {   /* held: the world vector stays as the heading turns */

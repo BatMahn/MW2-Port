@@ -1211,6 +1211,17 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
         /* steering 0x10013600 */
         turn0 = m->turn;   /* as the manoeuvre left it (a start may have zeroed it) */
         err = wrap180(want - v->heading);
+        if (ai_dos_int && m->state == AI_FLEE && v->has_enemy) {
+            /* 0x2262d adds a half turn before taking the signed remainder.
+             * 0x229e0 corrects the difference by at most one revolution. */
+            const int32_t full_turn = 360 * 65536, half_turn = 180 * 65536;
+            const int32_t toward = (int32_t)lrintf(v->enemy_bearing * 65536.0f);
+            const int32_t bearing = (toward + half_turn) % full_turn;
+            int32_t delta = bearing - m->dos_heading;
+            if (delta > half_turn) delta -= full_turn;
+            else if (delta < -half_turn) delta += full_turn;
+            err = (float)delta / 65536.0f;
+        }
         m->turn = ai_nav_turn(err);   /* the DOS edition: whole degrees (DOS 0x229e0, from 0x2c472 / 0x2d230..0x2d3d8) */
         if (!ai_dos_int && active_man == 3 && !avoiding) m->turn += 450.0f * weave;
         if (active_man == 11) m->turn = ai_dos_int ? turn0 : 0.0f;   /* DOS 0x2c3f7 leaves the turn input alone */
