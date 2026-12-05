@@ -857,7 +857,9 @@ static int dos_palette_spans(const wv *v0, int lev, int flat)
             memcpy(wide[m].screen, V[m], sizeof wide[m].screen);
             wide[m].raw_colour = lo[4] + (int)(((int64_t)hi[4] - lo[4]) * step / span);
             depth[m] = near_depth;
-            CF[m++] = lo[3] + (int)(((int64_t)hi[3] - lo[3]) * step / span);
+            /* Select the brightness nibble from the clipped colour. */
+            CF[m] = cockpit || flat >= 0 ? wide[m].raw_colour : dos_shade_corner(wide[m].raw_colour, lev);
+            m++;
         }
         if (i < n && !b_behind) {
             if (m >= 20) return 0;
