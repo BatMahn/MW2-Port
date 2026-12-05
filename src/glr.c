@@ -368,8 +368,10 @@ static void part_sphere(const mech3d_part *part, int dos, float out[4])
  * Marooned dome, its struts and windows are drawn at any distance */
 static int sky_tree_root(const mech3d *m)
 {
-    for (int i = 0; i < m->part_count; i++)
-        if ((m->parts[i].objtype & 0xf0) == 0x90) return i;
+    /* The DOS loader prepends root objects. The renderer takes the first
+     * class-0x90 root in that list (MW2.EXE 0x103df). */
+    for (int i = m->part_count; i-- > 0;)
+        if (m->parts[i].parent_obj == -1 && (m->parts[i].objtype & 0xf0) == 0x90) return i;
     return -1;
 }
 
@@ -3068,6 +3070,7 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
     for (int li = 0; li < GLR_LAYERS; li++) adefer[li] = ablend && alpha_deferred(&r->layer[li]);
 
     static const int layer_order[] = {GLR_SKY, GLR_TERRAIN, GLR_WORLD, GLR_ACTORS};
+    const float scene_far = r->F.u_far;
     for (int layer_index = 0; layer_index < GLR_LAYERS; layer_index++) {
     const int li = layer_order[layer_index];
     const glr_layer *L = &r->layer[li];
@@ -3089,6 +3092,8 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
     }
 
     if (L->vertex_count == 0) continue;
+    /* DOS 0x105ad suspends the far limit for the detached sky tree. */
+    if (li == GLR_SKY) r->F.u_far = 0.0f;
     if (r->ti_slots && !r->dos) ti_colours(r, li, v, view, eye);   /* the Titanium per-vertex colours */
     {   static const float off0[4] = {0, 0, 0, 0}; UV(r->D.u_mono, li == 1 ? v->mono : off0, 4); }
     {   /* image enhancement: lines, world red, actors (mechs, cockpit) blue (DOS w) */
@@ -3199,7 +3204,10 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
         rb_blend(RB_BLEND_OFF);
     }
     /* DOS composites the detached sky tree behind the entire scene. */
-    if (li == GLR_SKY) rb_clear((const float[4]){0}, 0, 1);
+    if (li == GLR_SKY) {
+        rb_clear((const float[4]){0}, 0, 1);
+        r->F.u_far = scene_far;
+    }
     }
     if (ablend) alpha_pass(r, v, view, eye, adefer, minf, magf);
     r->F.u_dos = 0;

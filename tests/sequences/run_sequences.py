@@ -9851,7 +9851,15 @@ def dos_opening_surface_raster(c):
         # Grey's negative fog distance brightens the terrain at each depth.
         ('GREYSCN1', '0', '640x480', ((96, 51, (93, 154, 146)), (491, 161, (81, 138, 134)),
                                     (629, 222, (40, 77, 77)), (219, 110, (8, 8, 8)))),
-        ('MAROSCN1', '0', '640x480', ((616, 93, (8, 8, 8)), (78, 58, (12, 16, 16)), (620, 303, (4, 4, 4)))),
+        ('MAROSCN1', '0', '640x480', ((616, 93, (8, 8, 8)), (78, 58, (12, 16, 16)), (620, 303, (4, 4, 4)),
+                                    (256, 123, (32, 85, 93)), (268, 200, (16, 16, 16)))),
+        # DOS suspends the world range limit for the detached sky tree.
+        ('TAN_SCN1', '1', '640x480', ((156, 229, (44, 36, 28)), (238, 237, (32, 32, 24)))),
+        ('BLONSCN1', '1', '640x480', ((18, 101, (32, 85, 93)), (38, 213, (0, 0, 0)))),
+        # Gold detaches the pedestal, which leaves the sidewalk outside the range exception.
+        ('GOLDSCN1', '0', '640x480', ((196, 242, (0, 0, 0)), (288, 242, (12, 16, 12)))),
+        # This dome is in the terrain list and still uses the normal limit.
+        ('MAR2SCN1', '0', '640x480', ((21, 210, (36, 36, 36)), (18, 216, (36, 36, 36)))),
         # The gunship rotors are coplanar in DOS and use both transparent and opaque texels.
         ('BRONSCN1', '1', '640x480', ((60, 39, (81, 117, 117)), (283, 18, (28, 28, 28)), (528, 193, (28, 28, 28)),
                                      (512, 211, (20, 28, 32)), (513, 211, (20, 28, 32)))),

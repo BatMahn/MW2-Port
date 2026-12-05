@@ -8,6 +8,7 @@
 - Switch destroyed DOS ’Mechs to the wreck model detail level before detaching the remaining pieces. The Silver Staff Mad Dog's detached leg now uses the original collision bounds and rebounds on the recorded frame.
 - Apply signed DOS fog distances and truncate the signed lighting calculation as DOS does. GREYSCN1 now brightens distant surfaces with the original shade levels.
 - Preserve the DOS face depth when OpenGL clips Gouraud polygons near the camera. Marooned's cockpit struts now draw in front of the clipped faces behind them.
+- Draw the original DOS sky object's tree beyond the normal view distance. This restores distant scenery in Tan, Marooned and Blonde, and selects Gold's sky object without drawing its distant sidewalk over the horizon.
 
 ## v2.44 (2026-12-04)
 
