@@ -11051,7 +11051,7 @@ def silver_staff_native_flee_turn(c):
 @sequence
 def silver_staff_native_pulse_convergence(c):
     """The industrial wreckage preserves both the Warhammer's aim and the late fragment rebounds."""
-    end = 32505
+    end = 58650
     run = c.run(secs=end / 182 + 0.01, throttle=0, twist=0, mission='SILVSCN1', dos_look=True,
                 mech='maddog/mdg00std', size='640x480',
                 env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, range(168, end + 1, 9))),
@@ -11062,8 +11062,10 @@ def silver_staff_native_pulse_convergence(c):
     c(shots == [('176.97', '0', '9124', '9054'), ('177.02', '1', '8703', '8967')],
       'both pulses use the original DOS convergence distances', str(shots))
     rebounds = [int(tick) for tick in re.findall(r'^debris bounce (\d+) body 20$', run.out, re.MULTILINE)
-                if 32370 <= int(tick) <= end]
+                if 32370 <= int(tick) <= 32478]
     c(rebounds == [32397, 32442, 32451], 'the pipe fragment rebounds on the original DOS frames', str(rebounds))
+    c('debris bounce 58542 body 10\n' in run.out,
+      'the Mad Dog leg uses the original wreck collision mesh when it rebounds')
 
 
 @sequence
