@@ -212,6 +212,9 @@ static void vertex_stage(int vid, int i, wv *o, dos_polygon_depth_cache *depth)
             }
         }
     }
+    if (F->u_dos && tc[3] == 2.0f) o->dos_far = 1;
+    if (o->ranked_depth >= -1.0f && o->clip[3] > 0.0f && fabsf(o->clip[2]) <= o->clip[3])
+        o->clip[2] = o->ranked_depth * o->clip[3];
     mat4v(F->u_view, p, q);
     memcpy(o->viewpos, q, sizeof o->viewpos);
     memcpy(o->world, p, sizeof o->world);
@@ -1287,8 +1290,12 @@ static void dos_tex_line(const gl12_key *key, const dos_tex_sampler *sampler, in
             q[j].p[1] = 1.0f - (float)(2 * y + 1) / G.F.u_vp[1];
             q[j].p[2] = (float)(depth + (done + offset) * d_depth);
             q[j].p[3] = q[j].t0[3] = 1.0f;
-            for (int axis = 0; axis < 2; axis++)
-                q[j].t0[axis] = (float)((start[axis] + offset * delta[axis]) * sampler->scale[axis]);
+            for (int axis = 0; axis < 2; axis++) {
+                /* Keep exact texel boundaries from rounding down during GL interpolation.
+                 * On this grid the next possible sample is at least 1/256 texel away. */
+                const int bias = ((start[axis] | delta[axis]) & 255) == 0 ? 8 : 0;
+                q[j].t0[axis] = (float)((start[axis] + offset * delta[axis] + bias) * sampler->scale[axis]);
+            }
             q[j].c[0] = q[j].c[1] = q[j].c[2] = q[j].c[3] = 1.0f;
         }
         gl12_batch(key, q, 2);
@@ -1297,6 +1304,75 @@ static void dos_tex_line(const gl12_key *key, const dos_tex_sampler *sampler, in
 }
 
 static int g_tex_span_begin, g_tex_span_end;
+
+static int dos_billboard_points(int i, dos_tex_point *out, const wv *vertices)
+{
+    /* MW2.EXE 0x3b990 constructs the sprite from the two projected endpoints. */
+    float p[2][3];
+    int camera[2][3], xy[2][2];
+    dos_vpos(i, p[1]);
+    for (int axis = 0; axis < 3; axis++) p[0][axis] = dos_vf(i, 3 + axis);
+    for (int j = 0; j < 2; j++) {
+        dos_camera_point(p[j], camera[j]);
+        if (camera[j][2] < G.F.u_dos_near) return 0;
+        dos_screen_point(camera[j], xy[j]);
+    }
+    const int dx = (xy[1][0] - xy[0][0]) >> 1, dy = (xy[1][1] - xy[0][1]) >> 1;
+    const int64_t u = ((int64_t)G.D.u_texsize[0] - 1) << 16;
+    const int64_t v = ((int64_t)G.D.u_texsize[1] - 1) << 16;
+    const float ranked = vertices[0].ranked_depth;
+    const float top = ranked >= -1.0f ? ranked : vertices[0].clip[2];
+    const float foot = ranked >= -1.0f ? ranked : vertices[2].clip[2];
+    out[0] = (dos_tex_point){xy[0][0] - dy, xy[0][1] + dx, {0, 0, camera[0][2]}, top};
+    out[1] = (dos_tex_point){xy[0][0] + dy, xy[0][1] - dx, {u, 0, camera[0][2]}, top};
+    out[2] = (dos_tex_point){xy[1][0] + dy, xy[1][1] - dx, {u, v, camera[1][2]}, foot};
+    out[3] = (dos_tex_point){xy[1][0] - dy, xy[1][1] + dx, {0, v, camera[1][2]}, foot};
+    return 4;
+}
+
+/* Project the fan after clipping its original edges against the near plane. */
+static int dos_texture_points(dos_tex_point *out, const int *vertices, int n, int affine, float ranked)
+{
+    const int near_depth = G.F.u_dos_near;
+    int camera[18][3];
+    int64_t uv[18][2];
+    double depth[18];
+    for (int j = 0; j < n; j++) {
+        float wp[3];
+        dos_vpos(vertices[j], wp);
+        dos_camera_point(wp, camera[j]);
+        const float *clip = g_vs[vertices[j] - g_vfirst].clip;
+        depth[j] = ranked >= -1.0f ? ranked : clip[3] > 0.0f ? (double)clip[2] / (double)clip[3] : -1.0;
+        for (int k = 0; k < 2; k++) {
+            float coordinate = dos_vf(vertices[j], 6 + k);
+            if (coordinate < 0.0f || coordinate > 8191.0f) return 0;
+            uv[j][k] = (int64_t)round((double)coordinate * 65536.0);
+        }
+    }
+    int count = 0;
+    for (int j = 0; j <= n; j++) {
+        const int a = (j + n - 1) % n, b = j % n;
+        const int behind_a = camera[a][2] < near_depth, behind_b = camera[b][2] < near_depth;
+        if (j > 0 && behind_a != behind_b) {
+            const int lo = behind_a ? a : b, hi = behind_a ? b : a;
+            const int64_t range = (int64_t)camera[hi][2] - camera[lo][2];
+            const int64_t step = (int64_t)near_depth - camera[lo][2];
+            int at[3] = {0, 0, near_depth};
+            int64_t clipped_uv[2];
+            for (int k = 0; k < 2; k++)
+                at[k] = camera[lo][k] + (int)(((int64_t)camera[hi][k] - camera[lo][k]) * step / range);
+            for (int k = 0; k < 2; k++)
+                clipped_uv[k] = uv[lo][k] + (uv[hi][k] - uv[lo][k]) * step / range;
+            if (count >= 24) return 0;
+            out[count++] = dos_tex_vertex(at, clipped_uv, -1.0, affine);
+        }
+        if (j < n && !behind_b) {
+            if (count >= 24) return 0;
+            out[count++] = dos_tex_vertex(camera[b], uv[b], depth[b], affine);
+        }
+    }
+    return count;
+}
 
 static int dos_textured_spans(const wv *v0, gl12_key key, int material)
 {
@@ -1335,45 +1411,8 @@ static int dos_textured_spans(const wv *v0, gl12_key key, int material)
     }
     dos_tex_point planes[2][24];
     int active = 0, top = INT_MAX, bottom = INT_MIN;
-    const int near_depth = F->u_dos_near;
-    int camera[18][3];
-    int64_t uv[18][2];
-    double depth[18];
-    for (int j = 0; j < n; j++) {
-        float wp[3];
-        dos_vpos(vertices[j], wp);
-        dos_camera_point(wp, camera[j]);
-        const float *clip = g_vs[vertices[j] - g_vfirst].clip;
-        depth[j] = clip[3] > 0.0f ? (double)clip[2] / (double)clip[3] : -1.0;
-        for (int k = 0; k < 2; k++) {
-            float coordinate = dos_vf(vertices[j], 6 + k);
-            if (coordinate < 0.0f || coordinate > 8191.0f) return 0;
-            uv[j][k] = (int64_t)round((double)coordinate * 65536.0);
-        }
-    }
-    int count = 0;
-    for (int j = 0; j <= n; j++) {
-        const int a = (j + n - 1) % n, b = j % n;
-        const int behind_a = camera[a][2] < near_depth, behind_b = camera[b][2] < near_depth;
-        if (j > 0 && behind_a != behind_b) {
-            const int lo = behind_a ? a : b, hi = behind_a ? b : a;
-            const int64_t range = (int64_t)camera[hi][2] - camera[lo][2];
-            const int64_t step = (int64_t)near_depth - camera[lo][2];
-            int at[3] = {0, 0, near_depth};
-            int64_t clipped_uv[2];
-            for (int k = 0; k < 2; k++)
-                at[k] = camera[lo][k] + (int)(((int64_t)camera[hi][k] - camera[lo][k]) * step / range);
-            for (int k = 0; k < 2; k++)
-                clipped_uv[k] = uv[lo][k] + (uv[hi][k] - uv[lo][k]) * step / range;
-            if (count >= 24) return 0;
-            planes[active][count++] = dos_tex_vertex(at, clipped_uv, -1.0, affine);
-        }
-        if (j < n && !behind_b) {
-            if (count >= 24) return 0;
-            planes[active][count++] = dos_tex_vertex(camera[b], uv[b], depth[b], affine);
-        }
-    }
-    n = count;
+    n = v0->bb ? dos_billboard_points(i, planes[active], v0) :
+                 dos_texture_points(planes[active], vertices, n, affine, v0->ranked_depth);
     if (n < 3) return 0;
     for (int j = 0; j < n; j++) {
         const dos_tex_point *point = &planes[active][j];
@@ -1543,6 +1582,7 @@ static void world_tri(const wv *v0, const wv *v1, const wv *v2)
             static const float wh[4] = {1, 1, 1, 1};
             if (!g_tex_ok) return;
             k.var = GV_DOS; k.param = 15; k.alpha_func = GL_GEQUAL; k.alpha_ref = 0.5f;
+            if (g12_exact_spans && !D->u_unlit && dos_textured_spans(v0, k, 7)) return;
             for (i = 0; i < 3; i++) { out_vtx(&o[i], v[i], wh); o[i].t0[0] = v[i]->uv[0] / D->u_texsize[0]; o[i].t0[1] = v[i]->uv[1] / D->u_texsize[1]; }
             gl12_batch(&k, o, 3);
             return;

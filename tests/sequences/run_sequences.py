@@ -9958,9 +9958,6 @@ def dos_opening_ranked_gouraud(c):
         run = c.run(f'_{mission}', secs=5, throttle=0, mech=None, mission=mission, dos_look=True, size='640x480',
                     shots=[((tick - 21) / 182, 'opening')], env={'MW2_TEST_FRAME_TICKS': frames,
                         'MW2_RENDER': '640x480', 'MW2_CLAN': clan, 'SDL_AUDIODRIVER': 'none'})
-        if 'gpu: OpenGL (' in run.out:
-            c.note('The OpenGL backend uses a different world sort and span path.')
-            return
         width, _, pixels = ppm(run.shots['opening'])
         for x, y, expected in samples:
             offset = (y * width + x) * 3
@@ -9970,15 +9967,12 @@ def dos_opening_ranked_gouraud(c):
 
 @sequence
 def dos_cadet_collinear_face_order(c):
-    """Collinear faces use the DOS fallback normal in the GPU world sort."""
+    """Collinear faces use the DOS fallback normal in the world sort."""
     tick = 812
     run = c.run(secs=5, throttle=0, mech=None, mission='TNJ5SCN1', dos_look=True, size='640x480',
                 shots=[((tick - 21) / 182, 'opening')],
                 env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, range(168, tick + 43, 14))),
                      'MW2_RENDER': '640x480', 'MW2_CLAN': '1', 'SDL_AUDIODRIVER': 'none'})
-    if 'gpu: OpenGL (' in run.out:
-        c.note('The OpenGL backend uses its own texture span depth path.')
-        return
     width, _, pixels = ppm(run.shots['opening'])
     # The distant gun's rejected sphere also affects an equal-depth pair elsewhere.
     for x, y, expected in ((304, 238, (24, 24, 28)), (305, 239, (24, 24, 28)), (298, 313, (8, 8, 12))):
