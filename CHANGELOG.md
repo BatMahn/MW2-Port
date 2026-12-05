@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2.45 (2026-12-05)
 
 - Add project metadata for recomp.board with the port's release status, platforms, and game data requirements.
 - Use the original signed heading when a fleeing ’Mech chooses which way to turn. In Silver Staff this prevents an early collision and restores the nearby attacker's firing check.
@@ -30,6 +30,8 @@
 - Clip oversized DOS textured polygons before computing perspective coordinates. The Falcon Trial floor stays visible and samples the original texture when the cockpit pans.
 - Wait for the DOS startup sequence before recording scripted waypoint visits. Cold Crescent shows the starting waypoint as unvisited while the ’Mech powers up.
 - Use the original DOS angles and vertex rounding for moving scenery. The departing DropShip in Temper Edge banks at its original angles and preserves the edge of its hull.
+- **Replay verification.** On OmarDell, all 34 driven replays match 27,035 route samples and 43,603 original random draws. The 59-mission objective sweep completed under AddressSanitizer and UndefinedBehaviorSanitizer. Four moving cockpit captures match pixel for pixel on OpenGL. The 49 SVGA opening captures include 45 exact OpenGL frames and 25 exact Vulkan frames.
+- **Windows packages.** Both Windows editions build with development switches disabled. Packaging checks the executables and SDL libraries for debug directories, debug sections and COFF symbol tables.
 
 ## v2.44 (2026-12-04)
 
