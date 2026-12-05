@@ -715,7 +715,7 @@ static void pal_poly(const gl12_key *key, const sv *p, int n, int lo, int checke
     }
 }
 
-static int dos_shade_cockpit_corner(int colour, int level)
+static int dos_shade_corner(int colour, int level)
 {
     /* 0x3bb80: scale the integral shade nibble after clipping the original 16.16 colour. */
     if (colour < 0x300000) return colour;
@@ -727,6 +727,72 @@ static int dos_shade_cockpit_corner(int colour, int level)
  * x >> 16 to the right's inclusive, the shade stepped per pixel pair, the dither's 0x7fff on the pixels with k + r even.
  * Each row's span goes out as runs of one index - the even pixels' and the odd pixels' through the two checkerboard
  * stipples at the polygon's depth plane. Returns zero for the caller's iso-line fill when no span data is available. */
+enum { DOS_SPAN_CORNERS = 24 };
+
+typedef struct {
+    int camera[3], screen[2], raw_colour;
+} dos_outer_corner;
+
+/* The outer screen clip interpolates from the endpoint with the higher coordinate. */
+static int dos_outer_lerp(int a, int b, int x, int y, int at)
+{
+    if (x == y) return (a + b) >> 1;
+    if (x < y) return b + (int)(((int64_t)a - b) * (at - y) / (x - y));
+    return a + (int)(((int64_t)b - a) * (at - x) / (y - x));
+}
+
+static dos_outer_corner dos_outer_cross(const dos_outer_corner *a, const dos_outer_corner *b, int axis, int edge)
+{
+    const int other = 1 - axis;
+    if (a->camera[2] > b->camera[2]) {
+        const dos_outer_corner *tmp = a;
+        a = b;
+        b = tmp;
+    }
+    const int centre[] = {(int)G.F.u_vp[0] / 2, (int)G.F.u_vp[1] / 2};
+    const int da = b->camera[axis] - a->camera[axis], dz = b->camera[2] - a->camera[2];
+    const int side = axis == 0 ? edge - centre[0] : centre[1] - edge;
+    const int den = (int)(((int64_t)side * 4 * dz) >> G.F.u_dos_ps[axis]) - da;
+    const int z = den ? (int)(((int64_t)a->camera[axis] * dz - (int64_t)a->camera[2] * da) / den) : a->camera[2];
+    dos_outer_corner q;
+    q.screen[axis] = edge;
+    q.screen[other] = dos_outer_lerp(a->screen[other], b->screen[other], a->screen[axis], b->screen[axis], edge);
+    q.camera[0] = (int)(((int64_t)(q.screen[0] - centre[0]) * 4 * z) >> G.F.u_dos_ps[0]);
+    q.camera[1] = (int)(((int64_t)(centre[1] - q.screen[1]) * 4 * z) >> G.F.u_dos_ps[1]);
+    q.camera[2] = z;
+    const int shade_axis = abs(da) > abs(b->camera[other] - a->camera[other]) ? axis : other;
+    q.raw_colour = dos_outer_lerp(a->raw_colour, b->raw_colour,
+                                 a->camera[shade_axis], b->camera[shade_axis], q.camera[shade_axis]);
+    return q;
+}
+
+/* MW2.EXE 0x3d380 clips the projected list to the signed range of its raster edges. */
+static int dos_outer_clip(dos_outer_corner points[DOS_SPAN_CORNERS], int count)
+{
+    static const int bounds[] = {16383, -16384, -16384, 16383};
+    dos_outer_corner temp[DOS_SPAN_CORNERS];
+    for (int plane = 0; plane < 4 && count > 0; plane++) {
+        const int axis = plane / 2, edge = bounds[plane];
+        int n = 0;
+        for (int i = 0; i < count; i++) {
+            const dos_outer_corner *a = &points[(i + count - 1) % count], *b = &points[i];
+            const int a_in = edge < 0 ? a->screen[axis] >= edge : a->screen[axis] <= edge;
+            const int b_in = edge < 0 ? b->screen[axis] >= edge : b->screen[axis] <= edge;
+            if (a_in != b_in) {
+                if (n == DOS_SPAN_CORNERS) return 0;
+                temp[n++] = dos_outer_cross(a, b, axis, edge);
+            }
+            if (b_in) {
+                if (n == DOS_SPAN_CORNERS) return 0;
+                temp[n++] = *b;
+            }
+        }
+        count = n;
+        memcpy(points, temp, (size_t)count * sizeof *points);
+    }
+    return count;
+}
+
 static int dos_palette_spans(const wv *v0, int lev, int flat)
 {
     const float g = ((float)lev + 1.0f) / 16.0f;
@@ -739,7 +805,9 @@ static int dos_palette_spans(const wv *v0, int lev, int flat)
     const int ybase = vph - 1 + vpo_y;
     const int ymin = ybase - (G.vp[1] + G.vp[3] - 1);
     const int ymax = ybase - G.vp[1];
-    int V[20][2], CF[20], depth[20], I[18], cam[18][4];
+    int V[DOS_SPAN_CORNERS][2], CF[DOS_SPAN_CORNERS], depth[DOS_SPAN_CORNERS], I[18], cam[18][5];
+    dos_outer_corner wide[DOS_SPAN_CORNERS];
+    int outer_clip = 0;
     int n = 0, m = 0, t, top = 0, ybot, y, i, clipped = 0;
     float pa = 0, pb = 0, pc = 0;   /* NDC z = pa x + pb y + pc */
     if (s0 < 0 || !g_sb || !g_pal_ok) return 0;
@@ -752,6 +820,8 @@ static int dos_palette_spans(const wv *v0, int lev, int flat)
             dos_camera_point(w3, cam[n]);
             cam[n][3] = flat >= 0 ? flat * 65536 :
                         (int)floorf((dos_vf(b + c, 7) + dos_vf(b + c, 6) * (cockpit ? 1.0f : g)) * 65536.0f + 0.5f);
+            cam[n][4] = flat >= 0 ? flat * 65536 :
+                        (int)floorf((dos_vf(b + c, 7) + dos_vf(b + c, 6)) * 65536.0f + 0.5f);
             if (use_dos_plane) {
                 if (cam[n][2] < near_depth) clipped = 1;
             } else {
@@ -779,21 +849,38 @@ static int dos_palette_spans(const wv *v0, int lev, int flat)
             for (int axis = 0; axis < 2; axis++)
                 point[axis] = lo[axis] + (int)(((int64_t)hi[axis] - lo[axis]) * step / span);
             dos_screen_point(point, V[m]);
+            memcpy(wide[m].camera, point, sizeof wide[m].camera);
+            memcpy(wide[m].screen, V[m], sizeof wide[m].screen);
+            wide[m].raw_colour = lo[4] + (int)(((int64_t)hi[4] - lo[4]) * step / span);
             depth[m] = near_depth;
             CF[m++] = lo[3] + (int)(((int64_t)hi[3] - lo[3]) * step / span);
         }
         if (i < n && !b_behind) {
             if (m >= 20) return 0;
             dos_screen_point(b, V[m]);
+            memcpy(wide[m].camera, b, sizeof wide[m].camera);
+            memcpy(wide[m].screen, V[m], sizeof wide[m].screen);
+            wide[m].raw_colour = b[4];
             depth[m] = b[2];
             CF[m++] = b[3];
+        }
+    }
+    for (i = 0; use_dos_plane && i < m; i++)
+        if (V[i][0] < -16384 || V[i][0] > 16383 || V[i][1] < -16384 || V[i][1] > 16383) outer_clip = 1;
+    if (outer_clip) {
+        m = dos_outer_clip(wide, m);
+        clipped = 1;
+        for (i = 0; i < m; i++) {
+            memcpy(V[i], wide[i].screen, sizeof V[i]);
+            depth[i] = wide[i].camera[2];
+            CF[i] = cockpit || flat >= 0 ? wide[i].raw_colour : dos_shade_corner(wide[i].raw_colour, lev);
         }
     }
     if (m < 3) {
         g_lastpoly = s0;
         return 1;
     }
-    if (cockpit && flat < 0) for (i = 0; i < m; i++) CF[i] = dos_shade_cockpit_corner(CF[i], lev);
+    if (cockpit && flat < 0) for (i = 0; i < m; i++) CF[i] = dos_shade_corner(CF[i], lev);
     ybot = V[0][1];
     for (i = 1; i < m; i++) {
         if (V[i][1] <= V[top][1]) top = i;
@@ -813,7 +900,7 @@ static int dos_palette_spans(const wv *v0, int lev, int flat)
         for (i = 0; i < m; i++) if (depth[i] > key) key = depth[i];
         pc = G.F.u_dos_depth[0] + G.F.u_dos_depth[1] / (float)key;
     } else {   /* the depth plane from the vertex stage's corners */
-        float X[20], Y[20], Z[20], best = 0;
+        float X[DOS_SPAN_CORNERS], Y[DOS_SPAN_CORNERS], Z[DOS_SPAN_CORNERS], best = 0;
         int n = 0, a, b, c;
         if (clipped) {
             for (i = 0; i < m; i++) {

@@ -9849,7 +9849,9 @@ def dos_opening_surface_raster(c):
         ('CINDSCN1', '1', '640x480', ((356, 275, (8, 12, 12)), (267, 275, (12, 16, 20)))),
         # The grid stays at its authored height and the arena can cover its lines.
         ('CIN2SCN1', '1', '640x480', ((52, 283, (0, 0, 0)), (61, 302, (32, 60, 170)),
-                                    (206, 315, (56, 40, 40)), (142, 413, (56, 40, 40)))),
+                                    (206, 315, (56, 40, 40)), (142, 413, (56, 40, 40)),
+                                    # The near roof extends past the DOS rasterizer's screen coordinate range.
+                                    (57, 80, (69, 48, 73)), (29, 45, (56, 40, 60)))),
         ('TEALSCN1', '0', '640x480', ((217, 232, (255, 203, 130)), (195, 224, (219, 105, 40)))),
         # Grey's negative fog distance brightens the terrain at each depth.
         ('GREYSCN1', '0', '640x480', ((96, 51, (93, 154, 146)), (491, 161, (81, 138, 134)),

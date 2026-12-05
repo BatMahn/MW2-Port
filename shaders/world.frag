@@ -143,6 +143,15 @@ bool dos_flat_covered() {
   return pixel.x >= min(left, right) && pixel.x <= max(left, right);
 }
 
+ivec2 dos_span_corner(int i) {
+  ivec4 packed;
+  if (i < 6) packed = v_dos_corners[i >> 1];
+  else if (i < 8) packed = v_texture_corner7;
+  else if (i < 10) packed = v_sphere_bits;
+  else packed = ivec4(v_dos_extra.xyz, v_rank_values.y);
+  return (i & 1) == 0 ? packed.xy : packed.zw;
+}
+
 vec3 dos_palette_spans(float lev, float flat_index) {
   float g = (lev + 1.0) / 16.0, px = floor(glFragCoord.x), py = floor(glFragCoord.y);
   // Long scenery faces use clipped hardware coverage. Perspective-correct
@@ -158,9 +167,11 @@ vec3 dos_palette_spans(float lev, float flat_index) {
     if (v_cockpit_count > 0) {
       m = v_cockpit_count;
       for (int i = 0; i < m; i++) {
-        int xy = v_dos_corners[i >> 1][(i & 1) * 2];
-        V[i] = ivec2(bitfieldExtract(xy, 0, 16), xy >> 16);
-        CF[i] = v_dos_corners[i >> 1][(i & 1) * 2 + 1];
+        ivec2 corner = dos_span_corner(i);
+        V[i] = ivec2(bitfieldExtract(corner.x, 0, 16), corner.x >> 16);
+        int colour = corner.y;
+        CF[i] = v_dos_extra.w != 0 && colour >= 0x300000
+              ? (colour & ~0xfffff) + ((colour & 0xf0000) >> 4) * (int(lev) + 1) : colour;
       }
     } else {
       vec4 P[18]; float C[18]; int I[18]; int n = 0, s = v_texsel - 1;

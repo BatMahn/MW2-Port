@@ -29,6 +29,120 @@ VLOC(13) flat out ivec4 v_dos_corners[3];
 #define DOS_TEXTURE_VERTEX
 #include "dos_texture.glsl"
 
+// The projected screen clip to the 16.16 span rasterizer's range (0x3d380).
+const int DOS_OUTER_CORNERS = 24;
+// Seven authored corners can gain one near-plane and four screen-plane corners.
+const int DOS_PACKED_OUTER_CORNERS = 12;
+struct dos_outer_corner { ivec3 camera; ivec2 screen; int colour; };
+
+uvec2 dos_signed_word(uvec2 word, bool neg) {
+  if (!neg) return word;
+  return uvec2(~word.x + 1u, ~word.y + uint(word.x == 0u));
+}
+uvec2 dos_signed_product(int a, int b) {
+  return dos_signed_word(dos_product(uint(abs(a)), uint(abs(b))), (a < 0) != (b < 0));
+}
+int dos_div_signed_word(uvec2 value, int divisor) {
+  bool negative = (value.y & 0x80000000u) != 0u;
+  int q = int(dos_word_div(dos_signed_word(value, negative), uint(abs(divisor))));
+  return negative != (divisor < 0) ? -q : q;
+}
+int dos_shift_signed_product(int a, int b, int shift) {
+  uvec2 value = dos_signed_product(a, b);
+  return int((value.x >> shift) | (value.y << (32 - shift)));
+}
+int dos_outer_lerp(int a, int b, int x, int y, int at) {
+  // Unlike near-plane interpolation, start from the greater coordinate.
+  if (x == y) return (a + b) >> 1;
+  int high = x > y ? x : y, low = x > y ? y : x;
+  int from = x > y ? a : b, to = x > y ? b : a;
+  return from + dos_div_signed_word(dos_signed_product(to - from, high - at), high - low);
+}
+
+dos_outer_corner dos_outer_cross(dos_outer_corner a, dos_outer_corner b, int axis, int edge) {
+  if (a.camera.z > b.camera.z) { dos_outer_corner tmp = a; a = b; b = tmp; }
+  ivec2 centre = ivec2(u_vp) / 2;
+  int other = 1 - axis;
+  int dx = b.camera[axis] - a.camera[axis], dz = b.camera.z - a.camera.z;
+  int side = axis == 0 ? edge - centre.x : centre.y - edge;
+  int den = dos_shift_signed_product(side * 4, dz, u_dos_ps[axis]) - dx;
+  int depth = den == 0 ? a.camera.z : dos_div_signed_word(
+    dos_word_sub(dos_signed_product(a.camera[axis], dz), dos_signed_product(a.camera.z, dx)), den);
+  ivec2 pixel;
+  pixel[axis] = edge;
+  pixel[other] = dos_outer_lerp(a.screen[other], b.screen[other], a.screen[axis], b.screen[axis], edge);
+  ivec3 cam = ivec3(dos_shift_signed_product((pixel.x - centre.x) * 4, depth, u_dos_ps.x),
+                    dos_shift_signed_product((centre.y - pixel.y) * 4, depth, u_dos_ps.y), depth);
+  int k = abs(dx) > abs(b.camera[other] - a.camera[other]) ? axis : other;
+  return dos_outer_corner(cam, pixel, dos_outer_lerp(a.colour, b.colour, a.camera[k], b.camera[k], cam[k]));
+}
+int dos_outer_clip(inout dos_outer_corner points[DOS_OUTER_CORNERS], int count) {
+  const int bounds[4] = int[4](16383, -16384, -16384, 16383);
+  dos_outer_corner tmp[DOS_OUTER_CORNERS];
+  for (int plane = 0; plane < 4 && count > 0; plane++) {
+    int axis = plane >> 1, edge = bounds[plane], n = 0;
+    dos_outer_corner a = points[count - 1];
+    bool a_in = edge < 0 ? a.screen[axis] >= edge : a.screen[axis] <= edge;
+    for (int i = 0; i < count; i++) {
+      dos_outer_corner b = points[i];
+      bool b_in = edge < 0 ? b.screen[axis] >= edge : b.screen[axis] <= edge;
+      if (a_in != b_in) {
+        if (n >= DOS_OUTER_CORNERS) return 0;
+        tmp[n++] = dos_outer_cross(a, b, axis, edge);
+      }
+      if (b_in) {
+        if (n >= DOS_OUTER_CORNERS) return 0;
+        tmp[n++] = b;
+      }
+      a = b;
+      a_in = b_in;
+    }
+    count = n;
+    for (int i = 0; i < n; i++) points[i] = tmp[i];
+  }
+  return count;
+}
+
+
+bool dos_outer_screen(ivec2 p) {
+  return any(lessThan(p, ivec2(-16384))) || any(greaterThan(p, ivec2(16383)));
+}
+
+int dos_pack_outer(in ivec3 cam[18], in int raw_colour[18], int count, int near, out ivec4 packed_corners[6]) {
+  dos_outer_corner points[DOS_OUTER_CORNERS];
+  int m = 0;
+  bool needs_clip = false;
+  for (int i = 0; i <= count && m < 19; i++) {
+    int cur = i == count ? 0 : i, prev = i == 0 ? count - 1 : i - 1;
+    bool a_behind = cam[prev].z < near, b_behind = cam[cur].z < near;
+    if (i > 0 && a_behind != b_behind) {
+      int lo = a_behind ? prev : cur, hi = a_behind ? cur : prev;
+      ivec3 camera = dos_clip_point(cam[lo], cam[hi], near);
+      ivec2 pixel = dos_screen_point(camera);
+      int colour = dos_plane_lerp(raw_colour[lo], raw_colour[hi], near - cam[lo].z, cam[hi].z - cam[lo].z);
+      points[m++] = dos_outer_corner(camera, pixel, colour);
+      needs_clip = needs_clip || dos_outer_screen(pixel);
+    }
+    if (i < count && !b_behind) {
+      ivec2 pixel = dos_screen_point(cam[cur]);
+      points[m++] = dos_outer_corner(cam[cur], pixel, raw_colour[cur]);
+      needs_clip = needs_clip || dos_outer_screen(pixel);
+    }
+  }
+  if (!needs_clip || m < 3) return 0;
+  m = dos_outer_clip(points, m);
+  if (m < 3 || m > DOS_PACKED_OUTER_CORNERS) return 0;
+  for (int i = 0; i < 6; i++) packed_corners[i] = ivec4(0);
+  for (int i = 0; i < m; i++) {
+    ivec2 pixel = points[i].screen;
+    int xy = int((uint(pixel.x) & 0xffffu) | (uint(pixel.y) << 16));
+    packed_corners[i >> 1][(i & 1) * 2] = xy;
+    packed_corners[i >> 1][(i & 1) * 2 + 1] = points[i].colour;
+  }
+  return m;
+}
+
+
 uvec2 dos_light_product(int x, int y) {
   uvec2 product = dos_product(uint(abs(x)), uint(abs(y)));
   if ((x < 0) != (y < 0)) {
@@ -247,11 +361,15 @@ void main() {
                     u_shadow == 0 && u_wire.a == 0.0 && span_kind <= 1 && span_selector > 0.5 && (a_texsel > 0.5 || texture_off) &&
                     (u_vp == vec2(320, 200) || u_vp == vec2(640, 480) || u_vp == vec2(1024, 768));
   ivec3 flat_rows = ivec3(0, 32767, -32768);
+  bool packed_outer = false;
+  ivec4 outer_corners[6];
   if (u_dos != 0 && !native_pit && (span_kind == 3 || exact_flat) && span_selector > 0.5 && e < 256) {
     int s = int(span_selector + 0.5) - 1, rel = vertex_id - s, t = rel / 3, cn = rel - 3 * t;
     vec2 Q[20]; int n = 0; bool ok = true, packed = true; vec2 h = 0.5 * u_vp;
     ivec3 cam[18];
     int raw_colour[18];
+    bool detect_outer = u_dos == 1 && pit == 0 && span_kind == 3 && near_plane > 0;
+    bool maybe_outer = false;
     for (int k = 0; k < 16; k++) {
       int b = s + 3 * k;
       for (int c = (k == 0 ? 0 : 1); c < 3; c++) {
@@ -259,18 +377,29 @@ void main() {
         vec4 wp = vec4(dos_vpos(b + c), 1.0);
         ivec3 pcam = dos_camera_point(wp.xyz);
         cam[n] = pcam;
-        if (exact_pit) raw_colour[n] = int((dos_vf(b + c, 6) + dos_vf(b + c, 7)) * 65536.0 + 0.5);
+        if (exact_pit || detect_outer) raw_colour[n] = int((dos_vf(b + c, 6) + dos_vf(b + c, 7)) * 65536.0 + 0.5);
         vec4 q = u_mvp * wp;
         bool behind = near_plane > 0 ? pcam.z < near_plane : q.z + q.w < 0.0 || q.w <= 0.0;
-        if (behind) ok = false;
-        else {
+        if (behind) {
+          ok = false;
+          maybe_outer = maybe_outer || detect_outer;
+        } else {
           ivec2 sp = dos_screen_point(pcam);
+          if (detect_outer && dos_outer_screen(sp)) maybe_outer = true;
           Q[n] = vec2(float(sp.x) + 0.5, u_vp.y - float(sp.y) - 0.5) - h;
           if (exact_flat && packed) packed = dos_pack_flat_corner(sp, n, flat_rows);
         }
         n++;
       }
       if (((int(dos_vf(b, 12) + 0.5) % 32 / 3) & 2) != 0) break;
+    }
+    if (maybe_outer && n >= 3) {
+      int clipped_count = dos_pack_outer(cam, raw_colour, n, near_plane, outer_corners);
+      if (clipped_count > 0) {
+        packed_outer = true;
+        v_cockpit_count = clipped_count;
+        for (int i = 0; i < 3; i++) v_dos_corners[i] = outer_corners[i];
+      }
     }
     int j = cn == 0 ? 0 : t + cn;
     if (exact_pit || (!ok && near_plane > 0)) {
@@ -470,7 +599,14 @@ void main() {
   v_cockpit_count = 0;
 #endif
 #if DOS_LOOK
-  v_dos_extra = ivec4(exact_flat ? flat_rows : floatBitsToInt(a_tic.rgb), 0);
+  v_dos_extra = ivec4(exact_flat ? flat_rows : floatBitsToInt(a_tic.rgb), int(packed_outer));
+  if (packed_outer) {
+    // Gouraud spans can reuse the varyings reserved for textured polygons.
+    v_texture_corner7 = outer_corners[3];
+    v_sphere_bits = outer_corners[4];
+    v_dos_extra.xyz = outer_corners[5].xyz;
+    v_rank_values.y = outer_corners[5].w;
+  }
 #else
   v_tic = a_tic.rgb;
 #endif
