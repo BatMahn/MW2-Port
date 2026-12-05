@@ -6956,7 +6956,7 @@ static int dos_scenery_level(const scenery_faces *models, int count, int32_t dep
     return selected;
 }
 
-int msim_dos_moving_lod(const mech3d_part *part, const msim_camera *camera)
+int msim_dos_model_lod(const mech3d_part *part, const msim_camera *camera)
 {
     if (part->model.extended || part->model.object_count < 2 || !part->dos_sphere[3] ||
         wtb_dos_lod_distance(part->model.objects) <= 0) return 0;
@@ -7015,18 +7015,29 @@ static void dos_prepare_scenery(msim *s, const msim_camera *camera)
 
 /* The renderer keeps a static world mesh, so only rebuild it when a
  * visible object's depth crosses a detail threshold. */
-int msim_scenery_draw_lods(const msim *s, mech3d *world)
+int msim_scenery_draw_lods(const msim *s, mech3d *world, const msim_camera *camera)
 {
     const terrain_t *t = (const terrain_t *)s->terrain;
     int changed = 0;
-    if (s->world != world || !t || !t->dos_scenery) return 0;
-    for (int i = 0; i < t->nco; i++) {
-        const cobj_t *c = &t->co[i];
-        const int model = t->dos_scenery[c->part].model;
-        if (!c->lod_count || !model) continue;
-        mech3d_part *p = &world->parts[c->part];
-        if (model > p->model.object_count || p->dos_draw_object == model - 1) continue;
-        p->dos_draw_object = model - 1;
+    if (s->world != world || !t) return 0;
+    if (t->dos_scenery) {
+        for (int i = 0; i < t->nco; i++) {
+            const cobj_t *c = &t->co[i];
+            const int model = t->dos_scenery[c->part].model;
+            if (!c->lod_count || !model) continue;
+            mech3d_part *p = &world->parts[c->part];
+            if (model > p->model.object_count || p->dos_draw_object == model - 1) continue;
+            p->dos_draw_object = model - 1;
+            changed = 1;
+        }
+    }
+    for (int i = 0; i < world->part_count; i++) {
+        mech3d_part *part = &world->parts[i];
+        if (part->moving || part->hidden || !part->dos_sphere[3] ||
+            (part->coll >= 0 && part->coll <= 9 && part->coll != 4)) continue;
+        const int model = msim_dos_model_lod(part, camera);
+        if (part->dos_draw_object == model) continue;
+        part->dos_draw_object = model;
         changed = 1;
     }
     return changed;
