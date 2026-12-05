@@ -16,6 +16,7 @@
 - Use the authored affiliation for DOS scenery and vehicles that have a structure record. The Falcon gunships in Bronze Anvil now wear their original camouflage colours.
 - Calculate DOS cockpit lighting from the original model normals and their fixed-point rotation. This restores the cockpit shades in Falcon Cadet Training, Jills and Taupe.
 - Match DOS rounding when clipping texture coordinates at the viewport edge. Transparent texture details at the top of Aqua and Pink now sample the original pixels.
+- Draw DOS perspective textures with the original scanline edge timing. Vulkan now uses those spans for scenery outside the Object and Terrain texture controls, restoring texture details in Aqua, Cyan and Wolf Cadet Training.
 
 ## v2.44 (2026-12-04)
 
