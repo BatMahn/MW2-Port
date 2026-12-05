@@ -11000,6 +11000,10 @@ int main(int argc, char **argv)
                     if (!(ed_light || mw2_development_env("MW2_FXLIGHT")) || mw2_development_env("MW2_NO_FXLIGHT")) bi = -1;
                 }
                 v.point_light = bi >= 0;
+                if (g_tex_kind == 3) {
+                    memcpy(v.dos_lpos, g_dos_lite, sizeof v.dos_lpos);
+                    if (g_sim_ok && !v.point_light) world3d_paths_light(g_sim.paths, v.dos_lpos);
+                }
                 if (bi >= 0) {
                     int lvl = g_lite_level - 10;
                     if (lvl < 0 || lvl > 255) lvl = 64;

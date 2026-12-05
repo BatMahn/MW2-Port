@@ -23,6 +23,7 @@
 - Select the original DOS detail level for decorative scenery and keep vehicle attachments at their authored depths in the DOS draw list. This restores the terrain overlaps and texture detail in Bronze Anvil.
 - Restore the DOS objective and mission result text when speech is unavailable. Muted radio messages appear in their original order, and the exit prompt preserves the first objective message.
 - Apply DOS shade levels after near-plane clipping so the terrain keeps the original palette bands in Pyre Light.
+- Move the DOS scene light with the object assigned by the mission. This restores the changing cockpit shades in Teal.
 
 ## v2.44 (2026-12-04)
 
