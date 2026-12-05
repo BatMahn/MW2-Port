@@ -1703,7 +1703,8 @@ typedef struct {
     int      object_order, authored_order;
     float    due, start;
     int      path;
-    wp_filt  pos[3], ang[3];      /* x y z; pitch yaw roll */
+    wp_filt  pos[3], ang[3];
+    int32_t  dos_path_angle[3];   /* the path controller's current 16.16 angles */      /* x y z; pitch yaw roll */
     float    k[4], last;          /* type 0: degrees (pitch, yaw, roll) per k[3] ticks; type 2: yaw deg / s, cm / s, the
                                    * circling angle, on; last = the previous run (ticks) */
     uint16_t frames[16];          /* type 1: the colour words (index << 4) */
@@ -1804,6 +1805,7 @@ static void wp_reset(wp_task *t, const bwd_path *ph, float now)
         t->pos[k].last = t->ang[k].last = now;
         t->pos[k].target = t->pos[k].cur = ph->pt[0].p[k];
         t->ang[k].target = t->ang[k].cur = 0;
+        t->dos_path_angle[k] = 0;
     }
 }
 
@@ -1856,6 +1858,36 @@ static float wp_heading(float dx, float dz)
 }
 float mech3d_heading(float dx, float dz) { return wp_heading(dx, dz); }
 
+/* MW2.EXE 0x1bf60 sets the direction in 16.16 and 0x49c20 advances each
+ * angle along its shortest arc before building the node's matrix. */
+static void wp_dos_path_rotation(wp_task *t, const bwd_path_point *c, const bwd_path_point *nx,
+                                 float now, float rotation[9])
+{
+    const int32_t turn = 360 * 65536;
+    int32_t target[3] = {(int32_t)((uint32_t)c->pitch << 16),
+                         (int32_t)((uint32_t)c->yaw << 16),
+                         (int32_t)((uint32_t)c->roll << 16)};
+    if (t->rotate) {
+        const int32_t dx = (int32_t)((int64_t)nx->p[0] - (int64_t)c->p[0]);
+        const int32_t dy = (int32_t)((int64_t)nx->p[1] - (int64_t)c->p[1]);
+        const int32_t dz = (int32_t)((int64_t)nx->p[2] - (int64_t)c->p[2]);
+        target[0] = (int32_t)((uint32_t)target[0] - (uint32_t)dos_asin((int32_t)((uint32_t)dy << 13)));
+        target[1] = (int32_t)((uint32_t)target[1] + (uint32_t)dos_atan2(dx, dz));
+    }
+    for (int i = 0; i < 3; i++) {
+        const int32_t current = t->dos_path_angle[i];
+        int32_t delta = (int32_t)((uint32_t)target[i] - (uint32_t)current) % turn;
+        if (delta > turn / 2) delta -= turn;
+        else if (delta < -turn / 2) delta += turn;
+        const int elapsed = (int)(now - t->ang[i].last);
+        const int32_t next = dos_drive_servo(current, current + delta, elapsed, 54);
+        t->dos_path_angle[i] = (next == current + delta ? target[i] : next) % turn;
+        t->ang[i].last = now;
+    }
+    const dos_matrix pose = dos_matrix_rotation(t->dos_path_angle[0], t->dos_path_angle[1], t->dos_path_angle[2]);
+    for (int i = 0; i < 9; i++) rotation[i] = (float)pose.r[i] / 536870912.0f;
+}
+
 /* one run of the task (0x1000ee10 mode 1); 0 = the task ends */
 static int wp_run(world3d_paths *P, wp_task *t, float now)
 {
@@ -1904,9 +1936,15 @@ static int wp_run(world3d_paths *P, wp_task *t, float now)
             v[k] = wp_filter(&t->pos[k], now, 0);
         }
     }
-    a[1] = c->yaw;
-    a[0] = c->pitch;
-    a[2] = c->roll;
+    wp_xf *local = &r->local[t->node];
+    memcpy(local->t, v, sizeof v);
+    if (mech3d_dos_hips) {
+        wp_dos_path_rotation(t, c, nx, now, local->R);
+        return 1;
+    }
+    a[1] = (float)c->yaw;
+    a[0] = (float)c->pitch;
+    a[2] = (float)c->roll;
     if (t->rotate) {
         float s = (nx->p[1] - c->p[1]) / 65536.0f;          /* asin of dy x 2^-16 (0x102471fc), as the engine */
         a[1] += wp_heading(nx->p[0] - c->p[0], nx->p[2] - c->p[2]);
@@ -1915,8 +1953,7 @@ static int wp_run(world3d_paths *P, wp_task *t, float now)
         a[0] -= asinf(s) * 57.29578f;
     }
     for (k = 0; k < 3; k++) { wp_aim(&t->ang[k], a[k]); a[k] = wp_filter(&t->ang[k], now, 1); }
-    memcpy(r->local[t->node].t, v, sizeof v);
-    wp_pyr(r->local[t->node].R, a[0], a[1], a[2]);
+    wp_pyr(local->R, a[0], a[1], a[2]);
     return 1;
 }
 

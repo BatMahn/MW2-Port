@@ -86,7 +86,7 @@ int bwd_ptbl_decode(const bwd_chunk *c, bwd_path *out)
         const uint8_t *p = c->data + 64 + i * 28;
         bwd_path_point *q = &out->pt[i];
         q->p[0] = (float)(int32_t)rd32(p); q->p[1] = (float)(int32_t)rd32(p + 4); q->p[2] = (float)(int32_t)rd32(p + 8);
-        q->pitch = (float)(int32_t)rd32(p + 12); q->yaw = (float)(int32_t)rd32(p + 16); q->roll = (float)(int32_t)rd32(p + 20);
+        q->pitch = (int32_t)rd32(p + 12); q->yaw = (int32_t)rd32(p + 16); q->roll = (int32_t)rd32(p + 20);
         q->ticks = (int32_t)rd32(p + 24);
     }
     return 0;

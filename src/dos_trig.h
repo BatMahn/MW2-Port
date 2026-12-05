@@ -130,6 +130,15 @@ sign:
     return r;
 }
 
+/* DOS 0x49b80. The division toward zero leaves the last few 16.16 units in the servo when it settles. */
+static inline int32_t dos_drive_servo(int32_t value, int32_t target, int elapsed, int tau)
+{
+    int32_t diff = (int32_t)((uint32_t)target - (uint32_t)value);
+    int32_t step = (int32_t)((uint32_t)diff * (uint32_t)elapsed) / tau;
+    if ((diff < 0 && step <= diff) || (diff >= 0 && step >= diff)) return target;
+    return (int32_t)((uint32_t)value + (uint32_t)step);
+}
+
 /* 0x2ab60 divides the dominant horizontal component by its projected
  * angle, then divides the horizontal length by the pitch cosine. */
 static inline int32_t dos_level_distance(int32_t dx, int32_t dz)

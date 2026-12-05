@@ -1220,9 +1220,21 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                         }
                         if (part->has_rot) {
                             const float *R = part->rot;
-                            f[0] = R[0] * vx + R[1] * vy + R[2] * vz + (float)part->pos[0];
-                            f[1] = R[3] * vx + R[4] * vy + R[5] * vz + (float)world_y;
-                            f[2] = -(R[6] * vx + R[7] * vy + R[8] * vz + (float)part->pos[2]);
+                            if (r->dos && part->node < 0 && !model->extended) {
+                                /* DOS rounds the rotated scenery vertex before adding the world origin. */
+                                const int32_t origin[3] = {part->pos[0], world_y, part->pos[2]};
+                                for (int axis = 0; axis < 3; axis++) {
+                                    const float *row = R + 3 * axis;
+                                    const double cm = floor((double)row[0] * vx + (double)row[1] * vy +
+                                                            (double)row[2] * vz + 0.5);
+                                    f[axis] = (float)(cm + origin[axis]);
+                                }
+                                f[2] = -f[2];
+                            } else {
+                                f[0] = R[0] * vx + R[1] * vy + R[2] * vz + (float)part->pos[0];
+                                f[1] = R[3] * vx + R[4] * vy + R[5] * vz + (float)world_y;
+                                f[2] = -(R[6] * vx + R[7] * vy + R[8] * vz + (float)part->pos[2]);
+                            }
                             f[3] = R[0] * nx + R[1] * ny + R[2] * nz;
                             f[4] = R[3] * nx + R[4] * ny + R[5] * nz;
                             f[5] = -(R[6] * nx + R[7] * ny + R[8] * nz);

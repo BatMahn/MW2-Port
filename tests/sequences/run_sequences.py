@@ -9871,6 +9871,8 @@ def dos_opening_surface_raster(c):
     tick = 812
     frames = ' '.join(map(str, range(168, tick + 43, 14)))
     cases = (
+        # The departing DropShip banks using the original path controller.
+        ('YELLSCN1', '0', '640x480', ((100, 49, (48, 48, 48)), (113, 36, (52, 56, 56)))),
         ('JENNSCN1', '0', '640x480', ((615, 86, (4, 4, 8)), (616, 332, (4, 4, 8)), (305, 245, (0, 0, 0)))),
         ('PLUMSCN1', '1', '640x480', ((466, 258, (40, 44, 8)), (413, 246, (40, 32, 8)))),
         ('CINDSCN1', '1', '640x480', ((356, 275, (8, 12, 12)), (267, 275, (12, 16, 20)))),
