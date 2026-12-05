@@ -178,7 +178,8 @@ static void vertex_stage(int vid, int i, wv *o, dos_polygon_depth_cache *depth)
             int tri = vid / 3;
             if (tri < depth->first_tri || tri >= depth->end_tri) {
                 int t = tri, k, c;
-                const int mode = ((int)(a[8] * 16.0f)) & (DOS_DEPTH_AVERAGE | DOS_DEPTH_NEAREST);
+                const int mode = G.D.u_dos_depth_mode >= 0 ? G.D.u_dos_depth_mode :
+                                 (int)(a[8] * 16.0f) & (DOS_DEPTH_AVERAGE | DOS_DEPTH_NEAREST);
                 int corners = 0;
                 int64_t total = 0;
                 float nearest = 1e9f, farthest = -1e9f, w3[3];

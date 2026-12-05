@@ -9873,7 +9873,8 @@ def dos_opening_surface_raster(c):
         ('GREYSCN1', '0', '640x480', ((96, 51, (93, 154, 146)), (491, 161, (81, 138, 134)),
                                     (629, 222, (40, 77, 77)), (219, 110, (8, 8, 8)))),
         ('MAROSCN1', '0', '640x480', ((616, 93, (8, 8, 8)), (78, 58, (12, 16, 16)), (620, 303, (4, 4, 4)),
-                                    (256, 123, (32, 85, 93)), (268, 200, (16, 16, 16)))),
+                                    (256, 123, (32, 85, 93)), (268, 200, (16, 16, 16)),
+                                    (277, 132, (32, 85, 97)))),
         # DOS suspends the world range limit for the detached sky tree.
         ('TAN_SCN1', '1', '640x480', ((156, 229, (44, 36, 28)), (238, 237, (32, 32, 24)),
                                     # Fixed-point cockpit placement preserves stipple phase across the strut.
@@ -9881,7 +9882,9 @@ def dos_opening_surface_raster(c):
                                     # Rotate the normalized model normal into the cockpit pose.
                                     (253, 80, (40, 52, 52)))),
         ('KIM_SCN1', '0', '640x480', ((434, 359, (56, 40, 40)), (553, 392, (4, 4, 8)))),
-        ('BLONSCN1', '1', '640x480', ((18, 101, (32, 85, 93)), (38, 213, (0, 0, 0)))),
+        ('BLONSCN1', '1', '640x480', ((18, 101, (32, 85, 93)), (38, 213, (0, 0, 0)), (2, 78, (32, 85, 93)))),
+        # The cockpit reuses the current scene's average-depth sort mode.
+        ('FUCHSCN1', '1', '640x480', ((224, 37, (28, 36, 44)), (155, 431, (36, 44, 56)))),
         # Gold detaches the pedestal, which leaves the sidewalk outside the range exception.
         ('GOLDSCN1', '0', '640x480', ((196, 242, (0, 0, 0)), (288, 242, (12, 16, 12)))),
         # This dome is in the terrain list and still uses the normal limit.
