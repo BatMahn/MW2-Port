@@ -21,6 +21,7 @@
 - Preserve the original DOS wall geometry and clip its shaded spans at the viewport. This restores wall edges and colours in Scorching Sand and the other Wolf Trials.
 - Use the original DOS world draw order and scrub bitmap spans on OpenGL. Running lights, overlapping terrain and sprites now take their original places in the sort.
 - Select the original DOS detail level for decorative scenery and keep vehicle attachments at their authored depths in the DOS draw list. This restores the terrain overlaps and texture detail in Bronze Anvil.
+- Restore the DOS objective and mission result text when speech is unavailable. Muted radio messages appear in their original order, and the exit prompt preserves the first objective message.
 
 ## v2.44 (2026-12-04)
 

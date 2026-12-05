@@ -179,7 +179,7 @@ typedef struct {
     int          fx_refused;      /* set by on_effect when the effect pool refused the effect (0x10045d00: a neighbour of the
                                   * type within 5 m, or no free slot) - then neither the effect nor its chunks */
     void       (*on_sound)(void *user, int sound, const float pos[3]);   /* a positional sound at pos (footsteps ...); -1 = the collision clang; pos NULL = a cockpit sound at volume 0x32 */
-    void       (*on_radio)(void *user, const char *sound);   /* a mission radio message (SNDS name), voice channel */
+    void       (*on_radio)(void *user, const char *sound, const char *text);   /* mission radio and optional DOS text fallback */
     /* the player's death sequence starts (controller case 4's first run, 0x1001a180: 0x1001be40 the death explosion), just
      * before its explosion: the front end moves the camera then, as the engine's player input 0x1001adf0 (state 4:
      * 0x1002df20, camera mode 1) runs before the unit updates in each frame (0x1000908e / 0x10009093) - unless the

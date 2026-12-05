@@ -407,11 +407,21 @@ static void cb_finished(void *u, int t, int i, int ok)
             break;
         }
     }
-    /* engine 0x10009d60: only the player's star (table 0), once per node index (announce flags 0x10208040). (Its
-     * "%s successful" / "%s failed" text goes to 0x100086d0, which appends it to a log file - not the screen.)
-     * Nothing is queued once the end sequence has flushed the radio (0x10031640 sets DAT_1024f6c4) */
+    /* Announce each player objective once before the end-of-mission radio flush.
+     * DOS 0x16400 supplies the visible objective's text to the spoken message.
+     * The 3D engine sends that text to its log at 0x100086d0. */
     if (t == 0 && !s->logic.announced[i] && !s->logic.silent && !(s->end_flush_at && s->now >= s->end_flush_at)) {
-        if (say[0] && strcmp(say, "NULL") != 0 && s->on_radio) { if (mw2_development_env("MW2_RADIO_TRACE")) fprintf(stderr, "radio node %d at %d ms\n", i, (int)s->now); s->on_radio(s->shot_user, say); }   /* TEST ONLY trace */
+        if (s->on_radio) {
+            char fallback[96] = {0};
+            if (msim_dos_int && s->logic.shown[t][i] && n->text[0])
+                snprintf(fallback, sizeof fallback, "%s %s.", n->text, ok ? "successful" : "failed");
+            const char *sound = say[0] && strcmp(say, "NULL") != 0 ? say : "";
+            if (*sound || fallback[0]) {
+                if (mw2_development_env("MW2_RADIO_TRACE"))
+                    fprintf(stderr, "radio node %d at %d ms\n", i, (int)s->now);
+                s->on_radio(s->shot_user, sound, fallback[0] ? fallback : NULL);
+            }
+        }
         s->logic.announced[i] = 1;
     }
     if (!s->log) return;
@@ -2819,7 +2829,11 @@ static void mission_status_step(msim *s, const mtbl_world *w)
              * exceeded - queued at priority 0x50, so it survives the flush */
             if (s->outcome && s->on_radio) {
                 const char *o = s->outcome == 2 ? s->logic.tables[0].win_sound : s->outcome == 3 ? s->logic.tables[0].lose_sound : "BET68";
-                if (o[0]) s->on_radio(s->shot_user, o);
+                if (msim_dos_int) {
+                    char text[52];
+                    snprintf(text, sizeof text, "%s.", msim_outcome_text(s));
+                    s->on_radio(s->shot_user, o, text);
+                } else if (o[0]) s->on_radio(s->shot_user, o, NULL);
             }
             /* "Press CTRL-Q to exit..." on the message bar: 0x1536 ticks at priority 100 (0x10002f20) */
             if (s->dos_end) s->dos_resolved_s = (s->logic.result_time[0] > 0 ? s->logic.result_time[0] : s->now) / 1000;   /* star +8 */
