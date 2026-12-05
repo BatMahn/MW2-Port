@@ -9922,6 +9922,18 @@ def dos_opening_surface_raster(c):
             sample = tuple(pixels[offset:offset + 3])
             c(sample == rgb, '%s matches the DOS surface at (%d, %d)' % (mission, x, y), str(sample))
 
+    # A Falcon Trial floor face exceeds the signed raster range during the glance.
+    run = c.run('_falcon_glance', secs=5, throttle=0, mech=None, mission='CINDSCN1', dos_look=True,
+                size='640x480', shots=[((tick - 21) / 182, 'floor')],
+                hold=[(616 / 182, 756 / 182, 'kp7')],
+                env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_RENDER': '640x480',
+                     'MW2_CLAN': '1', 'SDL_AUDIODRIVER': 'none'})
+    width, _, pixels = ppm(run.shots['floor'])
+    for x, y, expected in ((333, 259, (8, 12, 12)), (303, 262, (12, 16, 20)), (412, 278, (8, 12, 12))):
+        offset = (y * width + x) * 3
+        sample = tuple(pixels[offset:offset + 3])
+        c(sample == expected, f'Falcon Trial matches the DOS ground texture at ({x}, {y})', str(sample))
+
     with open(os.path.join(GTEST, 'MW2SND.CFG'), 'rb') as source:
         snd = bytearray(source.read())
     snd[0x18:0x1c] = bytes(4)
