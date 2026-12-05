@@ -9884,7 +9884,8 @@ def dos_opening_surface_raster(c):
         ('KIM_SCN1', '0', '640x480', ((434, 359, (56, 40, 40)), (553, 392, (4, 4, 8)))),
         ('BLONSCN1', '1', '640x480', ((18, 101, (32, 85, 93)), (38, 213, (0, 0, 0)), (2, 78, (32, 85, 93)))),
         # The cockpit reuses the current scene's average-depth sort mode.
-        ('FUCHSCN1', '1', '640x480', ((224, 37, (28, 36, 44)), (155, 431, (36, 44, 56)))),
+        ('FUCHSCN1', '1', '640x480', ((224, 37, (28, 36, 44)), (155, 431, (36, 44, 56)),
+                                    (90, 87, (0, 227, 0)))),
         # Gold detaches the pedestal, which leaves the sidewalk outside the range exception.
         ('GOLDSCN1', '0', '640x480', ((196, 242, (0, 0, 0)), (288, 242, (12, 16, 12)))),
         # This dome is in the terrain list and still uses the normal limit.

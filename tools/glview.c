@@ -467,6 +467,13 @@ static void px_ellipse(const hud_win *w, int cx, int cy, int a, int b, const flo
     } while (y >= 0);
 #undef PX4
 }
+
+static void radar_player_marker(float x, float y)
+{
+    if (g_hs_ruser.tex) hud_draw(g_hud, &g_hs_ruser, x, y, NULL);
+    else hud_rect(g_hud, x - 4.0f, y - 1.0f, 8.0f, 4.0f, HP(0xe));
+}
+
 /* a window's frame (0x10006450: four lines through its corners) */
 static void px_frame(const hud_win *w, const float *c)
 {
@@ -11773,7 +11780,7 @@ int main(int argc, char **argv)
                         hud_line(g_hud, px, py, px + dx2 * t2, py + dy2 * t2, 1.2f, g_satmap ? yellow : HP(1));
                     }
                 }
-                if (!g_satmap) { if (g_hs_ruser.tex) hud_draw(g_hud, &g_hs_ruser, px, py, NULL); else hud_rect(g_hud, px - 4.0f, py - 1.0f, 8.0f, 4.0f, green); }
+                if (g_tex_kind != 3 && !g_satmap) radar_player_marker(px, py);
                 {   /* blips (0x10003830): nav points (0x10003c10) RNP (RRNP once reached), the targeted one RTGTNP /
                      * RRTGTNP; then 0x10003960: every unit but the player with +0x14 & 0x1400 and none of 0x4816 - so not
                      * destroyed (2 / 4) and not powered down (0x10: shut down, resting / held by a node) - and every thing
@@ -11863,6 +11870,7 @@ int main(int argc, char **argv)
                         if (g_sim.now / 1000.0 >= last + 1.0) { last = g_sim.now / 1000.0; printf("RADAR t=%.1f units %d things %d\n", g_sim.now / 1000.0, nblip_u, nblip_t); }
                     }
                 }
+                if (g_tex_kind == 3 && !g_satmap) radar_player_marker(px, py);
                 /* the radar's order (0x10003790): the cone (0x10003d40), the blips, own marker and target (0x10003830), then
                  * the circle (+0x7c) and the label (0x10003e50) - DOSBox YELLSCN1 n: the ring's pixels over the nav's "+" */
                 if (pxr) {
