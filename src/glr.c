@@ -56,7 +56,7 @@ typedef struct {
 typedef struct {
     float corner[WTB_MAX_POLY_VERTS][3], normal[3];
     int first, part, polygon, sequence, scene_order;
-    uint16_t flags;
+    uint16_t flags, outline_colour;   /* outline palette index + 1, zero for a filled face */
     uint8_t count, flat;
 #if defined(MW2_RB_GL12)
     uint8_t texture_switch, gouraud;
@@ -174,7 +174,7 @@ struct glr {
     int    kl_n[GLR_LAYERS], kl_cap[GLR_LAYERS];
 };
 
-#define KL_F 15   /* an outline edge: two ends, RGB, part sphere, enhancement flag and palette index */
+#define KL_F 16   /* an outline edge: two ends, RGB, part sphere, enhancement flag, palette index and DOS priority */
 
 /* The program: shaders/world.vert and world.frag (the OpenGL 3.3 program's shaders, compiled offline for every backend
  * into src/rb_shaders.c; see scripts/gen_shaders.py). Its uniforms are r->F (rb_world_frame: the camera, lights, the
@@ -822,6 +822,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                         }
                         if (outline) {
                             dos_record_face(outline, part, pi, k, q->n, -1, part->dos_draw_flags);
+                            outline->outline_colour = (uint16_t)(ci + 1);
 #if !defined(MW2_RB_GL12)
                             memcpy(outline->sphere, psph, sizeof outline->sphere);
 #endif
@@ -838,12 +839,12 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                                 if (part->has_rot) {
                                     const float *R = part->rot;
                                     o3[0] = R[0] * x + R[1] * y + R[2] * z + (float)part->pos[0];
-                                    o3[1] = R[3] * x + R[4] * y + R[5] * z + (float)part->pos[1];
+                                    o3[1] = R[3] * x + R[4] * y + R[5] * z + (float)world_y;
                                     o3[2] = R[6] * x + R[7] * y + R[8] * z + (float)part->pos[2];
                                 } else {
                                     float cy = cosf(part->yaw * 3.14159265f / 180.0f), sy = sinf(part->yaw * 3.14159265f / 180.0f);
                                     o3[0] = cy * x + sy * z + (float)part->pos[0];
-                                    o3[1] = y + (float)part->pos[1];
+                                    o3[1] = y + (float)world_y;
                                     o3[2] = -sy * x + cy * z + (float)part->pos[2];
                                 }
                             }
@@ -856,6 +857,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                             memcpy(d + 9, psph, 4 * sizeof *d);   /* the part's sphere: the view-distance cull */
                             d[13] = (float)trial_grid;
                             d[14] = (float)ci;
+                            d[15] = li != GLR_SKY && outline && (outline->flags & 1);
                             r->kl_n[li]++;
                         }
                         if (outline) {
@@ -2196,19 +2198,19 @@ static int dos_submission_order(const void *a, const void *b)
     return xf->polygon - yf->polygon;
 }
 
-static void dos_face_key(glr_dos_queue_entry *item, const float eye[3], const int64_t rows[3][3],
-                         int w, int h, const int shifts[2], int near_depth, float far_depth)
+static int dos_face_key(glr_dos_queue_entry *item, const float eye[3], const int64_t rows[3][3],
+                         int w, int h, const int shifts[2], int near_depth, float far_depth, int (*projected)[2])
 {
     const glr_dos_face *f = item->face;
     const float facing = (f->corner[0][0] - eye[0]) * f->normal[0] +
                          (f->corner[0][1] - eye[1]) * f->normal[1] +
                          (f->corner[0][2] - eye[2]) * f->normal[2];
-    if (f->count > 1 && facing <= 0.0f) return;
+    if (f->count > 1 && facing <= 0.0f) return 0;
 #if !defined(MW2_RB_GL12)
     if ((f->sphere[3] > 0.0f || f->count == 1) && far_depth > 0.0f) {
         const float dx = f->sphere[0] - eye[0], dy = f->sphere[1] - eye[1], dz = f->sphere[2] - eye[2];
         const float limit = far_depth * 0.25f + f->sphere[3];
-        if (dx * dx + dy * dy + dz * dz > limit * limit) return;
+        if (dx * dx + dy * dy + dz * dz > limit * limit) return 0;
     }
 #endif
     const int64_t origin[3] = {(int64_t)floor(eye[0] + 0.5), (int64_t)floor(eye[1] + 0.5),
@@ -2226,7 +2228,7 @@ static void dos_face_key(glr_dos_queue_entry *item, const float eye[3], const in
         if (cam[i][2] < nearest) nearest = cam[i][2];
         if (cam[i][2] > farthest) farthest = cam[i][2];
     }
-    if (farthest < near_depth || (far_depth > 0.0f && (float)nearest > far_depth)) return;
+    if (farthest < near_depth || (far_depth > 0.0f && (float)nearest > far_depth)) return 0;
 
     int corners[2 * WTB_MAX_POLY_VERTS][3], count = 0;
     for (int i = 0; i <= f->count; i++) {
@@ -2244,7 +2246,7 @@ static void dos_face_key(glr_dos_queue_entry *item, const float eye[3], const in
             count++;
         }
     }
-    if (count == 0 || (f->count > 1 && count < 3)) return;
+    if (count == 0 || (f->count > 1 && count < 3)) return 0;
     int out = 15;
     int64_t depth_sum = 0;
     for (int i = 0; i < count; i++) {
@@ -2253,13 +2255,15 @@ static void dos_face_key(glr_dos_queue_entry *item, const float eye[3], const in
         /* The world rasterizer's centre at 0x3e022 also sets its clip flags. */
         const int y = h / 2 - dos_pq64(p[1], shifts[1], p[2]);
         out &= (x < 0 ? 1 : 0) | (x >= w ? 2 : 0) | (y < 0 ? 4 : 0) | (y >= h ? 8 : 0);
+        if (projected) { projected[i][0] = x; projected[i][1] = y; }
         depth_sum += p[2];
     }
-    if (out) return;
+    if (out) return 0;
     item->key = f->flags & DOS_DEPTH_AVERAGE ? (int)(depth_sum / count) :
                 f->flags & DOS_DEPTH_NEAREST ? (nearest < near_depth ? near_depth : nearest) : farthest;
     if (f->flags & 1) item->key |= 0x40000000;
     item->clipped = nearest < near_depth;
+    return count;
 }
 
 #if !defined(MW2_RB_GL12)
@@ -2307,10 +2311,70 @@ static void dos_vertex_depth(glr_layer *layer, float **depth, const glr_dos_face
     }
 }
 
+typedef struct {
+    float *vertices;
+    size_t count, capacity;
+    int width, height, failed;
+} dos_outline_buffer;
+
+static void dos_outline_run(dos_outline_buffer *out, int x0, int y0, int x1, int y1, const uint8_t colour[4])
+{
+    if (out->count + 6 > out->capacity) {
+        const size_t capacity = out->capacity ? out->capacity * 2 : 256;
+        float *vertices = realloc(out->vertices, capacity * FLOATS_PER_VERTEX * sizeof *vertices);
+        if (!vertices) { out->failed = 1; return; }
+        out->capacity = capacity;
+        out->vertices = vertices;
+    }
+    const float left = 2.0f * (float)x0 / (float)out->width - 1.0f;
+    const float right = 2.0f * (float)(x1 + 1) / (float)out->width - 1.0f;
+    const float top = 1.0f - 2.0f * (float)y0 / (float)out->height;
+    const float bottom = 1.0f - 2.0f * (float)(y1 + 1) / (float)out->height;
+    const float corners[6][2] = {
+        {left, bottom}, {right, bottom}, {right, top},
+        {left, bottom}, {right, top}, {left, top},
+    };
+    float *vert = out->vertices + out->count * FLOATS_PER_VERTEX;
+    for (int i = 0; i < 6; i++) {
+        vert = env_vertex(vert, corners[i][0], corners[i][1], 0.0f, 0, 1, 0, 0, 0);
+        for (int c = 0; c < 3; c++) vert[c - 5] = (float)colour[c] / 255.0f;
+    }
+    out->count += 6;
+}
+
+/* The DOS line at 0x53821 takes the later polygon corner first. Its 32-bit
+ * fractional accumulator starts halfway through a pixel and keeps its phase at the clip edge. */
+static void dos_outline_edge(dos_outline_buffer *out, const int start[2], const int end[2], const uint8_t colour[4])
+{
+    const int delta[2] = {abs(end[0] - start[0]), abs(end[1] - start[1])};
+    const int sign[2] = {end[0] >= start[0] ? 1 : -1, end[1] >= start[1] ? 1 : -1};
+    const int major = delta[0] < delta[1], minor = 1 - major;
+    const int length = delta[major];
+    const int limits[2] = {out->width, out->height};
+    const int first = sign[major] > 0 ? -start[major] : start[major] - limits[major] + 1;
+    const int last = sign[major] > 0 ? limits[major] - start[major] - 1 : start[major];
+    const uint64_t slope = length ? ((uint64_t)delta[minor] << 32) / (unsigned)length : 0;
+    const int high = last < length ? last : length;
+    for (int step = first > 0 ? first : 0; step <= high && !out->failed;) {
+        const uint64_t fraction = slope * (unsigned)step + (1ull << 31);
+        const int displacement = (int)(fraction >> 32);
+        const int at = start[minor] + sign[minor] * displacement;
+        if (at < 0 || at >= limits[minor]) { step++; continue; }
+        int stop = step + 1;
+        while (stop <= high && ((slope * (unsigned)stop + (1ull << 31)) >> 32) == (unsigned)displacement)
+            stop++;
+        const int lo = start[major] + sign[major] * (sign[major] > 0 ? step : stop - 1);
+        const int hi = start[major] + sign[major] * (sign[major] > 0 ? stop - 1 : step);
+        if (major == 0) dos_outline_run(out, lo, at, hi, at, colour);
+        else dos_outline_run(out, at, lo, at, hi, colour);
+        step = stop;
+    }
+}
+
 /* Preserve the DOS sort while submitting geometry in material batches. */
-static void dos_draw_depths(glr *r, const float eye[3], const int64_t rows[3][3],
-                            int w, int h, const int shifts[2], const int64_t camera[3][3],
-                            uint32_t focal, uint32_t aspect)
+static int dos_draw_depths(glr *r, const float eye[3], const int64_t rows[3][3],
+                           int w, int h, const int shifts[2], const int64_t camera[3][3],
+                           uint32_t focal, uint32_t aspect, size_t *line_offset, int *line_vertices)
 {
 #if defined(MW2_RB_GL12)
     (void)camera;
@@ -2324,10 +2388,10 @@ static void dos_draw_depths(glr *r, const float eye[3], const int64_t rows[3][3]
     int capacity = 0;
     for (int li = 0; li < GLR_LAYERS; li++)
         if (li != GLR_SKY) capacity += r->layer[li].dos_face_count;
-    if (!capacity) return;
+    if (!capacity) return 0;
     glr_dos_queue_entry *queue = malloc((size_t)capacity * sizeof *queue);
     int *indices = malloc((size_t)capacity * 2 * sizeof *indices);
-    if (!queue || !indices) { free(queue); free(indices); return; }
+    if (!queue || !indices) { free(queue); free(indices); return 0; }
     int count = 0;
     for (int li = 0; li < GLR_LAYERS; li++) {
         const glr_layer *layer = &r->layer[li];
@@ -2349,7 +2413,7 @@ static void dos_draw_depths(glr *r, const float eye[3], const int64_t rows[3][3]
                 continue;
             }
 #endif
-            dos_face_key(&item, eye, rows, w, h, shifts, r->F.u_dos_near, r->F.u_far * 4.0f);
+            dos_face_key(&item, eye, rows, w, h, shifts, r->F.u_dos_near, r->F.u_far * 4.0f, NULL);
             if (item.key) queue[count++] = item;
         }
     }
@@ -2399,8 +2463,27 @@ static void dos_draw_depths(glr *r, const float eye[3], const int64_t rows[3][3]
             dos_vertex_depth(layer, &vertex_depth, item->face, z, 1.0f);
         }
     }
+    /* Bit 30 of the DOS sort key (0x3e508) puts these outlines behind the
+     * ordinary world faces. Emit their original pixel spans in queue order. */
+    dos_outline_buffer out = {.width = w, .height = h};
+    for (int i = 0; i < count && !out.failed; i++) {
+        glr_dos_queue_entry item = queue[indices[i]];
+        if (!(item.key & 0x40000000)) break;
+        if (!item.face->outline_colour) continue;
+        int points[2 * WTB_MAX_POLY_VERTS][2];
+        const int n = dos_face_key(&item, eye, rows, w, h, shifts, r->F.u_dos_near, r->F.u_far * 4.0f, points);
+        const uint8_t *colour = r->dos_img[16][item.face->outline_colour - 1];
+        for (int j = 0; j < n; j++)
+            dos_outline_edge(&out, points[(j + 1) % n], points[j], colour);
+    }
+    if (out.count && !out.failed) {
+        *line_offset = glr_stream(out.vertices, out.count * FLOATS_PER_VERTEX);
+        *line_vertices = (int)out.count;
+    }
+    free(out.vertices);
     free(indices);
     free(queue);
+    return !out.failed;
 }
 static void dos_pit_ranks(const glr *r, const int64_t R[3][3], const float eye_gl[3], int w, int h, const int ps[2], int *ranks)
 {
@@ -3018,6 +3101,8 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
     r->F.u_notex = (v->notex_actors ? 1 : 0) | (v->notex_world ? 2 : 0);
     if (r->pfade > 0 && !r->dos) rb_texture(2, r->ptab_tex);
     r->D.u_unlit = 0;
+    size_t dos_outline_offset = 0;
+    int dos_outline_vertices = 0, dos_priority_outlines = 0;
     if (r->dos) {   /* the DOS edition's shading: the LUMA / palette table on unit 1 */
         rb_texture(1, r->dos_tex);
         r->F.u_dos = v->wire ? 0 : 1;
@@ -3061,8 +3146,8 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
             U2(r->F.u_dos_depth, -proj[10], 4.0f * proj[14]);
             if (!v->solo && v->ortho_w <= 0.0f && r->F.u_dos == 1 && r->F.u_dos_near > 0 &&
                 !r->F.u_dos_smooth && ((w == 320 && h == 200) || (w == 640 && h == 480) || (w == 1024 && h == 768)))
-                dos_draw_depths(r, eye, (const int64_t (*)[3])R, w, h, sh2,
-                                (const int64_t (*)[3])camera, zoom, aspect);
+                dos_priority_outlines = dos_draw_depths(r, eye, (const int64_t (*)[3])R, w, h, sh2,
+                    (const int64_t (*)[3])camera, zoom, aspect, &dos_outline_offset, &dos_outline_vertices);
             if (primary) {   /* the HUD's markers use the main camera, even after an inset draws */
                 memcpy(r->dos_R, R, sizeof r->dos_R);
                 r->dos_sh[0] = sh2[0]; r->dos_sh[1] = sh2[1]; r->dos_vw = w; r->dos_vh = h; r->dos_ok = 1;
@@ -3098,6 +3183,23 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
     const int li = layer_order[layer_index];
     const glr_layer *L = &r->layer[li];
     if (v->solo && li != GLR_ACTORS) continue;
+    if (li == GLR_TERRAIN && dos_outline_vertices) {
+        static const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        const int mode = r->F.u_dos;
+        r->F.u_dos = 0;
+        UV(r->F.u_mvp, identity, 16);
+        glr_bind_stream(dos_outline_offset);
+        rb_depth_write(0);
+        rb_depth_test(0);
+        r->D.u_unlit = 1;
+        r->D.u_textured = 0;
+        glr_draw_arrays(r, 0, dos_outline_vertices);
+        rb_depth_test(1);
+        rb_depth_write(1);
+        r->D.u_unlit = 0;
+        UV(r->F.u_mvp, mvp, 16);
+        r->F.u_dos = mode;
+    }
     /* The shield may be in the actor layer for its colour animation.
      * Composite it against terrain depth before drawing structures and actors. */
     if (li == GLR_WORLD && !v->wire) {
@@ -3319,7 +3421,7 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
                     const float *d = r->kl[li2] + (size_t)e * KL_F;
                     float A[3] = {d[0], d[1], -d[2]}, B[3] = {d[3], d[4], -d[5]}, dir[3], c[3], sd[3], sl, ha, hb, da, db;
                     int c3;
-                    if (v->wire && !d[13]) continue;
+                    if ((v->wire && !d[13]) || (dos_priority_outlines && d[15])) continue;
                     if (v->far_cull > 0 && d[12] > 0) {
                         /* the part's view-distance cull as the batches' (the DOS 0x3f500: wholly beyond the planet's VIEW far,
                          * not drawn) - the outlines had been drawn at any distance: Sable Flame's dome showed from 1.3 km
