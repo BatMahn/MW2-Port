@@ -638,6 +638,14 @@ static void dos_record_sprite(glr_dos_face *face, const mech3d_part *part, int p
 
 #endif
 
+static void dos_cockpit_point(const dos_matrix *pose, const wtb_vertex *vertex, float position[3])
+{
+    const int32_t local[3] = {wtb_vertex_x(vertex, 1), wtb_vertex_y(vertex, 1), wtb_vertex_z(vertex, 1)};
+    int32_t world[3];
+    dos_matrix_point(pose, local, world);
+    for (int axis = 0; axis < 3; axis++) position[axis] = (float)world[axis];
+}
+
 static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256][3],
                      texture *const slots[GLR_SLOTS], int camo, int clan, int bounds)
 {
@@ -742,6 +750,12 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
             if (li != GLR_ACTORS && li != scene_layer(r, part, sky)) continue;
             if (part->hidden || part->moving || part->facing || !o) continue;   /* moving: a path-carried world part, facing: a fire /
                                                                                  * smoke card - both drawn on the actor layer */
+            dos_matrix cockpit_pose;
+            const int fixed_cockpit = r->dos && part->dos_pit && part->has_dos_rot && !model->extended;
+            if (pass == 1 && fixed_cockpit) {
+                memcpy(cockpit_pose.r, part->dos_rot, sizeof cockpit_pose.r);
+                memcpy(cockpit_pose.p, part->pos, sizeof cockpit_pose.p);
+            }
             const int damage = part->dmg_nib > 0 && part->dmg_nib < 16 ? part->dmg_nib : 0;
             /* Keep the legacy 3D renderers' response, at half strength. DOS uses the full original nibble. */
             const int dnib = ti ? 0 : r->dos ? damage : (damage + 1) / 2;
@@ -1174,7 +1188,9 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                     for (k4 = 0; k4 < q->n; k4++) {
                         const wtb_vertex *v4 = &o->verts[q->idx[k4]];
                         float *w4 = r->pit_v[pit_o][k4];
-                        if (part->has_rot) {
+                        if (fixed_cockpit) {
+                            dos_cockpit_point(&cockpit_pose, v4, w4);
+                        } else if (part->has_rot) {
                             const float *R = part->rot;
                             float vx = (float)v4->x, vy = (float)v4->y, vz = (float)v4->z;
                             for (c4 = 0; c4 < 3; c4++) w4[c4] = R[c4 * 3] * vx + R[c4 * 3 + 1] * vy + R[c4 * 3 + 2] * vz + (float)part->pos[c4];
@@ -1233,6 +1249,12 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                                 r->pit_normal[pit_o][axis] = length > 0.0f ? -f[3 + axis] / length : 0.0f;
                         }
 #endif
+                        if (fixed_cockpit) {
+                            /* Rasterization and the cockpit sort share the rounded pose. */
+                            if (pit_o >= 0) memcpy(f, r->pit_v[pit_o][tri[a]], 3 * sizeof *f);
+                            else dos_cockpit_point(&cockpit_pose, v, f);
+                            f[2] = -f[2];
+                        }
                         f[6] = (float)v->a;
                         f[7] = (float)v->b;
                         if (batch >= GLR_TI && batch < GLR_TB) {   /* Titanium (mercsw 0x10001081, every textured kind via 0x10053280): a texture of
