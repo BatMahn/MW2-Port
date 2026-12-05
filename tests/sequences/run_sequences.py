@@ -10886,18 +10886,29 @@ def cold_crescent_terraformer_blast(c):
 
 @sequence
 def cockpit_horizontal_glance_slews(c):
-    """Keypad 7 and 9 sweep through intermediate angles and recenter on release."""
+    """Keypad 7 and 9 follow the original DOS servo at both display rates."""
     for fps in (30, 120):
         run = c.run('_%d' % fps, secs=1.8, nostart=True, dos_look=True, dump='/0.008',
                     hold=[(0.5, 0.85, 'kp9'), (1.10, 1.45, 'kp7')], env={'MW2_TEST_FPS': fps})
         def offset(state):
             return state['cam_yaw'] - state['heading'] - state['twist']
         for start, end, direction in ((0.5, 0.85, 1), (1.10, 1.45, -1)):
-            travel = [direction * offset(s) for s in run.span(start, start + 0.2)]
-            c(len({a for a in travel if 0 < a < 69}) >= 3 and travel[-1] == 70,
-              '%d Hz glance reaches 70 degrees through intermediate angles' % fps, str(travel))
-            c(any(0 < direction * offset(s) < 69 for s in run.span(end, end + 0.15)) and
-              abs(offset(run.at(end + 0.16))) < 0.1, '%d Hz glance slews back to center' % fps)
+            travel = [direction * offset(s) for s in run.span(start + 0.05, start + 0.2)]
+            c(len(set(travel)) >= 3 and 36 < travel[-1] < 65,
+              '%d Hz glance progresses through intermediate angles' % fps, str(travel))
+            returned = direction * offset(run.at(end + 0.16))
+            c(12 < returned < 36 and returned < direction * offset(run.at(end)),
+              '%d Hz glance eases towards center on release' % fps, str(returned))
+
+    # The original 14-tick Falcon Trial recording holds KP7 from tick 616 to 756.
+    recorded = c.run('_recorded', secs=812 / 182 + 0.1, throttle=0, mech=None, dos_look=True,
+                     mission='CINDSCN1', hold=[(616 / 182, 756 / 182, 'kp7')], dump='/0.001',
+                     env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, range(168, 813, 14)))})
+    states = {s['now']: s for s in recorded.states}
+    for tick, angle in ((630, -27.2), (686, -64.0), (756, -69.5), (770, -42.5), (812, -9.7)):
+        state = states.get((tick * 1000 + 181) // 182)
+        c(state is not None and abs(offset(state) - angle) < 0.11,
+          'DOS glance matches the original at tick %d' % tick, str(offset(state)) if state else 'no sample')
 
 
 @sequence

@@ -10142,13 +10142,15 @@ int main(int argc, char **argv)
                         v.eye[1] = 1050.0f + g_sim.player_unit.y;
                         v.eye[2] = (float)g_pl.origin[2] + cosf(aim) * 250.0f;
                     }
-                    {   /* Glance endpoints match the engine. Slew horizontal glances at render cadence. */
+                    {
                         const bool *ks = test_ks();   /* TEST hook: + MW2_HOLD */
                         static int glanced;
                         static float glance_yaw, glance_pitch;
+                        static float dos_yaw_target, dos_pitch_target;
                         int gl = H("glance_left") || H("glance_right") || H("glance_up") || H("glance_down");
                         float gp = H("glance_left") ? -70.0f : H("glance_right") ? 70.0f : 0;
                         float gt = H("glance_up") ? 50.0f : H("glance_down") ? -40.0f : 0;
+                        float between_updates = 0.0f;
                         /* (pilot tilt as the engine's: + is down - pilot_tilt_plus, Ctrl+Up, looks down, as the torso's
                          * UpArrow aims down; 0x1002e750 adds it to the eye's pitch, which is + down) */
                         /* (the eye takes HALF the torso's pitch: 0x10019310 sets the player's torso pitch, which the
@@ -10156,16 +10158,34 @@ int main(int argc, char **argv)
                          * the aim ray (0x100449d0) pitches by the whole value - so the reticle, the aim ray's end
                          * projected (0x10022c40), leaves the centre as the torso tilts and drifts after the keys with
                          * the servo: DOSBox YELLSCN1, Up held - the horizon rises and the reticle drops) */
-                        if (reload) { glanced = 0; glance_yaw = glance_pitch = 0; }
+                        if (reload) {
+                            glanced = 0;
+                            glance_yaw = glance_pitch = dos_yaw_target = dos_pitch_target = 0.0f;
+                        }
                         if (!controls_paused) {
                             if (gl) { glanced = 1; if (gp != 0) g_eye_pan = 0; if (gt != 0) g_eye_tilt = 0; }
                             else if (glanced) { glanced = 0; g_eye_pan = g_eye_tilt = 0; }
-                            const float max_step = 500.0f * view_dt;
-                            glance_yaw += fminf(max_step, fmaxf(-max_step, gp - glance_yaw));
-                            glance_pitch = gt;
+                            if (msim_dos_int) {
+                                /* MW2.EXE 0x39b30 sets the target and 0x39c82 advances
+                                 * the 36-tick servo. Draw the time between sim updates too. */
+                                enum { GLANCE_TAU = 36 };
+                                if (gp != 0) dos_yaw_target = gp;
+                                else if (gt != 0) dos_pitch_target = gt;
+                                else dos_yaw_target = dos_pitch_target = 0.0f;
+                                glance_yaw = msim_dos_aim_servo(glance_yaw, dos_yaw_target, GLANCE_TAU, dos_ticks);
+                                glance_pitch = msim_dos_aim_servo(glance_pitch, dos_pitch_target, GLANCE_TAU, dos_ticks);
+                                if (!test_frame_ticks)
+                                    between_updates = fminf(1.0f, fmaxf(0.0f, dos_pending * 182.0f / GLANCE_TAU));
+                            } else {
+                                const float max_step = 500.0f * view_dt;
+                                glance_yaw += fminf(max_step, fmaxf(-max_step, gp - glance_yaw));
+                                glance_pitch = gt;
+                            }
                         }
-                        v.look_yaw += g_eye_pan + glance_yaw;
-                        v.look_pitch = 0.5f * g_pitch - g_eye_tilt + glance_pitch + (mw2_development_env("MW2_EYE_PITCH") ? (float)atof(mw2_development_env("MW2_EYE_PITCH")) : 0.0f);
+                        v.look_yaw += g_eye_pan + glance_yaw + between_updates * (dos_yaw_target - glance_yaw);
+                        v.look_pitch = 0.5f * g_pitch - g_eye_tilt + glance_pitch +
+                                       between_updates * (dos_pitch_target - glance_pitch) +
+                                       (mw2_development_env("MW2_EYE_PITCH") ? (float)atof(mw2_development_env("MW2_EYE_PITCH")) : 0.0f);
                     }
                 } else {
                     v.eye[0] = (float)g_pl.origin[0] - sinf(aim) * 2600.0f;
