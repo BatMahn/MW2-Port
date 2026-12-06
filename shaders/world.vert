@@ -553,7 +553,9 @@ void main() {
   v_cockpit_count = 0;
 #endif
 #if DOS_LOOK
-  v_dos_extra = ivec4(exact_flat ? flat_rows : floatBitsToInt(a_tic.rgb), int(packed_outer));
+  // A fractional Gouraud selector tags a face without changing its fan index.
+  bool screen_dither = span_kind == 3 && fract(abs(a_texsel)) == 0.25;
+  v_dos_extra = ivec4(exact_flat ? flat_rows : floatBitsToInt(a_tic.rgb), int(packed_outer) | (screen_dither ? 2 : 0));
   if (packed_outer) {
     // Gouraud spans can reuse the varyings reserved for textured polygons.
     v_texture_corner7 = outer_corners[3];

@@ -722,6 +722,9 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
             const int monorail = r->dos && !model->extended && li != GLR_ACTORS &&
                                  strncmp(part->model_name, "S_BMNRL", 7) == 0 &&
                                  part->model_name[7] >= 'B' && part->model_name[7] <= 'G';
+            const int iron_piston_dome = r->dos && li == GLR_SKY &&
+                                        strcmp(part->rec, "BLONARE1") == 0 &&
+                                        strcmp(part->model_name, "TL1MARDM") == 0;
             /* image enhancement, mode 0 (engine 0x1002a4b0, enhancement branch): by the object's type word (OBJ +44 ->
              * object +2) - 0x200 colour 7 (blue), 0x400 0xb (red), 0x100 by its class nibble (0 blue, 1-11 3 yellow, 12+
              * red), others the layer's (world 8, dark red); an active building blue (DOS capture) */
@@ -1311,6 +1314,10 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                              * clipped polygon coverage on both backends. */
                             f[11] = monorail ? 0.0f :
                                     (float)(pfirst + 1) * (interpolate_dos ? -1.0f : 1.0f);
+                            /* The dome's first three faces are its roof.
+                             * Tag the boundary's selector for screen-aligned dither. */
+                            if (iron_piston_dome && k >= 3)
+                                f[11] += interpolate_dos ? -0.25f : 0.25f;
                         }
                         if (r->dos && !part->tint && batch == GLR_SLOTS && poly_col[0] >= 0 && poly_col[0] <= 1)
                             f[11] = (float)(pfirst + 1);

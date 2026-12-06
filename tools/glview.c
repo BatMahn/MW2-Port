@@ -2737,7 +2737,7 @@ static struct {
     float colours[256][4];
     size_t capacity;
     const mech3d_part *world;
-    int x, z, range, count, now;
+    int x, z, range, count, now, checked_at;
 } g_sat_ground;
 
 static int sat_dos_shade(float height)
@@ -2779,21 +2779,24 @@ static void sat_dos_fill(int vertices[][2], const int *shade, int n, int left, i
     }
 }
 
-static int sat_dos_ground(const sat_item *items, int count, int range, const float centre[3], int w, int h, int now)
+static int sat_ground_matches(int x, int z, int range, int width, int height)
 {
-    const int x = (int)lroundf(centre[0]), z = (int)lroundf(centre[2]);
+    return g_sat_ground.sprite.tex && g_sat_ground.x == x && g_sat_ground.z == z &&
+           g_sat_ground.range == range && g_sat_ground.sprite.w == width && g_sat_ground.sprite.h == height &&
+           g_sat_ground.world == g_sim.world->parts && !memcmp(g_sat_ground.colours, g_hp, sizeof g_sat_ground.colours);
+}
+
+static int sat_dos_ground(const sat_item *items, int count, int ground_count, int range, const float centre[3],
+                          int width, int height, int now, int reuse)
+{
+    const int x = (int)lroundf(centre[0]), z = (int)lroundf(centre[2]), side = (width - 640) / 2;
     /* DOS uses the overhead camera position for face culling at every zoom. */
     const float eye[3] = {centre[0], (float)range, centre[2]};
-    const int side = g_frame_320 ? 0 : (int)ceilf(fmaxf(0.0f, 240.0f * w / h - 320.0f));
-    const int width = 640 + 2 * side;
-    const int height = g_frame_320 ? 480 : (int)ceilf(fmaxf(480.0f, 640.0f * h / w));
     const int scale = range / 640;   /* DOS 0x12c20 rounds centimetres per pixel down. */
     if (width > 8192 || height > 8192 || scale <= 0) return 0;
 
-    if (!g_sat_ground.sprite.tex || g_sat_ground.now != now || g_sat_ground.x != x ||
-        g_sat_ground.z != z || g_sat_ground.range != range || g_sat_ground.count != count ||
-        g_sat_ground.sprite.w != width || g_sat_ground.sprite.h != height ||
-        g_sat_ground.world != g_sim.world->parts || memcmp(g_sat_ground.colours, g_hp, sizeof g_sat_ground.colours)) {
+    if (!reuse && (g_sat_ground.now != now || g_sat_ground.count != ground_count ||
+                   !sat_ground_matches(x, z, range, width, height))) {
         const size_t pixel_count = (size_t)width * (size_t)height;
         if (pixel_count > g_sat_ground.capacity) {
             uint32_t *pixels = realloc(g_sat_ground.pixels, pixel_count * sizeof *pixels);
@@ -2842,9 +2845,10 @@ static int sat_dos_ground(const sat_item *items, int count, int range, const flo
         g_sat_ground.x = x;
         g_sat_ground.z = z;
         g_sat_ground.range = range;
-        g_sat_ground.count = count;
+        g_sat_ground.count = ground_count;
         g_sat_ground.now = now;
     }
+    g_sat_ground.checked_at = g_sim.now;
     hud_draw_rect_tex(g_hud, &g_sat_ground.sprite, (float)-side, 0.0f, (float)width, (float)height, NULL);
     return 1;
 }
@@ -2878,9 +2882,14 @@ static void sat_draw(int w, int h, int radar_layout)
     const float ex = centre[0], ez = centre[2];
     /* the view's half extents in world units (the window can be wider than 4:3) */
     const float hx = (float)w / ((float)h * 4.0f / 3.0f) * range * 0.5f + 2000.0f, hz = range * 0.375f + 2000.0f;
-    const float raster_x = range * (g_frame_320 ? 0.5f : fmaxf(0.5f, 0.375f * (float)w / h));
-    const float raster_z = range * (g_frame_320 ? 0.375f : fmaxf(0.375f, (float)h / w - 0.375f));
-    int n = 0, src, i, k, ground_moves = 0;
+    const float raster_x = range * (g_frame_320 ? 0.5f : fmaxf(0.5f, 0.375f * (float)w / h)) + range / 320.0f;
+    const float raster_z = range * (g_frame_320 ? 0.375f : fmaxf(0.375f, (float)h / w - 0.375f)) + range / 320.0f;
+    const int raster_w = g_frame_320 ? 640 : 640 + 2 * (int)ceilf(fmaxf(0.0f, 240.0f * w / h - 320.0f));
+    const int raster_h = g_frame_320 ? 480 : (int)ceilf(fmaxf(480.0f, 640.0f * h / w));
+    /* Several display frames can share the same world update. */
+    const int reuse_ground = dos && g_sim.world && g_sat_ground.checked_at == g_sim.now &&
+                             sat_ground_matches((int)lroundf(ex), (int)lroundf(ez), (int)range, raster_w, raster_h);
+    int n = 0, src, i, k, ground_count = 0, ground_moves = 0;
     const int sky_root = sat_sky_root();
     const struct msim_building *generator = NULL;
     for (i = 0; i < g_sim.bld_count; i++)
@@ -2927,6 +2936,7 @@ static void sat_draw(int w, int h, int radar_layout)
                 else if (ty == 0x10 || ty == 0x20 || ty == 0x60 || pp->facing) col = SAT_BITMAP;
                 else col = SAT_SHADED;
             }
+            if (reuse_ground && col == SAT_SHADED) continue;
             /* Sort polygons from the ground up. DOS shades terrain back to
              * front by its farthest corner, the lowest point in this view. */
             if (col == SAT_BITMAP) {
@@ -2943,25 +2953,36 @@ static void sat_draw(int w, int h, int radar_layout)
             if (dos && src == -2) {
                 o = sat_dos_scenery(pp, (int)range);
                 if (col == SAT_SHADED && pp->moving) {
-                    /* Only motion that can reach the raster invalidates the cached ground. */
-                    const float pad = pp->bounds_radius + range / 320.0f;
+                    const float pad = pp->bounds_radius;
                     if (pp->bounds_radius == 0.0f || fabsf((float)pp->pos[0] - ex) > raster_x + pad ||
                         fabsf((float)pp->pos[2] - ez) > raster_z + pad) continue;
-                    ground_moves = 1;
                 }
             }
             for (v = 0; v < o->poly_count; v++) {
                 const wtb_poly *q = &o->polys[v];
                 const int sort_far = dos && col == SAT_SHADED;
                 float height = sort_far ? INFINITY : 0.0f;
+                unsigned outside = 15;
                 if (q->n < 3) continue;
                 for (int c3 = 0; c3 < q->n; c3++) {
                     float vertex[3];
                     sat_vertex(pp, &o->verts[q->idx[c3]], vertex);
                     height = sort_far ? fminf(height, vertex[1]) : height + vertex[1];
+                    if (sort_far)
+                        outside &= (vertex[0] < ex - raster_x ? 1u : 0u) |
+                                   (vertex[0] > ex + raster_x ? 2u : 0u) |
+                                   (vertex[2] < ez - raster_z ? 4u : 0u) |
+                                   (vertex[2] > ez + raster_z ? 8u : 0u);
                 }
+                /* Large scenery meshes may straddle the view with only a
+                 * handful of faces. Sort and rasterize only those faces. */
+                if (sort_far && outside) continue;
                 if (!sort_far) height /= (float)q->n;
                 if (n == cap) { sat_item *g = realloc(it, (size_t)(cap ? cap * 2 : 1024) * sizeof *g); if (!g) break; it = g; cap = cap ? cap * 2 : 1024; }
+                if (sort_far) {
+                    ground_count++;
+                    ground_moves |= pp->moving;
+                }
                 /* units over the world: seen from straight above a unit is covered only by what stands over it, which
                  * the maps have none of; a hill's polygon spans heights a mean (or top) cannot order against a mech on
                  * its slope */
@@ -2979,7 +3000,7 @@ static void sat_draw(int w, int h, int radar_layout)
         }
     }
     const int ground_drawn = dos && g_sim.world &&
-        sat_dos_ground(it, n, (int)range, centre, w, h, ground_moves ? g_sim.now : -1);
+        sat_dos_ground(it, n, ground_count, (int)range, centre, raster_w, raster_h, ground_moves ? g_sim.now : -1, reuse_ground);
     for (i = 0; i < n; i++) {
         const mech3d_part *pp = &sat_src(it[i].part_src)->parts[it[i].part];
         const wtb_object *o = it[i].object;
@@ -10261,6 +10282,10 @@ int main(int argc, char **argv)
                 };
                 msim_camera_lods(&g_sim, &camera);
                 if (msim_dos_int && msim_scenery_draw_lods(&g_sim, &g_mech, &camera)) g_mm_world_dirty = 1;
+                /* The map draws its own actors. A live viewport still needs
+                 * the full 3D scene, and the target inset builds its own layer. */
+                if (g_tex_kind == 3 && g_satmap && g_hud && g_pl_ok && g_vport == 0 &&
+                    !g_dorcs.state && !g_sim.over) goto actor_layer_done;
                 for (k = 0; k < g_actor_count; k++)
                     total += g_actors[k].mech.part_count + (g_tex_kind == 3);
                 if (show_pl || (g_cockpit && g_pl_ok)) total += g_pl.part_count + (g_plpit_ok ? g_plpit.part_count : 0);
@@ -10618,6 +10643,7 @@ int main(int argc, char **argv)
                 free(g_frame_layer.parts);
                 g_frame_layer = all;   /* kept until the next frame (the viewport pass re-uploads it without the cockpit) */
             }
+        actor_layer_done:;
         }
         if (v.free_cam && !(g_world && g_pilot && g_pl_ok)) {   /* fly: ~20 m/s, Shift x5 (1 unit ~ 1 cm) */
             static Uint64 prev;
