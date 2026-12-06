@@ -170,7 +170,7 @@ vec3 dos_palette_spans(float lev, float flat_index) {
         ivec2 corner = dos_span_corner(i);
         V[i] = ivec2(bitfieldExtract(corner.x, 0, 16), corner.x >> 16);
         int colour = corner.y;
-        CF[i] = v_dos_extra.w != 0 && colour >= 0x300000
+        CF[i] = (v_dos_extra.w & 1) != 0 && colour >= 0x300000
               ? (colour & ~0xfffff) + ((colour & 0xf0000) >> 4) * (int(lev) + 1) : colour;
       }
     } else {
@@ -252,8 +252,9 @@ vec3 dos_palette_spans(float lev, float flat_index) {
     float e = clamp(cc - 0.25, cmin, cmax), e0 = floor(e);
     return mix(dos_colour(e0), dos_colour(e0 + 1.0), e - e0);
   }
-  if (exact) return dos_colour(float(((val + (((k + r) & 1) == 0 ? 0x7fffu : 0u)) >> 16) & 0xffu));
-  return dos_colour(floor(cc + (((k + r) & 1) == 0 ? 32767.0 / 65536.0 : 0.0)));
+  bool bright = (v_dos_extra.w & 2) != 0 ? ((int(px) + int(py)) & 1) != 0 : ((k + r) & 1) == 0;
+  if (exact) return dos_colour(float(((val + (bright ? 0x7fffu : 0u)) >> 16) & 0xffu));
+  return dos_colour(floor(cc + (bright ? 32767.0 / 65536.0 : 0.0)));
 }
 
 #endif

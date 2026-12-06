@@ -6491,6 +6491,15 @@ static int run_ready_room(SDL_Renderer *rd, SDL_Texture *tx, int headless, int f
         }
         draw_bg();
         if (door) blit_smk(door, 1, 108);
+        if (brief) {   /* The Mech Lab grid belongs in front of the briefing clip's surround. */
+            Uint64 now = SDL_GetTicks();
+            if (now - blast >= (Uint64)smk_frame_ms(brief)) {
+                blast = now;
+                if (bdone) { smk_close(brief); brief = NULL; next = 0; }
+                else { int fi = smk_next(brief); if (fi < 0 || fi >= smk_frames(brief) - 1) bdone = 1; }
+            }
+            if (brief) blit_smk(brief, clan == 1 ? 0x6b : 0x69, clan == 1 ? 0x69 : 0x64);
+        }
         if (grid) {
             Uint64 now = SDL_GetTicks();
             if (grid_state != GRID_HELD && (headless || now - last >= (Uint64)smk_frame_ms(grid) || f == 0)) {
@@ -6519,15 +6528,6 @@ static int run_ready_room(SDL_Renderer *rd, SDL_Texture *tx, int headless, int f
                 else { int fi = smk_next(tbl); if (fi < 0 || fi >= smk_frames(tbl) - 1) tdone = 1; }   /* the last frame shown once */
             }
             if (tbl) blit_smk(tbl, clan == 1 ? 276 : 305, clan == 1 ? 164 : 185);
-        }
-        if (brief) {   /* once through, its last frame shown, then the briefing */
-            Uint64 now = SDL_GetTicks();
-            if (now - blast >= (Uint64)smk_frame_ms(brief)) {
-                blast = now;
-                if (bdone) { smk_close(brief); brief = NULL; next = 0; }
-                else { int fi = smk_next(brief); if (fi < 0 || fi >= smk_frames(brief) - 1) bdone = 1; }
-            }
-            if (brief) blit_smk(brief, clan == 1 ? 0x6b : 0x69, clan == 1 ? 0x69 : 0x64);
         }
         for (i = 0; i < 4; i++) {
             const rr_hs *h = &RR_HS[clan][i];

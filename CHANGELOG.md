@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.47 (2026-12-06)
+
+- Reuse the DOS Satellite View terrain between simulation updates, skip offscreen faces before sorting, and skip the 3D actor upload when no viewport uses it.
+- Keep the DOS dither pattern on Iron Piston's boundary wall aligned to the framebuffer as the player looks around.
+- Draw the Mech Lab grid in front of the Mission Briefing clip's surround in both Ready Rooms, so the overlapping corner continues to animate.
+- Verified the Iron Piston opening against DOS and passed 11 targeted Satellite View and Ready Room regression sequences on OmarDell.
+
 ## v2.46 (2026-12-05)
 
 - **Armor Veil.** Match DOS when UserStar objective 12 succeeds. Both friendly DropShips power up and activate their scripted GOTO orders, then hold their starting positions.

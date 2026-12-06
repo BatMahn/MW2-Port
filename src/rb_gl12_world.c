@@ -36,6 +36,7 @@ typedef struct {
     float normal[3], uv[2], color[3], viewpos[3], world[3], tic[3], sph[4];
     float dkey, tivf, ranked_depth;
     int texsel, emask, bb, tif, dnib, ticm, cockpit_rank, cockpit_light, dos_far, sphere_culled;
+    int screen_dither;
 } wv;
 
 enum { NOT_COCKPIT = -2 };
@@ -228,6 +229,7 @@ static void vertex_stage(int vid, int i, wv *o, dos_polygon_depth_cache *depth)
     memcpy(o->color, a + 8, sizeof o->color);
     if (F->u_dos && G.prog == RB_PROG_WORLD_DOS) o->color[0] = (float)(int)(o->color[0] + 0.5f);
     o->texsel = (int)floorf(a[11] + 0.5f);
+    o->screen_dither = fabsf(a[11]) - floorf(fabsf(a[11])) == 0.25f;
     memcpy(o->sph, sph, sizeof o->sph);
     memcpy(o->tic, tc, sizeof o->tic);
     o->ticm = (int)(tc[3] + 0.5f);
@@ -957,7 +959,8 @@ static int dos_palette_spans(const wv *v0, int lev, int flat)
         if (w < 0) continue;
         {   /* pixel pair j (pixels 2j, 2j + 1) shares val = cL + j s: lo = val >> 16 and hi = (val + 0x7fff) >> 16 (lo or lo +
              * 1), hi on the pixels with k + r even = (px + py + B) even: column 1 where x + y + phase is odd, phase = B + 1 */
-            const int span_x = vpo_x + x0, phase = (ybase - V[top][1] - span_x + 1) & 1;
+            const int span_x = vpo_x + x0;
+            const int phase = v0->screen_dither ? 0 : (ybase - V[top][1] - span_x + 1) & 1;
             int n2 = w / 2 + 1;
             int j = 0, j1;
             if (span_x + w < xmin || span_x >= xmax) continue;
@@ -1062,6 +1065,11 @@ static void dos_gouraud_tri(const wv *v[3], int lev)
     }
     if (!g12_exact_spans) {
         dither_fill(&key, s, n, 0, 1, 1 << 20);
+        return;
+    }
+    if (v[0]->screen_dither) {
+        for (i = 0; i < n; i++) s[i].s += 0.5f;
+        dither_fill(&key, s, n, 0, 0, 1 << 20);
         return;
     }
     {   /* the checker's phase: pixel k of the DOS span (from its left end x0) on DOS row r of the polygon (from its top
