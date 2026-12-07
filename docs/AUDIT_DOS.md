@@ -470,6 +470,14 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   reset test the previous build climbed back to 4×. The reset now holds at 1× and a fresh Z press zooms normally.
 - The Mad Dog cockpit's four single-face leg proxies (WTB flags 2, polygon colour 0x7800) are omitted from
   the cockpit draw. The original DOSBox look-down capture showed the struts without the leg panels.
+- At tick 812 in the fourth Falcon Trial, the original orders all 24
+  visible Firemoth cockpit faces by their clipped depths. The earlier
+  crossbar override moved one face ahead of the depth-1176 group and
+  changed the order of other faces tied in that group. Sorting the
+  authored depths reproduces all 24 positions in the draw list and
+  restores 114 palette indices along the two lower struts. Across
+  49 Vulkan opening captures, the same change restores 962 indices
+  without losing a match, including eight Cadet Training missions.
 - The DOS satellite background uses palette entry 0xef from the current cockpit palette. Aquiline Fire,
   Pyre Light and Flame Tongue were checked. The 3D map uses the currently installed renderer's ground texture
   average. Destroyed structures and their children draw solid black on the map. The Silver Staff Chemical Plant

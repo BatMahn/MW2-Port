@@ -132,7 +132,6 @@ struct glr {
      * coordinates) for the draw order (dos_pit_ranks) */
 #define GLR_PIT_MAX 128
     int    pit_n, pit_nv[GLR_PIT_MAX];
-    unsigned char pit_firemoth[GLR_PIT_MAX];
     float  pit_v[GLR_PIT_MAX][WTB_MAX_POLY_VERTS][3];
     float  pit_normal[GLR_PIT_MAX][3];
     /* the palette fade of the 3D editions (0x1002ad50): textured polygons in a flat colour, untextured ones toward a
@@ -729,7 +728,6 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
             const int training_window = li != GLR_ACTORS &&
                                         (strcmp(part->rec, "TRNJAREA") == 0 || strcmp(part->rec, "TRNWAREA") == 0) &&
                                         (strcmp(part->model_name, "S_BWINDC") == 0 || strcmp(part->model_name, "S_BWINDD") == 0);
-            const int firemoth_frame = part->dos_pit && strcmp(part->model_name, "FM5_HEAD") == 0;
             /* image enhancement, mode 0 (engine 0x1002a4b0, enhancement branch): by the object's type word (OBJ +44 ->
              * object +2) - 0x200 colour 7 (blue), 0x400 0xb (red), 0x100 by its class nibble (0 blue, 1-11 3 yellow, 12+
              * red), others the layer's (world 8, dark red); an active building blue (DOS capture) */
@@ -1179,16 +1177,6 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                     int k4, c4;   /* (its corners as the fan below places them) */
                     pit_o = r->pit_n++;
                     r->pit_nv[pit_o] = q->n;
-                    r->pit_firemoth[pit_o] = 0;
-                    if (firemoth_frame) {
-                        /* The lower crossbar's two quads lie behind the
-                         * forward upright faces (vertices 0 through 15). */
-                        int upright = 1;
-                        for (int v = 0; v < q->n; v++) upright &= q->idx[v] < 16;
-                        if (upright) r->pit_firemoth[pit_o] = 1;
-                        else if (q->n == 4 && (q->idx[0] == 16 || q->idx[0] == 17))
-                            r->pit_firemoth[pit_o] = 2;
-                    }
                     if (fixed_cockpit && (cockpit_cross[0] || cockpit_cross[1] || cockpit_cross[2])) {
                         /* DOS normalizes the model face before applying the cockpit pose. */
                         float normal[3];
@@ -2538,11 +2526,6 @@ static void dos_pit_ranks(const glr *r, const int64_t R[3][3], const float eye_g
                         depth_mode & DOS_DEPTH_NEAREST ? nearest : kmax;
         }
     }
-    int farthest_upright = INT_MIN;
-    for (k = 0; k < nl; k++)
-        if (r->pit_firemoth[id[k]] == 1 && key[k] > farthest_upright) farthest_upright = key[k];
-    for (k = 0; k < nl; k++)
-        if (r->pit_firemoth[id[k]] == 2 && key[k] <= farthest_upright) key[k] = farthest_upright + 1;
     if (nl > 1) glr_dos_depth_sort(id, key, 0, nl - 1);
     for (k = 0; k < nl; k++) ranks[id[k]] = k;
 }

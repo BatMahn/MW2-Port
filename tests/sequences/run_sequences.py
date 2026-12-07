@@ -9980,6 +9980,9 @@ def dos_opening_surface_raster(c):
                                     # Rotate the normalized model normal into the cockpit pose.
                                     (253, 80, (40, 52, 52)))),
         ('KIM_SCN1', '0', '640x480', ((434, 359, (56, 40, 40)), (553, 392, (4, 4, 8)))),
+        # The Firemoth's lower crossbar and uprights share the native depth sort.
+        ('MARYSCN1', '1', '640x480', ((141, 423, (28, 28, 36)), (509, 423, (28, 32, 44)),
+                                     (63, 479, (28, 28, 36)), (590, 479, (28, 32, 44)))),
         ('BLONSCN1', '1', '640x480', ((18, 101, (32, 85, 93)), (38, 213, (0, 0, 0)), (2, 78, (32, 85, 93)))),
         # The cockpit reuses the current scene's average-depth sort mode.
         ('FUCHSCN1', '1', '640x480', ((224, 37, (28, 36, 44)), (155, 431, (36, 44, 56)),

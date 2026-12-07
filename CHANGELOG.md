@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Use the DOS face order for the Firemoth’s lower cockpit struts, restoring the original shading where they meet the crossbar.
 - Smooth DOS Satellite View scrolling between simulation updates on high-refresh displays.
 - Query DOS terrain height after applying AI units’ vertical motion, including their first fall during mission loading. Bronze Anvil’s V-Form starmates now settle on the original opening update.
 - Reject inspection of a destroyed structure even while it is still selected. Destroying the Hip Actuators before inspection leaves the fifth Cadet Training objective unresolved.
