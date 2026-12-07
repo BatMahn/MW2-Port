@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.48 (2026-12-07)
+
+- Skip offscreen outlines and redundant cockpit scenery work in DOS Satellite View. This reduces the rendering load on Iron Piston.
+- Preserve fractional dither shading at the clipped edges of Iron Piston's boundary walls as the camera pans.
+- Start Bronze Anvil's Falcon DropShip at its scripted heading and keep V-Form starmates beneath the parked ship on the ground.
+- Draw the Cadet Training complex windows in front of the walls and suppress generic nav objective banners during training. Instructor speech still plays.
+- Keep the Firemoth cockpit crossbar behind its forward uprights as the cockpit bobs.
+- Restore the DOS sound-effects level at the mixer, including the ’Mech power-up sound.
+
+Special thanks to KHORG on the Vogons forums for their extensive play-testing.
+
 ## v2.47 (2026-12-06)
 
 - Reuse the DOS Satellite View terrain between simulation updates, skip offscreen faces before sorting, and skip the 3D actor upload when no viewport uses it.

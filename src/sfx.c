@@ -9,9 +9,6 @@
 #include <string.h>
 
 #define SFX_VOICES 24
-/* DOS MW2.EXE 0x40e90..0x40eb8: the object sound tasks' loops take channels 8..15, apart from the eight effect channels -
- * with this set, a loop does not count against the effects' eight (the front end sets it for the DOS edition) */
-int sfx_loops_apart = 0;
 #define SFX_CACHE  512
 enum { SFX_SPEECH = 1, SFX_PRIORITY_SPEECH };
 
@@ -170,6 +167,7 @@ static void snd_rule(int index, int *prio, int *cap)
 
 struct sfx_s {
     float gain_fx, gain_voice;   /* sfx_set_gains; 0 = unset (full) */
+    int dos;
     int   next_is_voice;         /* the next sfx_play_g is on the voice channel */
     long  plays, mixed_frames, callbacks;
     sfx_music_fn music; void *music_user;
@@ -318,7 +316,13 @@ static void mix(void *user, Uint8 *stream, int len)
             vc->pos += vc->step;
         }
     }
-    for (f = 0; f < frames * 2; f++) o[f] = tanhf(o[f] * 0.6f);   /* headroom + soft limit: overlapping full-scale samples */
+    if (s->dos) {
+        /* The DOS channel gain is already included in the sum. Saturate
+         * overlapping samples at full scale without attenuating quiet ones. */
+        for (f = 0; f < frames * 2; f++) o[f] = fminf(1.0f, fmaxf(-1.0f, o[f]));
+    } else {
+        for (f = 0; f < frames * 2; f++) o[f] = tanhf(o[f] * 0.6f);
+    }
 }
 
 /* SDL3: the stream asks for bytes in its input format (44.1 kHz stereo float - the mixer's, as SDL2's device was opened)
@@ -338,12 +342,13 @@ static void SDLCALL stream_cb(void *user, SDL_AudioStream *stream, int additiona
     }
 }
 
-sfx *sfx_create(prj_archive *a)
+sfx *sfx_create(prj_archive *a, int dos)
 {
     SDL_AudioSpec want;
     sfx *s = calloc(1, sizeof *s);
     if (!s) return NULL;
     s->a = a;
+    s->dos = dos;
     SDL_zero(want);
     want.freq = 44100; want.format = SDL_AUDIO_F32; want.channels = 2;
     if (!SDL_GetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES)) SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "1024");   /* SDL2's samples = 1024 */
@@ -423,7 +428,8 @@ static void sfx_play_g(sfx *s, int index, float volume, float pan)
         snd_rule(index, &prio, &cap);
         for (k = 0; k < SFX_VOICES; k++) if (s->v[k].c && s->v[k].index == index) same++;
         if (cap >= 0 && same >= cap) { SDL_UnlockAudioStream(s->stream); return; }
-        for (k = 0; k < SFX_VOICES; k++) if (s->v[k].c && !s->v[k].is_voice && !(sfx_loops_apart && s->v[k].loop)) { busy++; if (s->v[k].prio < prio && !s->v[k].loop) steal = k; }
+        /* DOS object loops use channels 8–15, apart from the eight effects. */
+        for (k = 0; k < SFX_VOICES; k++) if (s->v[k].c && !s->v[k].is_voice && !(s->dos && s->v[k].loop)) { busy++; if (s->v[k].prio < prio && !s->v[k].loop) steal = k; }
         best = -1;
         if (s->next_is_voice || busy < 8) { for (k = 0; k < SFX_VOICES; k++) if (!s->v[k].c) { best = k; break; } }
         else best = steal;

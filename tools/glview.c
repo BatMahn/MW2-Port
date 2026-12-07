@@ -2968,15 +2968,14 @@ static void sat_draw(int w, int h, int radar_layout)
                     float vertex[3];
                     sat_vertex(pp, &o->verts[q->idx[c3]], vertex);
                     height = sort_far ? fminf(height, vertex[1]) : height + vertex[1];
-                    if (sort_far)
-                        outside &= (vertex[0] < ex - raster_x ? 1u : 0u) |
-                                   (vertex[0] > ex + raster_x ? 2u : 0u) |
-                                   (vertex[2] < ez - raster_z ? 4u : 0u) |
-                                   (vertex[2] > ez + raster_z ? 8u : 0u);
+                    outside &= (vertex[0] < ex - raster_x ? 1u : 0u) |
+                               (vertex[0] > ex + raster_x ? 2u : 0u) |
+                               (vertex[2] < ez - raster_z ? 4u : 0u) |
+                               (vertex[2] > ez + raster_z ? 8u : 0u);
                 }
                 /* Large scenery meshes may straddle the view with only a
                  * handful of faces. Sort and rasterize only those faces. */
-                if (sort_far && outside) continue;
+                if (outside) continue;
                 if (!sort_far) height /= (float)q->n;
                 if (n == cap) { sat_item *g = realloc(it, (size_t)(cap ? cap * 2 : 1024) * sizeof *g); if (!g) break; it = g; cap = cap ? cap * 2 : 1024; }
                 if (sort_far) {
@@ -5403,6 +5402,7 @@ static void mm_commit_page(int pg)
         if (world3d_density_low != !g_mm_v[MV_DENSITY]) {   /* 0x1000de50: the type 0xc0 objects unlinked / linked again */
             world3d_density_low = !g_mm_v[MV_DENSITY];
             for (k = 0; k < g_mech.part_count; k++) if (g_mech.parts[k].sparse) g_mech.parts[k].hidden = world3d_density_low;
+            g_sat_ground.world = NULL;
             g_mm_world_dirty = 1;
         }
         if (g_sim_ok) g_sim.chunky = g_mm_v[MV_CHUNKS];
@@ -8415,13 +8415,12 @@ int main(int argc, char **argv)
         if (ati == 3 || (g_texset == PORTCFG_TX_TITANIUM && titanium_open(1) != 0)) g_texset = PORTCFG_TX_ORIGINAL;   /* (DOS; no folder) */
         if (g_edition == PORTCFG_ED_RENDITION && g_texset != PORTCFG_TX_TITANIUM) g_edition = PORTCFG_ED_ENHANCED;   /* (a Titanium plugin: no folder, no RENDITION) */
     }
-    sfx_loops_apart = g_edition == PORTCFG_ED_DOS;
     msim_set_dos(g_edition == PORTCFG_ED_DOS);
     r = glr_create();
     if (!r) { exit_code = 1; goto cleanup; }
     glr_set_dos_gouraud(r, dos_gouraud);
     if (load(r, win, ma, ta, ati, rec, mission, camo, clan) != 0) { exit_code = 1; goto cleanup; }
-    g_sfx = sfx_create(ma);   /* NULL without an audio device: silent */
+    g_sfx = sfx_create(ma, msim_dos_int);   /* NULL without an audio device: silent */
     g_voice_off = g_sfx == NULL;
     if (g_world && g_sim_ok && !g_drop_tex) music_start(g_sim.music_track);   /* the mission was loaded before the mixer existed (with the drop screen: as it fades) */
     if (g_sfx && getenv("MW2_INSTALL_DIR")) {   /* the EFFECTS and VOICE sliders: MW2SND.CFG +4 / +8, 16.16 */
@@ -10274,18 +10273,20 @@ int main(int argc, char **argv)
                     const int64_t vertical_zoom = ((int64_t)zoom * (vga ? 0xd555 : 0xffff) + 32768) >> 16;
                     focal_y = (int32_t)(vertical_zoom * half_width / (camera_h > 1 ? camera_h / 2 : 1));
                 }
+                const int map_only = g_tex_kind == 3 && g_satmap && g_hud && g_pl_ok && g_vport == 0 &&
+                                     !g_dorcs.state && !g_sim.over;
                 msim_camera camera = {
                     .eye = {v.eye[0], v.eye[1], v.eye[2]}, .yaw = v.look_yaw, .pitch = v.look_pitch,
                     .lod_scale = lod_a0(msim_dos_int && g_camode != 0 ? g_cam_zoom : g_zoom),
                     .far_clip = g_view_far, .focal_x = zoom, .focal_y = focal_y,
-                    .near_clip = 1 + (int32_t)(((int64_t)zoom * half_width) >> 17)
+                    .near_clip = 1 + (int32_t)(((int64_t)zoom * half_width) >> 17),
+                    .terrain_only = map_only && !mw2_development_env("MW2_HULL_FULL")
                 };
                 msim_camera_lods(&g_sim, &camera);
-                if (msim_dos_int && msim_scenery_draw_lods(&g_sim, &g_mech, &camera)) g_mm_world_dirty = 1;
+                if (!map_only && msim_dos_int && msim_scenery_draw_lods(&g_sim, &g_mech, &camera)) g_mm_world_dirty = 1;
                 /* The map draws its own actors. A live viewport still needs
                  * the full 3D scene, and the target inset builds its own layer. */
-                if (g_tex_kind == 3 && g_satmap && g_hud && g_pl_ok && g_vport == 0 &&
-                    !g_dorcs.state && !g_sim.over) goto actor_layer_done;
+                if (map_only) goto actor_layer_done;
                 for (k = 0; k < g_actor_count; k++)
                     total += g_actors[k].mech.part_count + (g_tex_kind == 3);
                 if (show_pl || (g_cockpit && g_pl_ok)) total += g_pl.part_count + (g_plpit_ok ? g_plpit.part_count : 0);
@@ -10729,7 +10730,6 @@ int main(int argc, char **argv)
         }
         if (g_mm_world_dirty) {   /* Object density or the visible DOS scenery detail changed. */
             glr_set_mech(r, &g_mech, (const uint8_t (*)[3])g_scene.palette, g_scene.slot, g_camo, g_clan);
-            g_sat_ground.world = NULL;
             g_mm_world_dirty = 0;
         }
         if (g_mm_quit) { write_results(); running = 0; exit_code = 42; }   /* Flee to Windows: the shell leaves too */
