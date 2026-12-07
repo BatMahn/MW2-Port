@@ -12,6 +12,7 @@
 - Smooth DOS Satellite View scrolling between simulation updates on high-refresh displays.
 - Query DOS terrain height after applying AI units’ vertical motion, including their first fall during mission loading. Bronze Anvil’s V-Form starmates now settle on the original opening update.
 - Update starmate formation from the player's previous DOS simulation pose. Starmates begin moving on the original tick, preserving the timing of their footsteps and nearby combat decisions.
+- Enable NPC collision checks as soon as a ’Mech finishes powering up. In Colb, the enemy's opening position, PPC impact and splash damage now match DOS.
 - Reject inspection of a destroyed structure even while it is still selected. Destroying the Hip Actuators before inspection leaves the fifth Cadet Training objective unresolved.
 - Play queued DOS mission speech as soon as the preceding clip finishes and preserve it through mission end. With voice enabled, Proving Grounds opens without the extra completion banners. With voice muted or audio unavailable, its mission end clears pending text-only captions in the original order.
 

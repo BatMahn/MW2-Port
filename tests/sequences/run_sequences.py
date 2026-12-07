@@ -7959,6 +7959,21 @@ def dos_instant_action_starmate_formation(c):
 
 
 @sequence
+def dos_instant_action_startup_contact(c):
+    """An NPC can resolve an overlap on its first online movement update."""
+    files = _dos_instant_fixture(c)
+    frames = range(168, 1429, 14)
+    result = c.run(secs=frames[-1] / 182 + 0.01, throttle=0, twist=0, mission='COLBSCN1',
+                   dos_look=True, mech=None, files=files, size='640x480', dump='/0.001',
+                   env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, frames)), 'SDL_AUDIODRIVER': 'none',
+                        'MW2_WATCH_ACTOR': '3'})
+    samples = {state['now'] * 182 // 1000: state.get('w_z') for state in result.states}
+    expected = (91500, 92700, 92714)
+    actual = tuple(samples.get(tick) for tick in (1386, 1400, 1414))
+    c(actual == expected, 'COLBSCN1 resolves the startup overlap on the original DOS frame', str(actual))
+
+
+@sequence
 def shell_trial_promotion(c):
     """Wolf Trial 1 promotion, honor and campaign progress follow the DOS Combat Variables."""
     gd, cfg = _shell_game(c)

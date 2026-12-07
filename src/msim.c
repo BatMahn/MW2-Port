@@ -5774,6 +5774,10 @@ static void dos_ai_weapon_step(msim *s, int i, float dt, int ticks, int starting
         unit_startup(s, i);
     }
     combat_actor_shots(s, i, (float)ticks);
+    /* DOS 0x28249 makes state 2 visible to the next movement pass.
+     * This visit still used the previous state to gate weapon input. */
+    unit->offline = (s->online_at && (s->online_at[i] < 0.0f || (float)s->now < s->online_at[i])) ||
+                    (s->powered_down && s->powered_down[i]);
 }
 
 static void player_combat_pose(msim *s)
