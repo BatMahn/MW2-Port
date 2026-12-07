@@ -152,6 +152,12 @@ ivec2 dos_span_corner(int i) {
   return (i & 1) == 0 ? packed.xy : packed.zw;
 }
 
+int dos_clipped_shade(int colour, int level) {
+  // Preserve the fractional shade at the moving clipped ends of long walls.
+  int mask = (v_dos_extra.w & 2) != 0 ? 0xfffff : 0xf0000;
+  return (colour & ~0xfffff) + (((colour & mask) * (level + 1)) >> 4);
+}
+
 vec3 dos_palette_spans(float lev, float flat_index) {
   float g = (lev + 1.0) / 16.0, px = floor(glFragCoord.x), py = floor(glFragCoord.y);
   // Long scenery faces use clipped hardware coverage. Perspective-correct
@@ -171,7 +177,7 @@ vec3 dos_palette_spans(float lev, float flat_index) {
         V[i] = ivec2(bitfieldExtract(corner.x, 0, 16), corner.x >> 16);
         int colour = corner.y;
         CF[i] = (v_dos_extra.w & 1) != 0 && colour >= 0x300000
-              ? (colour & ~0xfffff) + ((colour & 0xf0000) >> 4) * (int(lev) + 1) : colour;
+              ? dos_clipped_shade(colour, int(lev)) : colour;
       }
     } else {
       vec4 P[18]; float C[18]; int I[18]; int n = 0, s = v_texsel - 1;
@@ -198,7 +204,7 @@ vec3 dos_palette_spans(float lev, float flat_index) {
             int raw_hi = int(floor(dos_gshade(I[hi], 1.0) * 65536.0 + 0.5));
             int colour = dos_plane_lerp(raw_lo, raw_hi, near - cam[lo].z, cam[hi].z - cam[lo].z);
             CF[m++] = !exact_pit && colour >= 0x300000
-                    ? (colour & ~0xfffff) + ((colour & 0xf0000) >> 4) * (int(lev) + 1) : colour;
+                    ? dos_clipped_shade(colour, int(lev)) : colour;
           }
           if (i < n && !b_behind) {
             V[m] = dos_screen_point(b);
@@ -221,7 +227,7 @@ vec3 dos_palette_spans(float lev, float flat_index) {
       if (exact_pit) for (int i = 0; i < m; i++) {
         int colour = CF[i];
         if (colour >= 0x300000)
-          CF[i] = (colour & ~0xfffff) + ((colour & 0xf0000) >> 4) * (int(lev) + 1);
+          CF[i] = dos_clipped_shade(colour, int(lev));
       }
       int top = 0, ytop = V[0].y, ybot = ytop;
       // Track the row as a scalar so DXC emits no loop-carried pointer for the top vertex.

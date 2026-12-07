@@ -13,7 +13,7 @@
 typedef struct sfx_s sfx;
 
 /* Opens an SDL audio device (SDL_INIT_AUDIO must be initialised). NULL if unavailable. */
-sfx *sfx_create(prj_archive *a);
+sfx *sfx_create(prj_archive *a, int dos);
 void sfx_destroy(sfx *s);
 /* Play SNDS record `index` (1-based PRJ index). volume 0..1, pan -1 (left) .. 1 (right). */
 void sfx_play(sfx *s, int index, float volume, float pan);
@@ -62,7 +62,6 @@ float sfx_pos_pan(float dx, float dz, float listener_yaw);
  * loop = 1 repeats until sfx_stop_loops. Returns 0 on success. */
 int  sfx_play_pcm(sfx *s, const unsigned char *pcm, int len, int rate, float volume, int loop);
 void sfx_stop_loops(sfx *s);
-extern int sfx_loops_apart;   /* DOS: looping sounds on their own channels, not counted in the eight effect channels */
 /* the in-game menu's pause (engine 0x10031f30 / 0x10031f50): one-shot effects end, voice, loops and music hold */
 void sfx_pause(sfx *s, int on);
 /* 1 while a voice is playing sound `index` */

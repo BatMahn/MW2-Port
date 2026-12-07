@@ -12328,6 +12328,9 @@ def dos_native_training_result(c):
         row = struct.unpack_from('<5i32s', report, 20 + i * 52)
         c(row[:5] == (1, priority, start, end, 1) and row[5].rstrip(b'\0') == label,
           f'objective {i + 1} matches the DOS report', str(row))
+    for _, _, _, label in expected:
+        caption = label.decode().strip() + ' successful.'
+        c(run.msg_time(caption) is None, f'{caption} stays off the training HUD')
     expected_stats = bytearray(80)
     struct.pack_into('<6H', expected_stats, 0x38, 1, 2, 0, 0, 126, 0)
     c(career(run) == expected_stats, 'normal exit status and deployment totals match the DOS career record')

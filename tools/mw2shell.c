@@ -1695,7 +1695,6 @@ static int run_simulation(const char *line, char *scene)
     dp_clear_roots();
     dp_add_root(g_cfg.install);
     dp_add_disc_roots(g_cfg.cd);
-    sfx_loops_apart = 0;
     return rc;
 #else
     (void)scene;
@@ -6802,7 +6801,7 @@ int main(int argc, char **argv)
         return over != 0;
     }
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) && !SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
-    g_sfx = sfx_create(NULL);
+    g_sfx = sfx_create(NULL, 0);
     {
         uint8_t levels[16] = {0};
         FILE *f = fopen(gpath("MW2SND.CFG"), "rb");

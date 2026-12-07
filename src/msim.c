@@ -418,7 +418,10 @@ static void cb_finished(void *u, int t, int i, int ok)
     if (t == 0 && !s->logic.announced[i] && !s->logic.silent && !(s->end_flush_at && s->now >= s->end_flush_at)) {
         if (s->on_radio) {
             char fallback[96] = {0};
-            if (msim_dos_int && s->logic.shown[t][i] && n->text[0])
+            const int cadet = strncasecmp(s->scene, "TNJ", 3) == 0 || strncasecmp(s->scene, "TNW", 3) == 0;
+            /* Cadet Training plays its instructor lines without a generic
+             * mission objective banner for each completed exercise. */
+            if (msim_dos_int && s->logic.shown[t][i] && n->text[0] && !cadet)
                 snprintf(fallback, sizeof fallback, "%s %s.", n->text, ok ? "successful" : "failed");
             const char *sound = say[0] && strcmp(say, "NULL") != 0 ? say : "";
             if (*sound || fallback[0]) {
@@ -4607,8 +4610,10 @@ void msim_camera_lods(msim *s, const msim_camera *camera)
     s->cam_ok = 1;
     /* DOS 0x15da7 -> 0x35870 picks the draw representations after projectile upkeep. */
     if (msim_dos_int) {
-        collision_lods(s, s->cam_eye, s->cam_a0);
-        dos_sync_hull_order(s);
+        if (!camera->terrain_only) {
+            collision_lods(s, s->cam_eye, s->cam_a0);
+            dos_sync_hull_order(s);
+        }
         dos_prepare_scenery(s, camera);
     }
 }
@@ -8723,7 +8728,7 @@ static int can_move(const msim *s, float x0, float z0, float x, float z, float y
     return 1;
 }
 
-static float terrain_ground(const msim *s, float x, float z, float y, float *nout, int dos_movement)
+static float terrain_ground(const msim *s, float x, float z, float y, float feet_y, float *nout, int dos_movement)
 {
     /* engine 0x10010080 over the collision list: the type 5 terrain (its quadtree, qt_ground) and the type 0 boxes (their
      * top inside their XZ extent, 0x1000d1f0); the highest surface within 10 m of y (y < h + 10 m and h - 10 m < y) wins,
@@ -8749,6 +8754,10 @@ static float terrain_ground(const msim *s, float x, float z, float y, float *nou
         } else if (c->type == 0) {
             if (!cobj_now(s, c, box, sph) || x < box[0] || x > box[1] || z < box[4] || z > box[5]) continue;
             h = box[3];
+            /* The parked Bronze Anvil DropShip can overhang a V-Form
+             * starmate. Keep its deck out of the ground search from below. */
+            if (dos_movement && h - feet_y >= 1000.0f && c->moving &&
+                strcmp(s->world->parts[c->part].rec, "BRONDRP2") == 0) continue;
         } else continue;
         if (dos_movement && ny != t->dos_query_normal)
             memcpy(t->dos_query_normal, ny, sizeof selected_normal);
@@ -8767,14 +8776,14 @@ static float terrain_ground(const msim *s, float x, float z, float y, float *nou
 
 float msim_ground_n(const msim *s, float x, float z, float y, float *nout)
 {
-    return terrain_ground(s, x, z, y, nout, 0);
+    return terrain_ground(s, x, z, y, y, nout, 0);
 }
 
 float msim_dos_drive_ground(msim *s, float x, float z, float centre_y, float feet_y,
                            float heading, int ticks, float *drive)
 {
     float normal[3];
-    const float ground = terrain_ground(s, x, z, centre_y, normal, 1);
+    const float ground = terrain_ground(s, x, z, centre_y, feet_y, normal, 1);
     if (feet_y > ground || (normal[0] == 0.0f && normal[2] == 0.0f)) return ground;
     /* 0x274a7 reads the pre-turn leg axes and adds the rounded correction
      * after displacement. Even a one-bit negative servo changes the HUD. */

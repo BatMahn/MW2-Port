@@ -1800,12 +1800,18 @@ static int wp_carried(const wp_rec *r, int i)   /* a path (or spin / circling) n
 
 static void wp_reset(wp_task *t, const bwd_path *ph, float now)
 {
+    const bwd_path_point *first = &ph->pt[0];
+    const int parked_start = mech3d_dos_hips && !t->rotate && ph->count > 1 &&
+                             first->p[0] == ph->pt[1].p[0] && first->p[1] == ph->pt[1].p[1] &&
+                             first->p[2] == ph->pt[1].p[2];
+    const int32_t start_angles[3] = {first->pitch, first->yaw, first->roll};
     int k;
     for (k = 0; k < 3; k++) {
         t->pos[k].last = t->ang[k].last = now;
-        t->pos[k].target = t->pos[k].cur = ph->pt[0].p[k];
+        t->pos[k].target = t->pos[k].cur = first->p[k];
         t->ang[k].target = t->ang[k].cur = 0;
-        t->dos_path_angle[k] = 0;
+        /* A stationary first leg is already posed at load time. */
+        t->dos_path_angle[k] = parked_start ? (int32_t)((uint32_t)start_angles[k] << 16) : 0;
     }
 }
 

@@ -483,6 +483,7 @@ int  msim_dos_unit_impact(msim *s, int self, const float start[3], float height,
 typedef struct {
     float eye[3], yaw, pitch, lod_scale, far_clip;
     int32_t near_clip, focal_x, focal_y;
+    int terrain_only;
 } msim_camera;
 
 void msim_dos_initial_lods(msim *s, float lod_scale);

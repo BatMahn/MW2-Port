@@ -722,11 +722,12 @@ static void pal_poly(const gl12_key *key, const sv *p, int n, int lo, int checke
     }
 }
 
-static int dos_shade_corner(int colour, int level)
+static int dos_shade_corner(int colour, int level, int continuous)
 {
     /* 0x3bb80: scale the integral shade nibble after clipping the original 16.16 colour. */
     if (colour < 0x300000) return colour;
-    return (colour & ~0xfffff) + ((colour & 0xf0000) >> 4) * (level + 1);
+    const int shade = colour & (continuous ? 0xfffff : 0xf0000);
+    return (colour & ~0xfffff) + (shade * (level + 1) >> 4);
 }
 
 /* the DOS Gouraud fill (MW2.EXE 0x59e77) exactly, as world.frag computes it per pixel: the polygon's
@@ -867,7 +868,7 @@ static int dos_palette_spans(const wv *v0, int lev, int flat)
             wide[m].raw[1] = 0;
             depth[m] = near_depth;
             /* Select the brightness nibble from the clipped colour. */
-            CF[m] = cockpit || flat >= 0 ? wide[m].raw[0] : dos_shade_corner(wide[m].raw[0], lev);
+            CF[m] = cockpit || flat >= 0 ? wide[m].raw[0] : dos_shade_corner(wide[m].raw[0], lev, v0->screen_dither);
             m++;
         }
         if (i < n && !b_behind) {
@@ -889,14 +890,14 @@ static int dos_palette_spans(const wv *v0, int lev, int flat)
         for (i = 0; i < m; i++) {
             memcpy(V[i], wide[i].screen, sizeof V[i]);
             depth[i] = wide[i].camera[2];
-            CF[i] = cockpit || flat >= 0 ? wide[i].raw[0] : dos_shade_corner(wide[i].raw[0], lev);
+            CF[i] = cockpit || flat >= 0 ? wide[i].raw[0] : dos_shade_corner(wide[i].raw[0], lev, v0->screen_dither);
         }
     }
     if (m < 3) {
         g_lastpoly = s0;
         return 1;
     }
-    if (cockpit && flat < 0) for (i = 0; i < m; i++) CF[i] = dos_shade_corner(CF[i], lev);
+    if (cockpit && flat < 0) for (i = 0; i < m; i++) CF[i] = dos_shade_corner(CF[i], lev, 0);
     ybot = V[0][1];
     for (i = 1; i < m; i++) {
         if (V[i][1] <= V[top][1]) top = i;
