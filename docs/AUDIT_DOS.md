@@ -1460,6 +1460,12 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   from DOS 0x2ab60. The manual check at 0x2a71e holds a waypoint 134 cm
   across and 2997 cm ahead because the original range is 3000 cm.
   The port's former floating point calculation advanced the selector.
+- The inspection branches at 0x2a83b and 0x2a8e3 compare the same
+  horizontal range against the target radius plus 200 m. Structure
+  selection uses the placed model centre (0x2a5c0). The unit selector
+  rejects destroyed targets at 0x2a29e before marking them inspected.
+  The native pump station in Outpost is at (89808, 1273, 11379).
+  Inspection accepts 21088 cm and rejects 21089 cm from that centre.
 - In Cadet Training's Nav Computer lesson, selecting Beta first and
   engaging autopilot visits Beta and Gamma without granting mission
   credit. Both engines cross the two waypoints at the same sampled

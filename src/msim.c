@@ -5214,25 +5214,36 @@ int msim_inspect(msim *s, int actor, int thing)
     /* engine 0x1001d510 (DOS 0x2a7xx): the horizontal distance (+0xc0, 0x1001d970) against the radius + 200 m; 1 inspected,
      * 2 out of range, 3 inspected before */
     if (actor >= 0 && actor < s->actor_count) {
-        if (!s->inspected) return 0;
+        if (!s->inspected || (msim_dos_int && s->units[actor].destroyed)) return 0;
         if (s->inspected[actor]) return 3;                                 /* inspected before (DAT_1024c8ac = 3) */
         dx = (float)s->actors[actor].mech.origin[0] - s->player[0]; dz = (float)s->actors[actor].mech.origin[2] - s->player[2];
         r = (s->radius ? s->radius[actor] : 450.0f) + 20000.0f;           /* the unit's radius +0xe8 (MGEO int[6]) + 200 m (0x102474d0) */
-        if (dx * dx + dz * dz >= r * r) return 2;                          /* inspected only while distance < radius + 200 m */
+        if (msim_dos_int ? dos_level_distance((int32_t)dx, (int32_t)dz) >= r : dx * dx + dz * dz >= r * r)
+            return 2;   /* DOS 0x2a83b compares the selector's integer horizontal distance. */
         s->inspected[actor] = 1;
         return 1;
     }
     if (thing >= 0 && thing < s->bld_count) {
         struct msim_building *g = &s->bld[thing];
-        if (msim_dos_int && g->hp <= 0) return 0;   /* 0x2a4b6 invalidates a destroyed target before inspection. */
+        float point[3];
+        /* 0x2a460 validates the object and reads its placed model centre. */
+        if (msim_dos_int && !thing_point(s, thing, point)) return 0;
         if (g->inspected) return 3;
-        dx = (g->mn[0] + g->mx[0]) * 0.5f - s->player[0]; dz = (g->mn[2] + g->mx[2]) * 0.5f - s->player[2];
-        r = 20000.0f;   /* the thing record's +0x10 + 200 m: the 3Dfx DLL never sets +0x10 (0; the loader 0x1003eb5c and the clear
-                         * 0x10018920 leave it), so 200 m from its point; DOS sets it to the model's bounding radius (0x4fdad) */
-        if (msim_dos_int && s->world && g->intact >= 0 && g->intact < s->world->part_count)
-            r += (float)thing_model_radius(&s->world->parts[g->intact]);   /* DOS 0x2a8d2: +0x10 + 0x4e20 against +0xc0 */
-        if (mw2_development_env("MW2_STATE_DUMP")) printf("INSPECT_THING d=%.0f r=%.0f\n", (double)sqrtf(dx * dx + dz * dz), (double)r);   /* TEST hook (tests/sequences) */
-        if (dx * dx + dz * dz >= r * r) return 2;   /* DOS 0x2a8e3: out of range when radius + 200 m <= the distance */
+        r = 20000.0f;
+        if (msim_dos_int) {
+            dx = point[0] - s->player[0];
+            dz = point[2] - s->player[2];
+            r += (float)thing_model_radius(&s->world->parts[g->intact]);   /* DOS 0x2a8d2 adds the model radius. */
+            const int32_t distance = dos_level_distance((int32_t)dx, (int32_t)dz);
+            if (mw2_development_env("MW2_STATE_DUMP")) printf("INSPECT_THING d=%d r=%.0f\n", distance, (double)r);
+            if (distance >= r) return 2;
+        } else {
+            dx = (g->mn[0] + g->mx[0]) * 0.5f - s->player[0];
+            dz = (g->mn[2] + g->mx[2]) * 0.5f - s->player[2];
+            const float distance2 = dx * dx + dz * dz;
+            if (mw2_development_env("MW2_STATE_DUMP")) printf("INSPECT_THING d=%.0f r=%.0f\n", (double)sqrtf(distance2), (double)r);
+            if (distance2 >= r * r) return 2;
+        }
         g->inspected = 1;
         return 1;
     }

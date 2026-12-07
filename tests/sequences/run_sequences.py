@@ -3494,6 +3494,22 @@ def inspect_target(c):
 
 
 @sequence
+def dos_inspection_requires_intact_mech(c):
+    """The original selector rejects a destroyed mech before an inspection can be awarded."""
+    for destroyed, expected in ((False, '1'), (True, '0')):
+        env = {'MW2_TEST_AIM': '0,5000,0', 'MW2_TEST_TARGET': '0',
+               'MW2_TEST_PASSIVE': '1', 'MW2_TEST_WATCH': '0.1:0'}
+        if destroyed:
+            env['MW2_TEST_AHIT'] = '2:0:3:11:40'
+        run = c.run(f'_{destroyed}', secs=3.5, mission='YELLSCN1', dos_look=True, throttle=0,
+                    twist=0, nostart=True, keys=[(2.05, 'i')], dump='/0.05', env=env)
+        actual = re.findall(r'^INSPECT r=(\d)', run.out, re.M)
+        c(run.at(1.5).get('tgt') == 0 and run.last.get('a_dead') == int(destroyed),
+          'the target was selected before the inspection attempt')
+        c(actual == [expected], 'inspection matches the original result for the target state', str(actual))
+
+
+@sequence
 def key_ramps(c):
     """the key ramp (0x10039ee0 / DOS 0x486e0) with the control table's shifts (0x10256540 +0x18: legs_pan_delta 7,
     pilot_pan 5, zoom_factor 6), per frame at 30 fps: legs (a _delta control: value = 2 x min(value + step, 0.5) a frame)
@@ -7501,6 +7517,15 @@ def inspect_structure_dos_radius(c):
         c(seen['enhanced'][1:] == (20000, '2'), '3Dfx: 200 m - 205 m is out of range', str(seen['enhanced']))
     if 'dos' in seen:
         c(seen['dos'][1:] == (21089, '1'), 'DOS: 200 m + the model radius 10.89 m - inspected', str(seen['dos']))
+    # The original places the station's model centre at (89808, 1273, 11379).
+    for z, distance, expected in ((-9709, 21088, '1'), (-9710, 21089, '2')):
+        run = c.run(f'_boundary_{z}', secs=2.5, mission='ORANSCN1', dos_look=True, throttle=0,
+                    twist=0, nostart=True, keys=[(1.5, 'i')],
+                    env={'MW2_START': f'89808,{z}', 'MW2_START_HEADING': '0',
+                         'MW2_TEST_THING': '1:12', 'MW2_TEST_PASSIVE': '1'})
+        actual = re.findall(r'^INSPECT r=(\d)', run.out, re.M)
+        c(f'INSPECT_THING d={distance} r=21089' in run.out and actual == [expected],
+          f'DOS inspection at {distance} cm matches the original cutoff', str(actual))
 
 
 @sequence
