@@ -1299,6 +1299,20 @@ static float g_fade_level = 1.0f;   /* the opening fade: 0 black .. 1 done */
 static int   g_voice_off;   /* the VOICE slider is at zero or audio is unavailable */
 static int   g_radio_qn;    /* radio lines waiting (the msim end sequence waits for none, DAT_1024f6bc) */
 static int   g_radio_waiting;   /* mission radio lines queued, not yet playing (the voice queue lets them go first) */
+static int radio_has_speech(const char *name)
+{
+    if (!name[0] || !g_ma) return 0;
+    const int type = prj_find_type(g_ma, "SNDS");
+    if (type >= 0 && prj_find_id(g_ma, type, name) > 0) return 1;
+    char path[32];
+    unsigned char *data;
+    size_t size;
+    snprintf(path, sizeof path, "KEATING/%.11s.SFL", name);
+    if (dp_read_file(path, &data, &size) != 0) return 0;
+    free(data);
+    return 1;
+}
+
 /* mission radio messages (mtbl node start / finish SNDS names): on the voice channel, one at a time - a message that
  * arrives while another plays waits for it */
 static void on_radio(void *user, const char *name, const char *text)
@@ -1307,7 +1321,7 @@ static void on_radio(void *user, const char *name, const char *text)
     static int qn, flushed;
     static int32_t t_free = -100000;
     static unsigned char *pcm;
-    static int32_t caption_at = -1;
+    static int32_t caption_at = -1, caption_end_at = -1;
     (void)user;
     if (msim_dos_int && g_sim_ok && g_voice_off) {
         /* 0x41e96 posts one caption on each simulation update. The caption
@@ -1319,17 +1333,30 @@ static void on_radio(void *user, const char *name, const char *text)
                 snprintf(queue[qn].text, sizeof queue[qn].text, "%s", text);
                 queue[qn++].priority = g_sim.ending ? 0x50 : 0x32;
             }
-        } else if (qn && caption_at != g_sim.now) {
+        } else if (caption_at != g_sim.now) {
             caption_at = g_sim.now;
-            if (queue[0].text[0]) hud_message_ex(queue[0].text, 1820, 50);
-            memmove(queue, queue + 1, (size_t)--qn * sizeof queue[0]);
+            if (qn) {
+                if (queue[0].text[0]) hud_message_ex(queue[0].text, 1820, 50);
+                memmove(queue, queue + 1, (size_t)--qn * sizeof queue[0]);
+            }
+            if (!g_sim.ending) caption_end_at = -1;
+            else if (caption_end_at < 0) caption_end_at = g_sim.now;
+            else if (g_sim.now > caption_end_at) {
+                /* 0x16fd9 flushes pending text-only entries after the next
+                 * radio update, preserving captions backed by speech. */
+                int keep = 0;
+                for (int i = 0; i < qn; i++)
+                    if (radio_has_speech(queue[i].name)) queue[keep++] = queue[i];
+                qn = keep;
+                caption_end_at = INT32_MAX;
+            }
         }
         return;
     }
     if (!g_sfx) {
         qn = g_radio_qn = g_radio_waiting = flushed = 0;
         t_free = -100000;
-        caption_at = -1;
+        caption_at = caption_end_at = -1;
         free(pcm);
         pcm = NULL;
         return;
@@ -1346,18 +1373,15 @@ static void on_radio(void *user, const char *name, const char *text)
     if (!name) {   /* drain: start the next queued line when the voice channel is free */
         int st, id;
         int32_t now = g_sim.now;
-        /* pacing (mission time): a line starts as soon as it is queued - DOSBox: YELLSCN1's opener (yell00bS, queued by
-         * the start node at t = 0) one frame after the power-up sound, TNJ1SCN1's trn1_01S as its node completes (2 s);
-         * the port had waited 4 s from the start. A 1.2 s pause after each line (port, kept: the engine plays them back
-         * to back) */
+        /* DOS 0x41df5 advances as soon as the voice channel clears. */
         if (sfx_voice_busy(g_sfx)) { t_free = now; return; }
-        if (!qn || !g_ma || now - t_free < 1200) return;
+        if (!qn || !g_ma || (!msim_dos_int && now - t_free < 1200)) return;
         st = prj_find_type(g_ma, "SNDS");
         id = st >= 0 && queue[0].name[0] ? prj_find_id(g_ma, st, queue[0].name) : -1;
         if (mw2_development_env("MW2_STATE_DUMP")) printf("RADIO now=%d %s id=%d\n", (int)g_sim.now, queue[0].name, id);   /* TEST hook (tests/sequences) */
         int played = 0;
         if (id > 0) {
-            played = !queue[0].text[0] || sfx_voice_audible(g_sfx, id);
+            played = msim_dos_int || !queue[0].text[0] || sfx_voice_audible(g_sfx, id);
             if (played) sfx_play_voice(g_sfx, id, 1.0f);
         } else if (queue[0].name[0]) {   /* not in the archive: the disc's voice files - KEATING\<name>.SFL (the training instructor) */
             char path[32];
@@ -1378,18 +1402,23 @@ static void on_radio(void *user, const char *name, const char *text)
                 free(raw);
             }
         }
-        if (!played && queue[0].text[0]) hud_message_ex(queue[0].text, 1820, 50);
+        if (!msim_dos_int && !played && queue[0].text[0]) hud_message_ex(queue[0].text, 1820, 50);
         memmove(queue, queue + 1, (size_t)--qn * sizeof queue[0]);
         return;
     }
+    /* With DOS speech enabled, the radio dispatcher tries the sound.
+     * The muted path above handles captions, including text-only entries. */
+    if (msim_dos_int && !name[0]) return;
     if (mw2_development_env("MW2_RADIO_TRACE")) fprintf(stderr, "radio %s\n", name);
     if (qn < 8) {   /* lines queued together play in their numbered order (trn1_01S, the 41 s introduction, before trn1_02S) */
         int q2 = qn++;
         g_sim.radio_busy = 1;
         snprintf(queue[q2].name, sizeof queue[q2].name, "%s", name);
         snprintf(queue[q2].text, sizeof queue[q2].text, "%s", text ? text : "");
-        queue[q2].priority = g_sim.ending ? 0x50 : 0x32;
-        while (q2 > 0 && strncasecmp(queue[q2 - 1].name, queue[q2].name, 5) == 0 &&
+        /* DOS 0x423d0 posts objective and result speech at priority 0x50.
+         * Equal-priority lines keep the order in which the mission posts them. */
+        queue[q2].priority = msim_dos_int || g_sim.ending ? 0x50 : 0x32;
+        while (!msim_dos_int && q2 > 0 && strncasecmp(queue[q2 - 1].name, queue[q2].name, 5) == 0 &&
                strcasecmp(queue[q2 - 1].name, queue[q2].name) > 0) {
             struct radio_line tmp = queue[q2 - 1];
             queue[q2 - 1] = queue[q2];
@@ -2787,7 +2816,7 @@ static int sat_ground_matches(int x, int z, int range, int width, int height)
 }
 
 static int sat_dos_ground(const sat_item *items, int count, int ground_count, int range, const float centre[3],
-                          int width, int height, int now, int reuse)
+                          int width, int height, int pad, const float display[2], int now, int reuse)
 {
     const int x = (int)lroundf(centre[0]), z = (int)lroundf(centre[2]), side = (width - 640) / 2;
     /* DOS uses the overhead camera position for face culling at every zoom. */
@@ -2829,7 +2858,7 @@ static int sat_dos_ground(const sat_item *items, int count, int ground_count, in
                 const int view_x = (dx + 1) >> 1;
                 const int view_z = dz / 2;
                 vertices[v][0] = 320 + ((8 * view_x / scale + 2) >> 2);
-                vertices[v][1] = 239 - ((8 * view_z / scale + 2) >> 2);
+                vertices[v][1] = 239 + pad - ((8 * view_z / scale + 2) >> 2);
                 shade[v] = (group | sat_dos_shade(pv[v][1])) * 65536;
             }
             sat_dos_fill(vertices, shade, poly->n, -side, width, height);
@@ -2849,7 +2878,8 @@ static int sat_dos_ground(const sat_item *items, int count, int ground_count, in
         g_sat_ground.now = now;
     }
     g_sat_ground.checked_at = g_sim.now;
-    hud_draw_rect_tex(g_hud, &g_sat_ground.sprite, (float)-side, 0.0f, (float)width, (float)height, NULL);
+    hud_draw_rect_tex(g_hud, &g_sat_ground.sprite, -side + (centre[0] - display[0]) / scale,
+                      -pad + (display[1] - centre[2]) / scale, (float)width, (float)height, NULL);
     return 1;
 }
 
@@ -2864,12 +2894,19 @@ static void sat_readouts(void)
     hud_text(g_hud, 6.4f, 24.0f, label, HP(0xe));
 }
 
-static void sat_draw(int w, int h, int radar_layout)
+/* A high-refresh map samples the last two simulation positions. Keep the
+ * actual overhead camera for collision LOD and for the cached terrain. */
+static void sat_draw(int w, int h, int radar_layout, float blend)
 {
     static sat_item *it;
     static int cap;
     static float *tri, *seg;
     static int tcap, scap;
+    static struct {
+        int32_t time;
+        float previous[2], current[2];
+        int valid;
+    } camera;
     const float range = 100000.0f / (float)(1 << g_sat_i), sc = 640.0f / range;
     const int dos = g_tex_kind == 3;
     if (w <= 0 || h <= 0) return;
@@ -2880,12 +2917,32 @@ static void sat_draw(int w, int h, int radar_layout)
         if (!mw2_development_env("MW2_HULL_FULL")) msim_dos_satellite_lods(&g_sim, centre);
     }
     const float ex = centre[0], ez = centre[2];
+    float display[2] = {ex, ez};
+    const int pad = dos && blend >= 0.0f ? 32 : 0;
+    if (pad) {
+        if (!camera.valid || g_sim.now < camera.time || g_sim.now - camera.time > 50) {
+            camera.previous[0] = camera.current[0] = ex;
+            camera.previous[1] = camera.current[1] = ez;
+        } else if (g_sim.now != camera.time) {
+            memcpy(camera.previous, camera.current, sizeof camera.current);
+            camera.current[0] = ex;
+            camera.current[1] = ez;
+        }
+        camera.valid = 1;
+        camera.time = g_sim.now;
+        const float max_shift = (pad - 1) * ((int)range / 640);
+        if (fabsf(camera.previous[0] - ex) <= max_shift && fabsf(camera.previous[1] - ez) <= max_shift) {
+            display[0] = ex + (camera.previous[0] - ex) * (1.0f - blend);
+            display[1] = ez + (camera.previous[1] - ez) * (1.0f - blend);
+        }
+    } else camera.valid = 0;
     /* the view's half extents in world units (the window can be wider than 4:3) */
-    const float hx = (float)w / ((float)h * 4.0f / 3.0f) * range * 0.5f + 2000.0f, hz = range * 0.375f + 2000.0f;
-    const float raster_x = range * (g_frame_320 ? 0.5f : fmaxf(0.5f, 0.375f * (float)w / h)) + range / 320.0f;
-    const float raster_z = range * (g_frame_320 ? 0.375f : fmaxf(0.375f, (float)h / w - 0.375f)) + range / 320.0f;
-    const int raster_w = g_frame_320 ? 640 : 640 + 2 * (int)ceilf(fmaxf(0.0f, 240.0f * w / h - 320.0f));
-    const int raster_h = g_frame_320 ? 480 : (int)ceilf(fmaxf(480.0f, 640.0f * h / w));
+    const float margin = 2000.0f + pad / sc;
+    const float hx = (float)w / ((float)h * 4.0f / 3.0f) * range * 0.5f + margin, hz = range * 0.375f + margin;
+    const float raster_x = range * (g_frame_320 ? 0.5f : fmaxf(0.5f, 0.375f * (float)w / h)) + (pad + 2) / sc;
+    const float raster_z = range * (g_frame_320 ? 0.375f : fmaxf(0.375f, (float)h / w - 0.375f)) + (pad + 2) / sc;
+    const int raster_w = 2 * pad + (g_frame_320 ? 640 : 640 + 2 * (int)ceilf(fmaxf(0.0f, 240.0f * w / h - 320.0f)));
+    const int raster_h = 2 * pad + (g_frame_320 ? 480 : (int)ceilf(fmaxf(480.0f, 640.0f * h / w)));
     /* Several display frames can share the same world update. */
     const int reuse_ground = dos && g_sim.world && g_sat_ground.checked_at == g_sim.now &&
                              sat_ground_matches((int)lroundf(ex), (int)lroundf(ez), (int)range, raster_w, raster_h);
@@ -2999,10 +3056,13 @@ static void sat_draw(int w, int h, int radar_layout)
         }
     }
     const int ground_drawn = dos && g_sim.world &&
-        sat_dos_ground(it, n, ground_count, (int)range, centre, raster_w, raster_h, ground_moves ? g_sim.now : -1, reuse_ground);
+        sat_dos_ground(it, n, ground_count, (int)range, centre, raster_w, raster_h, pad, display,
+                       ground_moves ? g_sim.now : -1, reuse_ground);
     for (i = 0; i < n; i++) {
         const mech3d_part *pp = &sat_src(it[i].part_src)->parts[it[i].part];
         const wtb_object *o = it[i].object;
+        const float map_x = it[i].part_src == -1 ? ex : display[0];
+        const float map_z = it[i].part_src == -1 ? ez : display[1];
         int nt = 0, ns = 0, col = it[i].side_col, edge_col = col, j;
         if (ground_drawn && col == SAT_SHADED) continue;
         if (col == SAT_BITMAP) {   /* a card: its bitmap, upright on the map at its centre (the engine draws its polygon as it is) */
@@ -3014,7 +3074,7 @@ static void sat_draw(int w, int h, int radar_layout)
             wd = fmaxf(mx[0] - mn[0], mx[2] - mn[2]) * sc; hg = (mx[1] - mn[1]) * sc;
             if (wd < 2.0f) wd = 2.0f;
             if (hg < 2.0f) hg = wd;
-            hud_draw_rect_tex(g_hud, spr, 320.0f + ((mn[0] + mx[0]) * 0.5f - ex) * sc - wd * 0.5f, 240.0f - ((mn[2] + mx[2]) * 0.5f - ez) * sc - hg * 0.5f, wd, hg, NULL);
+            hud_draw_rect_tex(g_hud, spr, 320.0f + ((mn[0] + mx[0]) * 0.5f - map_x) * sc - wd * 0.5f, 240.0f - ((mn[2] + mx[2]) * 0.5f - map_z) * sc - hg * 0.5f, wd, hg, NULL);
             continue;
         }
         for (j = it[i].poly; j <= it[i].poly; j++) {   /* this entry's polygon */
@@ -3035,7 +3095,7 @@ static void sat_draw(int w, int h, int radar_layout)
                 colour = (grp & 0xf0) | shade;
                 for (t = 1; t + 1 < q->n; t++) {
                     const int id[3] = {0, t, t + 1};
-                    for (c3 = 0; c3 < 3; c3++) { xy[c3 * 2] = 320.0f + (pv[id[c3]][0] - ex) * sc; xy[c3 * 2 + 1] = 240.0f - (pv[id[c3]][2] - ez) * sc; }
+                    for (c3 = 0; c3 < 3; c3++) { xy[c3 * 2] = 320.0f + (pv[id[c3]][0] - map_x) * sc; xy[c3 * 2 + 1] = 240.0f - (pv[id[c3]][2] - map_z) * sc; }
                     hud_tris(g_hud, xy, 1, HP(colour));
                 }
                 continue;
@@ -3046,7 +3106,7 @@ static void sat_draw(int w, int h, int radar_layout)
                 if (nt + q->n > tcap) { float *g = realloc(tri, (size_t)(tcap + q->n + 1024) * 6 * sizeof *g); if (!g) break; tri = g; tcap += q->n + 1024; }
                 for (t = 1; t + 1 < q->n; t++) {
                     const int id[3] = {0, t, t + 1};
-                    for (c3 = 0; c3 < 3; c3++) { tri[nt * 6 + c3 * 2] = 320.0f + (pv[id[c3]][0] - ex) * sc; tri[nt * 6 + c3 * 2 + 1] = 240.0f - (pv[id[c3]][2] - ez) * sc; }
+                    for (c3 = 0; c3 < 3; c3++) { tri[nt * 6 + c3 * 2] = 320.0f + (pv[id[c3]][0] - map_x) * sc; tri[nt * 6 + c3 * 2 + 1] = 240.0f - (pv[id[c3]][2] - map_z) * sc; }
                     nt++;
                 }
             }
@@ -3054,8 +3114,8 @@ static void sat_draw(int w, int h, int radar_layout)
             if (ns + q->n > scap) { float *g = realloc(seg, (size_t)(scap + q->n + 1024) * 4 * sizeof *g); if (!g) break; seg = g; scap += q->n + 1024; }
             for (t = 0; t < q->n; t++) {
                 const float *a = pv[t], *b = pv[(t + 1) % q->n];
-                seg[ns * 4] = 320.0f + (a[0] - ex) * sc; seg[ns * 4 + 1] = 240.0f - (a[2] - ez) * sc;
-                seg[ns * 4 + 2] = 320.0f + (b[0] - ex) * sc; seg[ns * 4 + 3] = 240.0f - (b[2] - ez) * sc;
+                seg[ns * 4] = 320.0f + (a[0] - map_x) * sc; seg[ns * 4 + 1] = 240.0f - (a[2] - map_z) * sc;
+                seg[ns * 4 + 2] = 320.0f + (b[0] - map_x) * sc; seg[ns * 4 + 3] = 240.0f - (b[2] - map_z) * sc;
                 ns++;
             }
         }
@@ -3069,7 +3129,7 @@ static void sat_draw(int w, int h, int radar_layout)
             const msim_shot *sh = &g_sim.shots[i];
             float sp = sqrtf(sh->vx * sh->vx + sh->vz * sh->vz), l = 400.0f;
             if (ns + 1 > scap) { float *g = realloc(seg, (size_t)(scap + 1024) * 4 * sizeof *g); if (!g) break; seg = g; scap += 1024; }
-            seg[ns * 4] = 320.0f + (sh->x - ex) * sc; seg[ns * 4 + 1] = 240.0f - (sh->z - ez) * sc;
+            seg[ns * 4] = 320.0f + (sh->x - display[0]) * sc; seg[ns * 4 + 1] = 240.0f - (sh->z - display[1]) * sc;
             if (sp > 1e-3f) { seg[ns * 4 + 2] = seg[ns * 4] - sh->vx / sp * l * sc; seg[ns * 4 + 3] = seg[ns * 4 + 1] + sh->vz / sp * l * sc; }
             else { seg[ns * 4 + 2] = seg[ns * 4] + 1.0f; seg[ns * 4 + 3] = seg[ns * 4 + 1]; }
             ns++;
@@ -3087,7 +3147,7 @@ static void sat_draw(int w, int h, int radar_layout)
             if (!e->alive || !(t = fx_texture(fx_frame(&g_fxd, e, now))) || !(spr = sat_sprite(t))) continue;
             wd = 2.0f * g_fxd.half_w[e->type] * sc;
             if (wd < 3.0f) wd = 3.0f;
-            hud_draw_rect_tex(g_hud, spr, 320.0f + (e->pos[0] - ex) * sc - wd * 0.5f, 240.0f - (e->pos[2] - ez) * sc - wd * 0.5f, wd, wd, NULL);
+            hud_draw_rect_tex(g_hud, spr, 320.0f + (e->pos[0] - display[0]) * sc - wd * 0.5f, 240.0f - (e->pos[2] - display[1]) * sc - wd * 0.5f, wd, wd, NULL);
         }
     }
     if (dos && radar_layout) {
@@ -7612,7 +7672,8 @@ static void test_dump(const char *tag)
 }
 static void test_frame(int w, int h)
 {
-    static int d_phit, d_heat, d_thing, d_bld, d_shot, dump_idx, d_node;
+    static int d_phit, d_heat, d_thing, d_bld, dump_idx, d_node;
+    static uint32_t d_shot;
     static float next_every = -1;
     const char *sd = mw2_development_env("MW2_STATE_DUMP"), *sh = mw2_development_env("MW2_SHOT");
     if (!g_auto_on || !g_sim_ok || !g_world) return;
@@ -7685,10 +7746,11 @@ static void test_frame(int w, int h)
             const char *c = strchr(q, ':');
             if (!c) break;
             sscanf(c + 1, "%255[^,]", fn);
-            if (!(d_shot & (1 << idx)) && g_auto_elapsed >= t) {
+            const uint32_t shot = UINT32_C(1) << idx;
+            if (!(d_shot & shot) && g_auto_elapsed >= t) {
                 unsigned char *px = malloc((size_t)w * (size_t)h * 3);
                 FILE *of = fopen(fn, "wb");
-                d_shot |= 1 << idx;
+                d_shot |= shot;
                 if (px && of) {
                     int y;
                     rb_read_rgb(0, 0, w, h, px);   /* (GL's order: the bottom row first) */
@@ -8462,6 +8524,7 @@ int main(int argc, char **argv)
     int exit_actor_layer_replaced = 0;
     Uint64 drop_fade_t0 = 0;
     int drop_fading = 0, drop_music_started = 0;
+    float sat_blend = -1.0f;
     while (running) {
         SDL_Event e;
         int reload = 0;
@@ -9047,6 +9110,7 @@ int main(int argc, char **argv)
             if (controls_paused) dt = 0;   /* the MAIN MENU (and PAUSE_GAME) pauses the game (WinMain 0x10009770: "pause timer TRUE") */
             float view_dt = dt;
             if (!msim_dos_int || !g_sim_ok || reload) dos_pending = 0.0f;
+            if (reload || !g_satmap || !msim_dos_int || !g_sim_ok) sat_blend = -1.0f;
             if (msim_dos_int && g_sim_ok && dt > 0.0f) {
                 /* DOS rounds movement to centimetres on each game update. At high display refresh rates,
                  * use the same 30 Hz update interval for both members of a contact. */
@@ -9055,6 +9119,9 @@ int main(int argc, char **argv)
                 if (dt >= step) dt = dos_pending;
                 else dt = dos_pending + 1e-6f >= step ? step : 0.0f;
                 dos_pending -= dt;
+                if (g_satmap)
+                    sat_blend = view_dt < step && !test_frame_ticks ?
+                        fminf(1.0f, fmaxf(0.0f, dos_pending / step)) : -1.0f;
             }
             int32_t frame_ms = g_sim_ok && ((g_pl_ok && g_pilot) || g_patrol) ? sim_ms(dt) : 0;
             if (test_frame_ticks && g_sim_ok) {
@@ -11269,7 +11336,7 @@ int main(int argc, char **argv)
         if (draw_satellite) {
             /* The map is the main picture. Draw it before the camera insets. */
             HUD_BEGIN(g_hud, w, h);
-            sat_draw(w, h, g_layout_n > 0);
+            sat_draw(w, h, g_layout_n > 0, sat_blend);
             hud_end(g_hud);
         }
         int wcam = -1;   /* F9 weapon camera: the followed missile in flight */

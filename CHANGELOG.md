@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Smooth DOS Satellite View scrolling between simulation updates on high-refresh displays.
+- Query DOS terrain height after applying AI units’ vertical motion, including their first fall during mission loading. Bronze Anvil’s V-Form starmates now settle on the original opening update.
+- Reject inspection of a destroyed structure even while it is still selected. Destroying the Hip Actuators before inspection leaves the fifth Cadet Training objective unresolved.
+- Play queued DOS mission speech as soon as the preceding clip finishes and preserve it through mission end. With voice enabled, Proving Grounds opens without the extra completion banners. With voice muted or audio unavailable, its mission end clears pending text-only captions in the original order.
+
 ## v2.48 (2026-12-07)
 
 - Skip offscreen outlines and redundant cockpit scenery work in DOS Satellite View. This reduces the rendering load on Iron Piston.

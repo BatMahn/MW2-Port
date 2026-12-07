@@ -3060,7 +3060,11 @@ static void actor_move(msim *s, int i, float dt, int dos_ticks, int starting, in
         s->units[i].jet_forward = firing && (m->turn != 0.0f || jdir);
         combat_motion lift = {0};
         const float dos_heading_before = ac->mech.heading;
-        if (msim_dos_int && !fixed_unit(ac)) lift = msim_dos_lift(&s->units[i], &s->planet, firing, dos_ticks, first_move);
+        if (msim_dos_int && !fixed_unit(ac)) {
+            /* DOS integrates the elapsed loading time on the first drop. */
+            const int lift_ticks = dos_ticks + (first_move ? s->dos_boot_ticks : 0);
+            lift = msim_dos_lift(&s->units[i], &s->planet, firing, lift_ticks, first_move);
+        }
         float dy_frame = msim_dos_int ? lift.dy : fixed_unit(ac) ? 0.0f : combat_jets_dy(&s->units[i], m->jet, dt);
         float dy_done = 0.0f, vy3 = 0.0f;
         int imp3 = 0, land3 = 0;
@@ -3412,7 +3416,8 @@ static void actor_move(msim *s, int i, float dt, int dos_ticks, int starting, in
         else {
             float probe_h = s->centre_h ? s->centre_h[i] : 550.0f;
             float y3 = s->units[i].y + dy_done;
-            float probe_y = s->units[i].y - high_flight_lift(s, i);
+            /* DOS 0x27342 samples the accepted position after vertical motion. */
+            float probe_y = (msim_dos_int ? y3 : s->units[i].y) - high_flight_lift(s, i);
             float x = (float)ac->mech.origin[0], z = (float)ac->mech.origin[2];
             s->units[i].ground = msim_dos_int
                 ? msim_dos_drive_ground(s, x, z, probe_y + probe_h, y3, dos_heading_before, dos_ticks, &m->spd_servo)
@@ -5207,6 +5212,7 @@ int msim_inspect(msim *s, int actor, int thing)
     }
     if (thing >= 0 && thing < s->bld_count) {
         struct msim_building *g = &s->bld[thing];
+        if (msim_dos_int && g->hp <= 0) return 0;   /* 0x2a4b6 invalidates a destroyed target before inspection. */
         if (g->inspected) return 3;
         dx = (g->mn[0] + g->mx[0]) * 0.5f - s->player[0]; dz = (g->mn[2] + g->mx[2]) * 0.5f - s->player[2];
         r = 20000.0f;   /* the thing record's +0x10 + 200 m: the 3Dfx DLL never sets +0x10 (0; the loader 0x1003eb5c and the clear
@@ -8728,7 +8734,7 @@ static int can_move(const msim *s, float x0, float z0, float x, float z, float y
     return 1;
 }
 
-static float terrain_ground(const msim *s, float x, float z, float y, float feet_y, float *nout, int dos_movement)
+static float terrain_ground(const msim *s, float x, float z, float y, float *nout, int dos_movement)
 {
     /* engine 0x10010080 over the collision list: the type 5 terrain (its quadtree, qt_ground) and the type 0 boxes (their
      * top inside their XZ extent, 0x1000d1f0); the highest surface within 10 m of y (y < h + 10 m and h - 10 m < y) wins,
@@ -8754,10 +8760,6 @@ static float terrain_ground(const msim *s, float x, float z, float y, float feet
         } else if (c->type == 0) {
             if (!cobj_now(s, c, box, sph) || x < box[0] || x > box[1] || z < box[4] || z > box[5]) continue;
             h = box[3];
-            /* The parked Bronze Anvil DropShip can overhang a V-Form
-             * starmate. Keep its deck out of the ground search from below. */
-            if (dos_movement && h - feet_y >= 1000.0f && c->moving &&
-                strcmp(s->world->parts[c->part].rec, "BRONDRP2") == 0) continue;
         } else continue;
         if (dos_movement && ny != t->dos_query_normal)
             memcpy(t->dos_query_normal, ny, sizeof selected_normal);
@@ -8776,14 +8778,14 @@ static float terrain_ground(const msim *s, float x, float z, float y, float feet
 
 float msim_ground_n(const msim *s, float x, float z, float y, float *nout)
 {
-    return terrain_ground(s, x, z, y, y, nout, 0);
+    return terrain_ground(s, x, z, y, nout, 0);
 }
 
 float msim_dos_drive_ground(msim *s, float x, float z, float centre_y, float feet_y,
                            float heading, int ticks, float *drive)
 {
     float normal[3];
-    const float ground = terrain_ground(s, x, z, centre_y, feet_y, normal, 1);
+    const float ground = terrain_ground(s, x, z, centre_y, normal, 1);
     if (feet_y > ground || (normal[0] == 0.0f && normal[2] == 0.0f)) return ground;
     /* 0x274a7 reads the pre-turn leg axes and adds the rounded correction
      * after displacement. Even a one-bit negative servo changes the HUD. */

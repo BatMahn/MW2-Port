@@ -1615,6 +1615,23 @@ def cadet_training_voice_case_insensitive(c):
 
 
 @sequence
+def cadet_training_inspection_requires_intact_structure(c):
+    """Destroying the Hip Actuators before inspection leaves lesson five's goal unresolved."""
+    for mission in ('TNJ5SCN1', 'TNW5SCN1'):
+        for destroyed in (False, True):
+            env = {'MW2_START': '94948,-91700', 'MW2_START_HEADING': '180', 'MW2_RADIO_TRACE': '1'}
+            if destroyed:
+                env['MW2_TEST_BLD_KILL'] = '2:47'
+            case = f'{mission}_{"destroyed" if destroyed else "intact"}'
+            r = c.run('_' + case, secs=5, mission=mission, dos_look=True, mech='maddog/mdg01trn',
+                      nostart=True, throttle=0, keys=[(.75, 'q'), (1.10, 'q'), (2.05, 'i')], env=env)
+            c(r.at(1.2).get('thing') == 47, case + ' targets the Hip Actuators')
+            c(r.at(2.4).get('thing') == (-1 if destroyed else 47), case + ' keeps the target until destruction')
+            goal_completed = re.search(r'^radio node 4 at ', r.out, re.M) is not None
+            c(goal_completed == (not destroyed), case + ' advances the goal only for the intact structure')
+
+
+@sequence
 def touchdown(c):
     """coordinator: the touch-down - YELLSCN1's start point (YELLST01 NAVP y 25 m) drops the player: MECMTNSF 0xe6 (fall
     speed up to 16.154 cm/tick, MECMTNHD 0xe5 faster; 0x10019e28 -> 0x1001c0a0, nothing below 5.384) and the camera jolt
@@ -2852,6 +2869,43 @@ def dos_objective_radio_captions(c):
         c(actual == tick, f'{caption} appears on the original DOS update', str(actual))
 
 @sequence
+def dos_radio_flushes_text_only_objectives(c):
+    """DOS Proving Grounds drops the pending text-only captions after the result."""
+    frames = ' '.join(map(str, range(168, 855, 14)))
+    run = c.run(secs=5, throttle=0, mech='maddog/mdg00std', mission='PROVSCN1', dos_look=True,
+                files={name: None for name in no_star_files() if name != 'USERSTAR.BWD'},
+                env={'MW2_TEST_FRAME_TICKS': frames, 'SDL_AUDIODRIVER': 'none'})
+    for star, tick in enumerate((168, 182, None, None, None), 1):
+        caption = f'Destroy Enemy Mech Star {star} successful.'
+        time = run.msg_time(caption)
+        actual = round(time * 182 / 1000) if time is not None else None
+        c(actual == tick, f'objective {star} follows the original radio queue', str(actual))
+
+
+@sequence
+def dos_radio_plays_next_when_channel_clears(c):
+    """The DOS radio starts the failure line as soon as the previous clip finishes."""
+    run = c.run(secs=25, throttle=0, keys=[(8, 'ctrl+alt+x')], nostart=True, dos_look=True,
+                env={'MW2_TEST_PASSIVE': '1', 'MW2_SFX_LOG': '1', 'MW2_SFX_SIMCLOCK': '1'})
+    preceding = re.search(r'^SFXLOG (\d+\.\d+) snd 16 .* voice$', run.out, re.M)
+    failure = re.search(r'^SFXLOG (\d+\.\d+) snd 118 .* voice$', run.out, re.M)
+    gap = float(failure[1]) - float(preceding[1]) if preceding and failure else None
+    c(gap is not None and 2.3 <= gap < 2.5,
+      'the failure line follows the preceding 2.37-second clip', str(gap))
+
+
+@sequence
+def dos_radio_keeps_queued_instructor_speech(c):
+    """The DOS end-of-mission flush preserves pending mission speech."""
+    run = c.run(secs=62, mission='TNJ1SCN1', dos_look=True, throttle=0, nostart=True,
+                keys=[(8, 'ctrl+alt+x')],
+                env={'MW2_START': '-14863,46816', 'MW2_START_HEADING': '0', 'MW2_SFX_SIMCLOCK': '1'})
+    names = re.findall(r'^RADIO now=\d+ (\S+) id=-?\d+', run.out, re.M)
+    c([name.lower() for name in names] == ['trn1_02s', 'trn1_01s', 'gene001f'],
+      'the queued instructor clip plays before the failure line', str(names))
+
+
+@sequence
 def dos_end_prompt(c):
     """the DOS end (MW2.EXE 0x16e80): the player's star resolved (here: self-destruct, failed at once), the radio idle
     (DAT_00097ddc; the voice off so it is idle in simulation time) - "Press any key to exit..." past 3 whole seconds
@@ -3740,11 +3794,11 @@ def dos_weapon_fire_visible(c):
     env = {'MW2_KILL_ACTOR': '0,9999', 'MW2_TEST_TARGET': '0', 'MW2_TEST_STANDOFF': 30000, 'MW2_TEST_HOLD_ACTOR': '0',
            'MW2_GROUPS': '1:0,1,2,3,4,5,6,7,8,9'}
     box = (0.15, 0.1, 0.85, 0.7)
-    glow = lambda r_, g, b: (r_ > 200) & (g > 150) & (b < 120)
+    exhaust = lambda r_, g, b: (r_ == 255) & (g == 207) & (b == 0)
     red = lambda r_, g, b: (r_ > 200) & (g < 60) & (b < 60)
     r = c.run(secs=12.5, env=env, hold=[(11, 11.1, 'numlock')], shots=[(10.8, 'before'), (11.3, 'after')], dos_look=True)
-    g0, g1 = count_px(r.shots['before'], glow, box), count_px(r.shots['after'], glow, box)
-    c(g1 > g0 + 100, 'DOS: the LRMs drawn (exhaust discs)', 'glow px %d -> %d' % (g0, g1))
+    g0, g1 = count_px(r.shots['before'], exhaust, box), count_px(r.shots['after'], exhaust, box)
+    c(g1 > g0 + 10, 'DOS: the LRMs drawn (exhaust discs)', 'exhaust px %d -> %d' % (g0, g1))
     env['MW2_VISION'] = 2
     r = c.run('_ie', secs=12.5, env=env, hold=[(11, 11.1, 'numlock')], shots=[(10.8, 'before'), (11.3, 'after')], dos_look=True)
     r0, r1 = count_px(r.shots['before'], red, box), count_px(r.shots['after'], red, box)
@@ -4359,6 +4413,26 @@ def dos_satellite_releases_to_end_camera(c):
         end = r.at(11.7)
         c((end.get('satmap'), end.get('camode'), end.get('ejected'), end.get('dead')) == (0, camera, ejected, 1),
           action + ': the end camera takes over the view')
+
+
+@sequence
+def dos_satellite_scrolls_between_updates(c):
+    """A moving Iron Piston map can redraw between DOS movement updates at 144 fps."""
+    shots = [((frame + .2) / 144, str(frame)) for frame in range(732, 764)]
+    run = c.run(secs=5.4, mission='BLONSCN1', dos_look=True, mech='timbrwlf/tbr00std',
+                size='1280x960', throttle=1, nostart=True, dump='/0.00694', shots=shots,
+                env={'MW2_TEST_FPS': '144', 'MW2_RENDER': '1280x960', 'MW2_RADARMODE': '2', 'MW2_SAT_ZOOM': '2',
+                     'MW2_TEST_PASSIVE': '1', 'MW2_START': '15000,-25000', 'MW2_START_HEADING': '0'})
+    frames = []
+    for _, label in shots:
+        w, h, pixels = ppm(run.shots[label])
+        c((w, h) == (1280, 960), 'the map is rendered at the requested resolution')
+        frames.append(b''.join(pixels[3 * (y * w + 150):3 * (y * w + 500)] for y in range(220, 725)))
+    rendered_changes = sum(a != b for a, b in zip(frames, frames[1:]))
+    updates = {s['now'] for s in run.states if shots[0][0] - .01 <= s['t'] <= shots[-1][0] + .01}
+    c(len(updates) <= 8 and rendered_changes >= 13,
+      'map terrain moves on more frames than the DOS simulation updates',
+      f'{len(updates)} simulation positions, {rendered_changes} frame changes')
 
 
 @sequence
@@ -8319,6 +8393,8 @@ def dos_fog_polygon_key(c):
     r = c.run('', secs=1.0, throttle=0, mission='PROVSCN1', nostart=True, mech='maddog/mdg00std', size='1024x768', dos_look=True,
               shots=[(0.6, 'p')], files={name: None for name in no_star_files() if name != 'USERSTAR.BWD'},
               env={'MW2_CONFIG': config})
+    c(r.msg_time('Destroy Enemy Mech Star 1 successful.') is None,
+      'speech-enabled Proving Grounds does not display an objective banner')
     path = r.shots.get('p')
     c(path and os.path.exists(path), 'picture')
     if not path or not os.path.exists(path):
@@ -9395,6 +9471,13 @@ def cockpit_controls_name_typing(c):
         return
     os.makedirs(os.path.join(OUT, c.name), exist_ok=True)
     gd, cfg = _shell_game(c)
+    # This sequence writes CONFIG00 and CONFIG01. Give it its own GIDDI
+    # directory so it cannot modify the shared disc data or another test.
+    giddi = os.path.join(gd, 'GIDDI')
+    if os.path.islink(giddi):
+        source = os.path.realpath(giddi)
+        os.unlink(giddi)
+        shutil.copytree(source, giddi)
     ref = os.path.join(REPO, 'docs', 'reference')
 
     def run(name, events):
@@ -11340,6 +11423,25 @@ def aquiline_fire_native_startup_route(c):
     simultaneous = re.findall(r'^plhit 37\.38 from 0 w 26 group (\d+) right (-?\d+) up (\d+) fwd (-?\d+)', run.out, re.M)
     c(simultaneous == [('3', '-813', '983', '-466'), ('6', '-733', '973', '124')],
       'the posed launchers hit the torso and left arm on the same update', str(simultaneous))
+
+
+@sequence
+def bronze_anvil_vform_starts_under_deck(c):
+    """DOS applies the first fall before measuring the floor under a V-Form starmate."""
+    star = bytearray(userstar_with_mate('nova', 'nva00std'))
+    first = star.index(b'GPS\0')
+    second = star.index(b'GPS\0', first + 4)
+    size, = struct.unpack_from('<I', star, second + 4)
+    third = second + size
+    star[third:third] = star[second:third]
+    struct.pack_into('<I', star, 4, len(star))
+    for offset, model, loadout in ((first, 31, 76), (second, 28, 53), (third, 31, 76)):
+        struct.pack_into('<HH', star, offset + 8, loadout, model)
+    star[second + 36:second + 54] = b'kitfox\0\0\0ktf00std\0'
+    run = c.run(secs=0.7, mission='BRONSCN1', dos_look=True, mech=None, throttle=0,
+                files={'USERSTAR.BWD': star}, env={'MW2_OF': 'vform', 'MW2_AI_TRACE': '1'})
+    c(re.search(r'^ai 0\.3\ds actor 1 at -92799,-26411 y 0\b', run.out, re.M) is not None,
+      'the Nova reaches ground under the deck during the opening drop')
 
 
 @sequence

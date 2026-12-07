@@ -1416,6 +1416,21 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   and fall between unit spawns on Golden Spade. Replaying allocation and animation binding from
   DOSBox matched all 240 distinct animated node countdowns across 23 units in HEIDSCN1, YELLSCN1,
   TNJ1SCN1 and GOLDSCN1. The next shared phase after scene loading also matched in all four.
+- The first Bronze Anvil update includes 168 loading ticks. A Nova in V-Form
+  starts with its centre at 875 cm. Its accepted vertical move places the
+  ground probe at 457 cm (0x27342), below the DropShip's 1,792 cm deck.
+  The probe selects the floor at 0 cm and the Nova settles at a centre
+  height of 675 cm. The port uses that post-move probe for AI units and
+  includes the loading interval in their first fall when gameplay starts
+  on the live clock.
+- The fifth Wolf and Jade Falcon training missions require a successful
+  inspection of the Hip Actuators. Calling the original DOS inspection
+  handler (0x2a670) for a selected structure sets bit 0x20 while it is
+  intact. The destroyed flag 0x04 instead invalidates the selection
+  (0x2a4b6), leaving the inspection bit clear. The port now checks
+  that flag's equivalent before accepting an inspection, even if
+  target upkeep has yet to drop the selection. The regression presses
+  Inspect on the first update after destruction in both missions.
 - Movement integrates signed 16.16 world velocity in fixed game ticks and rounds each displacement
   down to whole centimetres before updating heading (0x26ada–0x275b0). Using the captured controller
   state, pre-contact velocity and displacement matched in 3,099 walking and coasting frames from
