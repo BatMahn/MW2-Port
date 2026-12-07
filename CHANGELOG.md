@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Draw the detached DOS sky in its original painter order on GPU renderers, restoring thin scanlines and overlaps in Tan and Marooned.
+- Render DOS flat-shaded faces that collapse to thin screen spans on GPU, restoring scenery details in Bronze Anvil, Scorching Sand, and Cadet Training.
 - Match the original centimetre-precision reach check for mission objectives that use navpoints, units, or structures.
 - Use the original DOS distance for manually selected navpoints so they advance at the same boundary as autopilot.
 - Match DOS inspection range against the selected target's actual position and reject a mech destroyed immediately before inspection.

@@ -485,6 +485,12 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   Ranked faces use the same integer span test as the world queue.
   This restores 82 indices in Tan and 37 in Marooned without losing
   a match in the 49 captured openings.
+- The flat rasterizer at 0x59180 can write a one-pixel-wide span even
+  when projection puts several corners in the same column. The GPU
+  now submits conservative bounds for those ranked flat faces and
+  lets its DOS span test choose the pixels. This restores 65 indices
+  across the 49 openings without losing a match. That leaves 42 exact
+  openings and 103 mismatched indices across the full sweep.
 - The DOS satellite background uses palette entry 0xef from the current cockpit palette. Aquiline Fire,
   Pyre Light and Flame Tongue were checked. The 3D map uses the currently installed renderer's ground texture
   average. Destroyed structures and their children draw solid black on the map. The Silver Staff Chemical Plant

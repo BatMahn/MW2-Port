@@ -423,6 +423,7 @@ void main() {
       vec2 extent = high - low;
       const float edge_pad = 3.0, miter_limit = 24.0;
       bool ranked_gouraud = u_dos == 1 && pit == 0 && span_kind == 3 && a_tic.w == 1.0;
+      bool ranked_flat = exact_flat && packed && a_tic.w == 1.0;
       bool capped_miter = false;
       if (ranked_gouraud && !collapsed_edge) {
         // The miter length squared is 2 * edge_pad² / (1 + dot).
@@ -434,8 +435,10 @@ void main() {
           if (dot(incoming, outgoing) < limit_dot) { capped_miter = true; break; }
         }
       }
-      if (u_dos == 1 && near_plane > 0 && pit == 0 && span_kind == 3 && a_texsel != 0.0 &&
-          !collapsed_edge && area >= 0.0 && (capped_miter || (extent.y >= 3.0 && area <= extent.y))) {
+      bool thin_flat = ranked_flat && extent.y > 0.0 &&
+                       abs(area) <= 4.0 * max(extent.x, extent.y);
+      if (thin_flat || (u_dos == 1 && near_plane > 0 && pit == 0 && span_kind == 3 && a_texsel != 0.0 &&
+          !collapsed_edge && area >= 0.0 && (capped_miter || (extent.y >= 3.0 && area <= extent.y)))) {
         // A subpixel-thin face can still cover a sample on each DOS scanline.
         // Give the fragment stage conservative coverage for its integer spans.
         gl_Position = t < 2 ? dos_cockpit_span_position(Q, n, n > 3, t, cn)
