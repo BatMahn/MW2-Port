@@ -3659,10 +3659,19 @@ void msim_step(msim *s, int32_t dt_ms)
          * Units can land during the first update, before any startup rolls. */
         for (i = 0; s->minds && s->ai_ok && i < s->actor_count; i++) {
             if (!s->armed[i]) continue;
-            if (first_frame) s->units[i].offline = 1;
-            if (s->units[i].destroyed) actor_wreck_move(s, i, dt, dos_ticks);
-            else actor_move(s, i, dt, dos_ticks, s->units[i].offline,
-                            s->units[i].jets > 0 && !s->units[i].no_jump, first_frame);
+            combat_unit *unit = &s->units[i];
+            if (first_frame) unit->offline = 1;
+            const int starting = unit->offline;
+            /* The prior controller visit can promote a ’Mech at 0x28249.
+             * Use that state for contact while applying its stored drive inputs. */
+            if (starting && !first_frame && s->actors[i].unit_class == 1 &&
+                s->online_at && s->online_at[i] >= 0.0f && (float)(s->now - dt_ms) >= s->online_at[i] &&
+                !(s->powered_down && s->powered_down[i]))
+                unit->offline = 0;
+            if (unit->destroyed) actor_wreck_move(s, i, dt, dos_ticks);
+            else actor_move(s, i, dt, dos_ticks, starting,
+                            unit->jets > 0 && !unit->no_jump, first_frame);
+            unit->offline = starting;
 
             /* Projectiles and steering probes run after movement in DOS.
              * Repose the already selected collision model at the new location. */
@@ -5774,11 +5783,6 @@ static void dos_ai_weapon_step(msim *s, int i, float dt, int ticks, int starting
         unit_startup(s, i);
     }
     combat_actor_shots(s, i, (float)ticks);
-    /* The DOS ’Mech controller makes state 2 visible to the next movement
-     * pass at 0x28249. Weapon input in this visit used the previous state. */
-    if (s->actors[i].unit_class == 1)
-        unit->offline = (s->online_at && (s->online_at[i] < 0.0f || (float)s->now < s->online_at[i])) ||
-                        (s->powered_down && s->powered_down[i]);
 }
 
 static void player_combat_pose(msim *s)
