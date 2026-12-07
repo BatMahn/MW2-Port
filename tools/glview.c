@@ -2799,12 +2799,24 @@ static void sat_dos_fill(int vertices[][2], const int *shade, int n, int left, i
         int end = span.x + span.width + 1;
         if (end > right) end = right;
         uint32_t *row = g_sat_ground.pixels + (size_t)y * (size_t)width;
-        for (int x = start; x < end; x++) {
-            const int offset = x - span.x;
-            const int dither = ((offset + y - first_y) & 1) ? 0 : 0x7fff;
-            const uint8_t index = (uint8_t)((span.shade + (offset / 2) * span.step + dither) >> 16);
-            row[x - left] = g_sat_ground.palette[index];
+        if (start >= end) continue;
+        const int dither_even = ((y - first_y) & 1) ? 0 : 0x7fff;
+        const int dither_odd = 0x7fff - dither_even;
+        const int offset = start - span.x;
+        int value = span.shade + (offset / 2) * span.step;
+        int x = start;
+        /* Keep pairs aligned to the unclipped span, even on a clipped row. */
+        if (offset & 1) {
+            row[x - left] = g_sat_ground.palette[(uint8_t)((value + dither_odd) >> 16)];
+            x++;
+            value += span.step;
         }
+        for (; x + 1 < end; x += 2) {
+            row[x - left] = g_sat_ground.palette[(uint8_t)((value + dither_even) >> 16)];
+            row[x + 1 - left] = g_sat_ground.palette[(uint8_t)((value + dither_odd) >> 16)];
+            value += span.step;
+        }
+        if (x < end) row[x - left] = g_sat_ground.palette[(uint8_t)((value + dither_even) >> 16)];
     }
 }
 
@@ -3776,8 +3788,10 @@ static void player_nav_arrival(int nv, int dos_autopilot)
     if (nv < 0 || nv >= g_sim.nav_count || nv >= 256 || !g_sim.navs[nv].selectable) return;
     msim_nav *nav = &g_sim.navs[nv];
     const float dx = nav->x - (float)g_pl.origin[0], dz = nav->z - (float)g_pl.origin[2];
-    const float distance = dos_autopilot ? (float)dos_level_distance((int32_t)dx, (int32_t)dz)
-                                         : sqrtf(dx * dx + dz * dz);
+    /* Both DOS arrival paths compare the selector's integer horizontal
+     * range from 0x2ab60, including the manual check at 0x2a71e. */
+    const float distance = msim_dos_int ? (float)dos_level_distance((int32_t)dx, (int32_t)dz)
+                                       : sqrtf(dx * dx + dz * dz);
     if (distance >= nav->radius) return;
     if (!g_nav_seen[nv]) {
         g_nav_seen[nv] = 1;

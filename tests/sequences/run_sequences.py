@@ -947,6 +947,25 @@ def override_death_mission_failed(c):
 
 
 @sequence
+def aquiline_fire_protects_wreck_until_download(c):
+    """An inspection opens the download, and the wreck must survive until it finishes."""
+    for label, inspect, kill, outcome in (('uninspected', False, 2, 3),
+                                         ('downloading', True, 16.3, 3),
+                                         ('downloaded', True, 28.5, 0)):
+        run = c.run('_' + label, secs=34, mission='AQUASCN1', dos_look=True, throttle=0,
+                    twist=0, nostart=True, keys=[(2.1, 'i')] if inspect else [], files=voice_off_cfg(),
+                    env={'MW2_START': '-71830,-62590', 'MW2_START_HEADING': '0', 'MW2_TEST_PASSIVE': '1',
+                         'MW2_TEST_THING': '0.8:48', 'MW2_TEST_BLD_KILL': f'{kill}:48'})
+        result = (run.last.get('bld_destroyed'), run.last.get('outcome'))
+        c(result == (1, outcome), f'{label} wreckage has the original mission result', str(result))
+        if inspect:
+            c('INSPECT r=1 text=Hermione' in run.out, f'{label} run inspected the wreckage')
+        if not outcome:
+            c(re.search(r'table 0 node 8 destroy ok target aquaare2', run.out) is not None,
+              'destruction counts after the download while the player is away from dustoff')
+
+
+@sequence
 def aquiline_wreck_wolf_decals(c):
     """Both of the intact Hermione's insignia appear on the slanted hull."""
     import numpy as np
@@ -7631,6 +7650,16 @@ def nav_visited_only_engine_paths(c):
     c(f is not None and f['navseen'] == 2 and dA(f) < 30 and before and dA(before[-1]) > 28,
       'through Alpha: flagged (bit 1) once inside its 30 m', '%s' % (f and '%.1f m (before %.1f m)' % (dA(f), dA(before[-1]) if before else -1)))
     c(len(re.findall(r'SFXLOG [\d.]+ snd 231 ', r.out)) == 1, 'one MECNAVPT (0xe7)', str(len(re.findall(r'SFXLOG [\d.]+ snd 231 ', r.out))))
+
+@sequence
+def dos_manual_nav_arrival_uses_original_range(c):
+    """The original selector measures a 30 m boundary with its integer range."""
+    for z, expected in ((43819, (1, 0)), (43824, (2, 2))):
+        run = c.run(f'_{z}', secs=2.5, mission='TNJ1SCN1', dos_look=True, throttle=0, twist=0,
+                    nostart=True, keys=[(1, 'n')], env={'MW2_START': f'-14997,{z}', 'MW2_START_HEADING': '0'})
+        actual = (run.last.get('nav'), run.last.get('navseen'))
+        c(actual == expected, f'Nav Alpha selection at Z={z} matches DOS', str(actual))
+
 
 @sequence
 def contact_retest_by_edition(c):

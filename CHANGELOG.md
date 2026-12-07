@@ -4,6 +4,8 @@
 
 - Draw the detached DOS sky in its original painter order on GPU renderers, restoring thin scanlines and overlaps in Tan and Marooned.
 - Match the original centimetre-precision reach check for mission objectives that use navpoints, units, or structures.
+- Use the original DOS distance for manually selected navpoints so they advance at the same boundary as autopilot.
+- Reduce CPU time spent shading DOS Satellite View terrain by advancing the dither ramp once per pixel pair.
 - Use the DOS face order for the Firemoth’s lower cockpit struts, restoring the original shading where they meet the crossbar.
 - Smooth DOS Satellite View scrolling between simulation updates on high-refresh displays.
 - Query DOS terrain height after applying AI units’ vertical motion, including their first fall during mission loading. Bronze Anvil’s V-Form starmates now settle on the original opening update.

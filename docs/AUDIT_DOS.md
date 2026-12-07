@@ -1456,11 +1456,21 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   but rejects (20000,1,0), which rounded inside in the port. It also
   compares the low 32 bits of the difference at equality. The native
   differential test covers those thresholds and the default radius.
+- Manual nav selection and autopilot both compare the horizontal range
+  from DOS 0x2ab60. The manual check at 0x2a71e holds a waypoint 134 cm
+  across and 2997 cm ahead because the original range is 3000 cm.
+  The port's former floating point calculation advanced the selector.
 - In Cadet Training's Nav Computer lesson, selecting Beta first and
   engaging autopilot visits Beta and Gamma without granting mission
   credit. Both engines cross the two waypoints at the same sampled
   positions and produce the same abort report with Alpha, Beta and
   Gamma unfinished.
+- In Aquiline Fire, the Hermione's protection objective fails if the
+  wreckage is destroyed before inspection or during the download. The
+  original protection node fails on the update that sees the wreck's
+  destroyed flag at either point. After the download, the same flag
+  completes the destruction objective. Port checks exercise the three
+  paths using the normal Inspect action and controlled wreck damage.
 - Movement integrates signed 16.16 world velocity in fixed game ticks and rounds each displacement
   down to whole centimetres before updating heading (0x26ada–0x275b0). Using the captured controller
   state, pre-contact velocity and displacement matched in 3,099 walking and coasting frames from
