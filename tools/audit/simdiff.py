@@ -62,6 +62,35 @@ def dif_block(e, invuln=0, coll=1, heat=1, level=1):
     d = e.alloc(8); e.write(d, bytes([0, invuln, 1, coll, heat, level, 0, 0])); e.w32(DIFPTR, d); return d
 
 @test
+def dos_objective_nav_reach(rep, rnd, n):
+    """Compare the original objective's spherical reach test (0x16190)."""
+    port = lib('msim')
+    e = emu()
+    obj, ref, nav = e.alloc(0x80), e.alloc(2), 0xf8b30
+    e.write(ref, b'\x00\x01')  # NAVP index zero.
+    e.w32(0xfb564, 0)
+    e.w32(0xf8a40, obj)
+    e.w32(PLAYER, 1)  # No player visit cue during this distance test.
+    cases = [
+        (20000, 0, 0, 20000), (20000, 1, 0, 20000), (19999, 200, 0, 20000),
+        (0, 0, 20000, 0), (0, 1, 20000, -1),
+        (65536, 0, 3000, 3000), (65536, 1, 3000, 3000),
+    ]
+    for _ in range(n):
+        scale = rnd.randint(1, 60000)
+        x, z = 3 * scale, 4 * scale
+        if rnd.randrange(2):
+            x = -x
+        cases.extend((x, y, z, 5 * scale + adjust) for y, adjust in ((0, -1), (0, 0), (1, 0), (1, 1)))
+    for x, y, z, radius in cases:
+        for axis, coordinate in enumerate((x, y, z)):
+            e.w32(obj + 0x50 + 4 * axis, coordinate)
+        e.w32(nav + 0x10, radius)
+        native = e.call(0x16190, eax=ref, edx=0)
+        actual = port.shim_objective_nav_reach(x, y, z, radius)
+        rep.check(actual == native, ((x, y, z, radius), native, actual))
+
+@test
 def heat_state(rep, rnd, n):
     """MW2.EXE 0x24f90 (the per-frame heat: sinking - doubled shut down -, the 66 warning, the 81 sequence, the shutdown
     0x444 ticks on, BlowAmmo 0x71c ticks into a shutdown above 100, the restart) vs combat_tick (DOS), for the player;

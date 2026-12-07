@@ -2307,6 +2307,51 @@ static void dos_vertex_depth(glr_layer *layer, float **depth, const glr_dos_face
     }
 }
 
+enum { DOS_DEPTH_MAX = (1 << 24) - 1 };
+
+/* Keep room for unranked geometry and separate consecutive painter entries. */
+static int dos_rank_depth(const glr *r, int sort_key, int previous)
+{
+    const int key = sort_key & ~0x40000000;
+    const double z = 0.5 * (1.0 + (double)r->F.u_dos_depth[0] + (double)r->F.u_dos_depth[1] / key);
+    int depth = sort_key & 0x40000000 ? DOS_DEPTH_MAX - 1 : (int)lround(z * DOS_DEPTH_MAX);
+    if (depth > previous - 2) depth = previous - 2;
+    return depth < 0 ? 0 : depth;
+}
+
+/* The detached sky uses its own painter queue, with the previous frame's
+ * depth mode and no far limit (MW2.EXE 0x105ad). */
+static void dos_sky_depths(glr *r, const float eye[3], const int64_t rows[3][3],
+                           int w, int h, const int shifts[2], int depth_mode)
+{
+    glr_layer *layer = &r->layer[GLR_SKY];
+    const int capacity = layer->dos_face_count;
+    if (!capacity) return;
+    int *indices = malloc((size_t)capacity * 2 * sizeof *indices);
+    if (!indices) return;
+    int *keys = indices + capacity;
+    int count = 0;
+    for (int i = 0; i < capacity; i++) {
+        glr_dos_face face = layer->dos_faces[i];
+        if (face.sort_only) continue;
+        face.flags = (face.flags & ~(DOS_DEPTH_AVERAGE | DOS_DEPTH_NEAREST)) | depth_mode;
+        glr_dos_queue_entry item = {.face = &face, .layer = GLR_SKY};
+        if (dos_face_key(&item, eye, rows, w, h, shifts, r->F.u_dos_near, 0.0f, NULL)) {
+            indices[count] = i;
+            keys[count++] = item.key;
+        }
+    }
+    glr_dos_depth_sort(indices, keys, 0, count - 1);
+    int previous = DOS_DEPTH_MAX;
+    float *vertex_depth = NULL;
+    for (int i = 0; i < count; i++) {
+        previous = dos_rank_depth(r, keys[i], previous);
+        const float z = (float)(2.0 * previous / DOS_DEPTH_MAX - 1.0);
+        dos_vertex_depth(layer, &vertex_depth, &layer->dos_faces[indices[i]], z, 1.0f);
+    }
+    free(indices);
+}
+
 typedef struct {
     float *vertices;
     size_t count, capacity;
@@ -2422,18 +2467,9 @@ static int dos_draw_depths(glr *r, const float eye[3], const int64_t rows[3][3],
     qsort(queue, (size_t)count, sizeof *queue, dos_submission_order);
     for (int i = 0; i < count; i++) { indices[i] = i; keys[i] = queue[i].key; }
     glr_dos_depth_sort(indices, keys, 0, count - 1);
-    /* Retain the range of geometric depths for draws outside this list.
-     * Give consecutive faces at least two 24-bit depth units of separation. */
-    const int max_depth = 16777215;
-    int previous_depth = max_depth;
-    for (int i = 0; i < count; i++) {
-        const int key = keys[i] & ~0x40000000;
-        const double z = 0.5 * (1.0 + (double)r->F.u_dos_depth[0] + (double)r->F.u_dos_depth[1] / key);
-        int depth = keys[i] & 0x40000000 ? max_depth - 1 : (int)lround(z * max_depth);
-        if (depth > previous_depth - 2) depth = previous_depth - 2;
-        if (depth < 0) depth = 0;
-        keys[i] = previous_depth = depth;
-    }
+    int previous_depth = DOS_DEPTH_MAX;
+    for (int i = 0; i < count; i++)
+        keys[i] = previous_depth = dos_rank_depth(r, keys[i], previous_depth);
 
     for (int li = 0; li < GLR_LAYERS; li++) {
         glr_layer *layer = &r->layer[li];
@@ -2443,7 +2479,7 @@ static int dos_draw_depths(glr *r, const float eye[3], const int64_t rows[3][3],
         for (int i = 0; i < count; i++) {
             const glr_dos_queue_entry *item = &queue[indices[i]];
             if (item->layer != li || item->face->sort_only) continue;
-            const float z = (float)(2.0 * keys[i] / max_depth - 1.0);
+            const float z = (float)(2.0 * keys[i] / DOS_DEPTH_MAX - 1.0);
             dos_vertex_depth(layer, &vertex_depth, item->face, z, 1.0f);
         }
     }
@@ -3144,6 +3180,7 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
                 !r->F.u_dos_smooth && dos_original_resolution(w, h)) {
                 /* Sky is drawn before the main pass and keeps the previous mode. */
                 sky_depth_mode = cockpit_depth_mode = r->dos_last_depth_mode;
+                dos_sky_depths(r, eye, (const int64_t (*)[3])R, w, h, sh2, sky_depth_mode);
                 dos_priority_outlines = dos_draw_depths(r, eye, (const int64_t (*)[3])R, w, h, sh2,
                     (const int64_t (*)[3])camera, zoom, aspect, &dos_outline_offset, &dos_outline_vertices,
                     &cockpit_depth_mode);

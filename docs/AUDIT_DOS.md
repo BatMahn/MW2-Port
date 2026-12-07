@@ -478,6 +478,13 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   restores 114 palette indices along the two lower struts. Across
   49 Vulkan opening captures, the same change restores 962 indices
   without losing a match, including eight Cadet Training missions.
+- A native Tan trace at tick 812 shows detached sky-tree faces spanning
+  only a few rows. DOS writes both ends of each scanline, including
+  palette index 0xd0 at (133,242) and (165,242). GPU batches now use
+  the detached sky's own painter queue and the previous depth mode.
+  Ranked faces use the same integer span test as the world queue.
+  This restores 82 indices in Tan and 37 in Marooned without losing
+  a match in the 49 captured openings.
 - The DOS satellite background uses palette entry 0xef from the current cockpit palette. Aquiline Fire,
   Pyre Light and Flame Tongue were checked. The 3D map uses the currently installed renderer's ground texture
   average. Destroyed structures and their children draw solid black on the map. The Silver Staff Chemical Plant
@@ -1439,6 +1446,16 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   that flag's equivalent before accepting an inspection, even if
   target upkeep has yet to drop the selection. The regression presses
   Inspect on the first update after destruction in both missions.
+- Maroon Flower fails the limousine escort and its player star on the
+  same update. Setting the original DOS destroyed flag on the protected
+  limousine at tick 392 and destroying the matching unit in the port
+  both fail objective 6 on tick 392. A separate port run confirms that
+  firing on the intact limousine also triggers the failure.
+- The DOS objective reach routine at 0x16190 compares squared distances
+  in whole centimetres. With a 200 m radius it accepts (20000,0,0)
+  but rejects (20000,1,0), which rounded inside in the port. It also
+  compares the low 32 bits of the difference at equality. The native
+  differential test covers those thresholds and the default radius.
 - Movement integrates signed 16.16 world velocity in fixed game ticks and rounds each displacement
   down to whole centimetres before updating heading (0x26ada–0x275b0). Using the captured controller
   state, pre-contact velocity and displacement matched in 3,099 walking and coasting frames from

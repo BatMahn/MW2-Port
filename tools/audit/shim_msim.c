@@ -3,6 +3,19 @@
 void shim_set_dos(int on) { msim_dos_int = on; }
 float shim_dos_jet_turn(float command, int firing) { return dos_jet_turn(command, firing); }
 
+int shim_objective_nav_reach(int x, int y, int z, int radius)
+{
+    msim *s = calloc(1, sizeof *s);
+    if (!s) return -1;
+    s->player[0] = (float)x;
+    s->player_unit.y = (float)y;
+    s->player[2] = (float)z;
+    s->navs[0].radius = (float)radius;
+    const int reached = tgt_within(s, 0, 1, 0);
+    free(s);
+    return reached;
+}
+
 int shim_projected_face(const float *vertices, int count, int a, int b, float x, float y)
 {
     cpoly_t face = {.n = count};

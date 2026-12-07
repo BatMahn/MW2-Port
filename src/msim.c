@@ -345,7 +345,19 @@ static int tgt_within(msim *s, int table, int type, int idx)
             tx = (float)p->pos[0]; ty = (float)p->pos[1]; tz = (float)p->pos[2];
         }
     }
-    if ((ux - tx) * (ux - tx) + (uy - ty) * (uy - ty) + (uz - tz) * (uz - tz) > r * r) return 0;
+    if (msim_dos_int) {
+        /* 0x16190 uses signed centimetre deltas and 64-bit squares.
+         * After subtracting the limit, it tests the low word for equality. */
+        const int64_t dx = (int32_t)((uint32_t)(int64_t)ux - (uint32_t)(int64_t)tx);
+        const int64_t dy = (int32_t)((uint32_t)(int64_t)uy - (uint32_t)(int64_t)ty);
+        const int64_t dz = (int32_t)((uint32_t)(int64_t)uz - (uint32_t)(int64_t)tz);
+        const uint64_t distance = (uint64_t)(dx * dx) + (uint64_t)(dy * dy) + (uint64_t)(dz * dz);
+        const uint64_t radius = (uint64_t)r;
+        const uint64_t limit = radius * radius;
+        if (distance > limit && (uint32_t)(distance - limit) != 0) return 0;
+    } else if ((ux - tx) * (ux - tx) + (uy - ty) * (uy - ty) + (uz - tz) * (uz - tz) > r * r) {
+        return 0;
+    }
     /* DOS 0x1637d requires the startup flag set at 0x28253 to record a
      * scripted visit. The objective's distance test succeeds independently. */
     if (type == 1 && table == 0 && s->navs[idx].shown) {

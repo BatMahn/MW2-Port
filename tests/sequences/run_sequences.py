@@ -887,6 +887,18 @@ def player_death(c):
 
 
 @sequence
+def maroon_flower_fails_if_player_destroys_limousine(c):
+    """The protected limousine remains a primary objective when struck by the player."""
+    for fire, label in ((0, 'intact'), (1, 'destroyed')):
+        r = c.run('_' + label, secs=3, mission='MAROSCN1', dos_look=True, throttle=0, twist=0,
+                  fire=fire, nostart=True, mech='warhawk/whk02std',
+                  env={'MW2_START': '-24500,-44700', 'MW2_START_HEADING': '0',
+                       'MW2_TEST_WATCH': '0.1:6', 'MW2_TEST_HOLD_ACTOR': '6'})
+        state = (r.last.get('a_dead'), r.last.get('outcome'))
+        c(state == (fire, 3 if fire else 0), f'{label} limousine has the expected mission result', str(state))
+
+
+@sequence
 def dead_player_controls(c):
     """keys after death do nothing harmful: s, Ctrl+s, o, j, fire, Esc during the end sequence"""
     r = c.run(secs=30, env={'MW2_TEST_PHIT': '10:3:11:200'}, keys=[(11, 's'), (11.5, 'ctrl+s'), (12, 'o'), (13, 'esc'), (13.5, 'a')],
