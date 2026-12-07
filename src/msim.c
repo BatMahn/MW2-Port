@@ -1680,10 +1680,11 @@ static void guard_enter(const msim *s, ai_mind *m, int code)
         ai_waypoint_add(m, c[0] + PX[k] * r, c[1], c[2] + PZ[k] * r);
 }
 
-static void dos_formation_point(const world_actor *actor, const ai_mind *leader, int32_t point[3])
+static void dos_formation_point(const world_actor *actor, const int32_t origin[3],
+                                int32_t heading, int32_t point[3])
 {
-    dos_matrix pose = dos_matrix_rotation(0, leader->dos_formation_heading, 0);
-    memcpy(pose.p, leader->dos_formation_origin, sizeof pose.p);
+    dos_matrix pose = dos_matrix_rotation(0, heading, 0);
+    memcpy(pose.p, origin, sizeof pose.p);
     const int32_t slot[3] = {(int32_t)lroundf(actor->form_x), 0, (int32_t)lroundf(actor->form_z)};
     dos_matrix_point(&pose, slot, point);
 }
@@ -1693,7 +1694,7 @@ static void dos_formation_waypoint(ai_mind *mind, const world_actor *actor, cons
     /* 0x235e0 compacts the old waypoints, then places the formation slot. */
     ai_waypoint_drop(mind);
     int32_t point[3];
-    dos_formation_point(actor, leader, point);
+    dos_formation_point(actor, leader->dos_formation_origin, leader->dos_formation_heading, point);
     ai_waypoint_add(mind, (float)point[0], 0.0f, (float)point[2]);
 }
 static int node_target_list(const msim *s, const mtbl_node *n, int *code, int max)
@@ -3635,7 +3636,17 @@ void msim_step(msim *s, int32_t dt_ms)
         }
     }
     player_aim_line dos_line = {0};
+    int32_t player_formation_origin[3] = {0};
+    int32_t player_formation_heading = 0;
     if (msim_dos_int) {
+        /* Save the player's placed transform before the aim pass commits the new pose. */
+        if (s->pl_mech_ok)
+            memcpy(player_formation_origin, s->pl_mech.origin, sizeof player_formation_origin);
+        else
+            for (i = 0; i < 3; i++) player_formation_origin[i] = (int32_t)s->player[i];
+        const float heading = first_frame ? s->player_heading :
+                              (s->pl_mech_ok ? s->pl_mech.heading : s->player_facing);
+        player_formation_heading = (int32_t)llround(heading * 65536.0);
         dos_player_aim_step(s, &dos_line, first_frame);
         /* The attached formation nav point uses the leader's last placed
          * transform, before 0x15d84 moves this frame's units. */
@@ -3976,13 +3987,21 @@ void msim_step(msim *s, int32_t dt_ms)
                     v.goal_dist = sqrtf(dx * dx + dz * dz); v.goal_bearing = atan2f(dx, dz) * 180.0f / 3.14159265f;
                 }
             } else if (star && c != MSIM_CMD_ATTACK && c != MSIM_CMD_SHUTDOWN) {
-                /* follow the player: the formation slot relative to the player's facing */
-                float h = s->player_facing * 3.14159265f / 180.0f;
-                float sx = s->player[0] + cosf(h) * ac->form_x + sinf(h) * ac->form_z;
-                float sz = s->player[2] - sinf(h) * ac->form_x + cosf(h) * ac->form_z;
-                dx = sx - (float)ac->mech.origin[0]; dz = sz - (float)ac->mech.origin[2];
-                v.has_goal = 1; v.goal_radius = 3000.0f;   /* formation slots are 30 m nav points (0x1001cab0) */
-                v.goal_dist = sqrtf(dx * dx + dz * dz); v.goal_bearing = atan2f(dx, dz) * 180.0f / 3.14159265f;
+                v.has_goal = 1;
+                v.goal_radius = 3000.0f;   /* formation slots are 30 m nav points (0x1001cab0) */
+                if (msim_dos_int) {
+                    int32_t point[3];
+                    dos_formation_point(ac, player_formation_origin, player_formation_heading, point);
+                    const int32_t x = point[0] - ac->mech.origin[0], z = point[2] - ac->mech.origin[2];
+                    v.goal_dist = (float)dos_level_distance(x, z);
+                    v.goal_bearing = (float)dos_atan2(x, z) / 65536.0f;
+                } else {
+                    float h = s->player_facing * 3.14159265f / 180.0f;
+                    float sx = s->player[0] + cosf(h) * ac->form_x + sinf(h) * ac->form_z;
+                    float sz = s->player[2] - sinf(h) * ac->form_x + cosf(h) * ac->form_z;
+                    dx = sx - (float)ac->mech.origin[0]; dz = sz - (float)ac->mech.origin[2];
+                    v.goal_dist = sqrtf(dx * dx + dz * dz); v.goal_bearing = atan2f(dx, dz) * 180.0f / 3.14159265f;
+                }
                 if (m->state == AI_IDLE || m->state == AI_PATROL) m->state = AI_FOLLOW;
                 l = NULL;                                  /* the leader is the player, not an actor */
             }
@@ -3994,7 +4013,8 @@ void msim_step(msim *s, int32_t dt_ms)
             v.goal_radius = 3000.0f;
             if (msim_dos_int && m->state == AI_FOLLOW) {
                 int32_t point[3];
-                dos_formation_point(ac, &s->minds[l - s->actors], point);
+                const ai_mind *leader = &s->minds[l - s->actors];
+                dos_formation_point(ac, leader->dos_formation_origin, leader->dos_formation_heading, point);
                 const int32_t x = point[0] - ac->mech.origin[0], z = point[2] - ac->mech.origin[2];
                 v.goal_dist = (float)dos_level_distance(x, z);
                 v.goal_bearing = (float)dos_atan2(x, z) / 65536.0f;

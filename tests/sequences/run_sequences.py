@@ -7937,6 +7937,28 @@ def dos_instant_action_native_contacts(c):
 
 
 @sequence
+def dos_instant_action_starmate_formation(c):
+    """Starmates use the player's last placed transform on the first advance."""
+    files = _dos_instant_fixture(c)
+    frames = range(168, 2563, 14)
+    cases = (
+        ('WHIZSCN1', {2324: (-13500, -10488), 2408: (-13500, -9734)}),
+        ('SWISSCN1', {2506: (8647, 8936), 2534: (8722, 9016)}),
+    )
+    for mission, positions in cases:
+        result = c.run('_' + mission, secs=frames[-1] / 182 + 0.01, throttle=-9, twist=0,
+                       mission=mission, dos_look=True, mech=None, files=files, size='640x480', dump='/0.001',
+                       keys=[(1757 / 182, '0'), (2037 / 182, 'e')], hold=[(2233 / 182, 22, 'space')],
+                       env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, frames)), 'SDL_AUDIODRIVER': 'none',
+                            'MW2_WATCH_ACTOR': '0'})
+        samples = {state['now'] * 182 // 1000: state for state in result.states}
+        for tick, expected in positions.items():
+            state = samples.get(tick, {})
+            actual = (state.get('w_x'), state.get('w_z'))
+            c(actual == expected, '%s follows in formation at DOS tick %d' % (mission, tick), str(actual))
+
+
+@sequence
 def shell_trial_promotion(c):
     """Wolf Trial 1 promotion, honor and campaign progress follow the DOS Combat Variables."""
     gd, cfg = _shell_game(c)
