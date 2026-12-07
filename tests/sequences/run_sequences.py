@@ -12461,6 +12461,27 @@ def dos_native_training_result(c):
 
 
 @sequence
+def dos_training_skips_alpha_without_completing_lesson(c):
+    """The selector can visit Beta and Gamma before Alpha without advancing the lesson."""
+    ticks = [*range(168, 3109, 14), *range(3127, 13400, 19)]
+    keys = [(1757 / 182, '0'), (1911 / 182, 'n'), (2065 / 182, 'n'),
+            (2219 / 182, 'a'), (24019 / 364, 'ctrl+q')]
+    run = c.run(secs=74, mission='TNJ1SCN1', dos_look=True, throttle=-9, twist=0,
+                keys=keys, dump='/0.25', files=voice_off_cfg(),
+                env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, ticks))})
+    for when, visited, position in ((33.75, 4, (4044, 62741)), (58.0, 12, (18970, 45857))):
+        state = run.at(when)
+        observed = (state.get('navseen'), state.get('x'), state.get('z'), state.get('outcome'))
+        c(observed == (visited, *position, 0), 'the later waypoint is visited while the mission stays active', str(observed))
+    with open(os.path.join(OUT, run.name, 'game', 'MW2MSN.CFG'), 'rb') as f:
+        report = f.read()
+    expected = struct.pack('<4s4i', b'MW2M', 3, 0, -1, 0)
+    for start, label in ((0, b'Nav Alpha '), (-1, b'Nav Beta '), (-1, b'Nav Gamma ')):
+        expected += struct.pack('<5i32s', 0, 1, start, -1, 1, label)
+    c(report == expected.ljust(2516, b'\0'), 'the original abort report leaves all three primary objectives unfinished')
+
+
+@sequence
 def dos_native_combat_result(c):
     """Fire the original Wolf Trial input sequence and compare both debrief files."""
     ticks = [*range(168, 3109, 14), *range(3127, 13180, 19)]
