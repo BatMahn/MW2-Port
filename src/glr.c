@@ -1013,8 +1013,8 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                 /* type 1 (0x1xxx): never textured - 0x1002a4b0 makes it 0x1000 | ((w >> 8) & 0xf) << 4 and 0x10026e80 draws
                  * palette entry ((w >> 8) & 0xf) << 4 | 0xf, lit (the T_1 pad / runway markings, 0x1c70 -> 0xcf) */
                 else if (model->extended && (q->color >> 12) == 1) batch = GLR_SLOTS;
-                const int pvr_rgb = r->pvr_materials && model->extended && !part->shadow && (q->color >> 12) == 4;
-                if (pvr_rgb) batch = GLR_SLOTS;
+                const int face_rgb = !r->dos && !ti && model->extended && !part->shadow && (q->color >> 12) == 4;
+                if (face_rgb) batch = GLR_SLOTS;
                 /* colour slot 0xf0: a plain palette colour (colour >> 8), never textured - the cockpit frames' (repr 4) and
                  * many low-detail polygons use it with every kind of material, never with the textured hull material
                  * (0x98); the mission maps' own texture in slot 0xf0 (a clan crest) is not meant for them */
@@ -1095,8 +1095,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                     if (r->visual_archive && !r->dos && !model->extended && !ti && !shield)
                         pidx = tk == 0 || tk == 2 || tk == 3 ? (q->color >> 4) & 0xff :
                                ((q->color >> 8) & 0xf) * 16 + 8;
-                    for (c0 = 0; c0 < 3; c0++)
-                        pc[c0] = pvr_rgb ? (float)v0->face_rgb[c0] / 256.0f : (float)palette[pidx][c0] / 255.0f;
+                    for (c0 = 0; c0 < 3; c0++) pc[c0] = (float)palette[pidx][c0] / 255.0f;
                     if (batch < GLR_SLOTS && slots[batch] && slots[batch]->rgba && slots[batch]->w > 0 && slots[batch]->h > 0)
                     {   /* the textures off: the whole bitmap's average (0x1002d330), cached by texture */
                         if (asrc[batch] != slots[batch]) { glr_texture_average(slots[batch], aval[batch]); asrc[batch] = slots[batch]; }
@@ -1294,6 +1293,13 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                             f[7] = v->a >= 48 ? (float)(v->a & ~15) : (float)v->a;
                         }
                         if (part->tint) { f[8] = (float)((part->tint >> 16) & 0xff) / 255.0f; f[9] = (float)((part->tint >> 8) & 0xff) / 255.0f; f[10] = (float)(part->tint & 0xff) / 255.0f; }
+                        else if (face_rgb) {
+                            /* SGL lights the first corner's material. The other accelerator editions shade the
+                             * RGB on each projected corner (3Dfx 0x100273c0, S3 0x1000b180, ATi 0x10027070, Matrox 0x100689f5). */
+                            const uint8_t *rgb = r->pvr_materials ? v0->face_rgb : v->face_rgb;
+                            const float scale = r->pvr_materials ? 1.0f / 256.0f : 1.0f / 255.0f;
+                            for (c = 0; c < 3; c++) f[8 + c] = (float)rgb[c] * scale;
+                        }
                         else if (ti_flat && tk4) for (c = 0; c < 3; c++) f[8 + c] = (float)palette[v->a & 0xff][c] / 255.0f;   /* 0x100535d2 */
                         else for (c = 0; c < 3; c++) f[8 + c] = poly_col[c];
                         /* The low fraction of the DOS material kind carries the BWD depth mode.
@@ -1302,7 +1308,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                             f[8] += (float)dos_depth_mode / 16.0f;
                         /* a palette-coloured polygon (untextured, 3D editions): its index + 1 for the palette fades; a
                          * textured one: minus its texture switch class (notex_class) */
-                        f[11] = batch >= GLR_SLOTS && !part->tint && !pvr_rgb && !(r->dos && !model->extended) ? (float)((ti_flat && tk4 ? v->a & 0xff : pidx) + 1) : batch < GLR_SLOTS ? (float)-notex_cls : 0.0f;
+                        f[11] = batch >= GLR_SLOTS && !part->tint && !face_rgb && !(r->dos && !model->extended) ? (float)((ti_flat && tk4 ? v->a & 0xff : pidx) + 1) : batch < GLR_SLOTS ? (float)-notex_cls : 0.0f;
                         if (r->dos && !model->extended && batch < GLR_SLOTS) {
                             const int material = (q->color >> 12) & 7;
                             /* Bit 4 marks affine UV. Type 6 also uses the perspective path's
@@ -3029,8 +3035,9 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
             r->F.u_ambient = v->ambient;
         }
         if (v->pvr_veil && v->fog_density >= 1e-7f && !r->dos) {
-            /* the PowerVR fog veil: white, unlit, fogged by the table fog at its own depth, 40 % opaque, drawn over the
-             * sky before the scene with no depth test (the terrain and mechs, all below it, overwrite it) */
+            /* SGL puts a white texture on the underside of this plane (0x1005ed90).
+             * Its default material reflects half the ambient light. The plane faces away from the sun.
+             * PowerVR's four-bit alpha converts 0.4 opacity to seven sixteenths. */
             float vproj[16], vmvp[16];
             perspective(vproj, v->vfov, (float)w / (float)(h > 0 ? h : 1), 100.0f, 2.0e8f);
             mat_mul(vmvp, vproj, view);
@@ -3039,13 +3046,18 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
             r->F.u_fog_density = v->ortho_w > 0 ? 0.0f : fog_k(v->fog_density);
             r->D.u_textured = 0;
             r->D.u_unlit = 1;
-            r->D.u_alpha = 0.4f;
+            r->D.u_alpha = v->pvr_planes ? 7.0f / 16.0f : 0.4f;
+            if (v->pvr_planes) {
+                const float shade = v->ambient * 0.5f;
+                U4(r->D.u_mono, shade, shade, shade, 1.0f);
+            }
             rb_blend(RB_BLEND_ALPHA);
             rb_depth_test(0); rb_depth_write(0);
             glr_draw_arrays(r, 36, 6);
             rb_depth_write(1); rb_depth_test(1);
             rb_blend(RB_BLEND_OFF);
             r->D.u_alpha = 1.0f;
+            U4(r->D.u_mono, 0, 0, 0, 0);
             r->D.u_unlit = r->dos;
             r->D.u_textured = 1;
         }
@@ -3135,6 +3147,16 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
        v->ti_fog_vtx ? 1.0f : 0.0f, v->ti_fog[2]);
     r->F.u_point = v->point_light;
     r->F.u_ambient = v->ambient;
+    if (v->accel_light) {
+        r->F.u_ati |= 8;
+        r->F.u_point = v->point_light || v->accel_light == 1;
+        r->F.u_ambient = v->ambient / 3.0f;
+        UV(r->F.u_light, v->accel_lite, 3);
+        if (v->point_light) U3(r->F.u_lpos, v->light_pos[0], v->light_pos[1], -v->light_pos[2]);
+        else UV(r->F.u_lpos, v->accel_lite, 3);
+    }
+    /* The damage-color target view approximates SGL's glowing materials with its own lit tints. */
+    if (v->pvr_planes && !(v->solo && v->mono[3] > 1.5f)) r->F.u_ati |= 16;
     r->F.u_fog_density = v->ortho_w > 0 ? 0.0f : fog_k(v->fog_density);
     UV(r->F.u_fog_color, v->fog_color, 3);
     r->F.u_far = v->ortho_w > 0 ? 0.0f : v->far_cull;   /* the world and actor layers carry their spheres */

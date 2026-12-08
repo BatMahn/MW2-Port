@@ -423,7 +423,14 @@ void main() {
   else if (u_pfade > 0.0 && v_texsel > 0 && v_bb == 0) base = mix(base, texture(u_ptab, vec2((float(v_texsel - 1) + 0.5) / 256.0, 0.5)).rgb, u_pfade);
   float n = length(v_normal);
   vec3 L = u_point != 0 ? normalize(u_lpos - v_world) : u_light;
-  float diff = n > 0.0 ? abs(dot(v_normal / n, L)) : 0.5;   // two-sided: winding unknown
+#if DOS_LOOK
+  float diff = n > 0.0 ? abs(dot(v_normal / n, L)) : 0.5;
+#define ACCEL_SHADE min(1.0, (u_ambient + diff) * ds)
+#else
+  float dot_light = n > 0.0 ? dot(v_normal / n, L) : 0.0;
+  float diff = (u_ati & 16) != 0 ? max(-dot_light, 0.0) : n > 0.0 ? abs(dot_light) : 0.5;
+#define ACCEL_SHADE ((u_ati & 8) != 0 ? v_gs.x : min(1.0, (u_ambient + diff) * ds))
+#endif
   // a tinted textured polygon (the 3D editions' palette fades, 0x1002c880 with DAT_1024e494): the tint is its vertex
   // colour - unlit. A mech location (type word 0x100) by its damage nibble n (0x1002b9b0, DAT_1024e428 = PLNT +52):
   // the light x (1 - n / 15), or x (1 + n / 15) when the planet's flag is set, at most full
@@ -431,7 +438,8 @@ void main() {
   // Titanium: a polygon lit per vertex (v_ticm 1: the colour the lights gave its corners, interpolated - Gouraud, as
   // mercsw 0x1002ecaa / 0x1002f238 and dx5draw's SHADEMODE)
   vec3 lit = u_unlit != 0 || v_bb != 0 || tinted || (v_tif & 2) != 0 || v_ticm == 3 ? base : u_tilit == 1 ? base * (v_ticm == 1 ? v_tic : ti_light((v_tif & 1) != 0 ? v_normal : n > 0.0 ? v_normal / n : vec3(0.0)))
-           : u_tilit == 2 ? base * u_tignd : base * min(1.0, (u_ambient + diff) * ds);   // SGL: ambient + parallel light, saturating
+           : u_tilit == 2 ? base * u_tignd : base * ACCEL_SHADE;
+#undef ACCEL_SHADE
   // PowerVR PCX2 table fog (Imagination's Series 1 driver source, MIT: dlcamera.c sgl_set_fog, rncamera.c, simulat3
   // hwsabren.c Fog / texas.c): per pixel, from the depth 1/w: index i = depth >> shift = K / z (K below, z the view depth
   // in game units), the 8-bit fog f = PowerTable[i & 127] >> min(i >> 7, 9) with PowerTable[k] = 256 x 2^(-k/128)

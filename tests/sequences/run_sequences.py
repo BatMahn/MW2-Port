@@ -194,8 +194,7 @@ def run(name, secs, throttle=-9, twist=-999, fire=0, jet=0, keys=(), hold=(), en
         e['MW2_EDITION'] = '3dfx'
     if look in ('s3', 'pvr', 'mga'):
         archive = os.path.join(GAME, '3d', look, 'MW2.PRJ')
-        models = archive if look == 'pvr' else os.path.join(GAME, '3d', 'models.prj')
-        cmd = [GLVIEW, models, archive, look, '@', mission]
+        cmd = [GLVIEW, archive, archive, look, '@', mission]
         e['MW2_EDITION'] = look
         e['MW2_SKYGND'] = os.path.join(GAME, '3d', look, 'skygnd.par')
         if look == 'pvr':
@@ -3495,6 +3494,60 @@ def powervr_target_panel(c):
         if mode == '640x480':
             struts = count_px(path, lambda r, g, b: (b > r + 10) & (g > r + 5), box(302, 355, 341, 370))
             c(struts > 400, 'Stormcrow uses the cockpit model’s blue-gray material', f'{struts} blue-gray pixels')
+
+
+@sequence
+def stock_3d_cockpit_and_target_panel(c):
+    """The five stock accelerator editions agree on the Stormcrow's strut material.
+    The four non-SGL editions draw mode 1 as a wireframe and mode 2 as a textured model.
+    """
+    from PIL import Image, ImageStat
+    panes = (21 / 640, 350 / 480, 122 / 640, 428 / 480)
+    struts = (302 / 640, 355 / 480, 341 / 640, 370 / 480)
+    for ed, options in (('3dfx', {'look3dfx': True}), ('ati', {'lookati': True}),
+                        ('s3', {'look': 's3'}), ('mga', {'look': 'mga'})):
+        result = c.run('_' + ed, secs=2.5, throttle=0, nostart=True, size='640x480', mission='PINKSCN1',
+                       mech='strmcrow/stm00std', keys=[(1.2, 'f4')], shots=[(1, 'wire'), (2.2, 'texture')],
+                       env={'MW2_CLAN': '1', 'MW2_TEST_TARGET': '0'}, **options)
+        blue_gray = count_px(result.shots['wire'], lambda r, g, b: (b > r + 10) & (g > r + 5), struts)
+        blue = count_px(result.shots['wire'], lambda r, g, b: (b > 90) & (b > r + 55) & (b > g + 40), panes)
+        coloured = count_px(result.shots['texture'], lambda r, g, b: (r > 25) & (b < r + 30), panes)
+        c(blue_gray > 400, ed + ' shows the blue-gray cockpit struts', f'{blue_gray} pixels')
+        c(result.last.get('tgt') == 0 and 800 < blue < 1700,
+          ed + ' shows the Kit Fox wireframe in the first mode', f'{blue} blue pixels')
+        c(coloured > 200, ed + ' still draws the textured Kit Fox in the second mode', f'{coloured} pixels')
+        if ed == '3dfx':
+            with Image.open(result.shots['wire']) as im:
+                underside = sum(ImageStat.Stat(im.crop((80, 220, 220, 260))).mean)
+                hull = sum(ImageStat.Stat(im.crop((284, 169, 365, 211))).mean)
+            c(hull > 0 and underside / hull < 0.48, 'the DropShip underside stays in shadow',
+              f'underside to hull brightness {underside / max(hull, 1):.2f}')
+
+
+@sequence
+def powervr_mission_fog(c):
+    """Use each mission's authored density. The Silent Thunder sky veil gently changes its sky color."""
+    sky = (570 / 640, 110 / 480, 630 / 640, 145 / 480)
+    for mission, expected, clan in (('GOLDSCN1', 0.002415, '0'),
+                                    ('PINKSCN1', 0.000148, '1'),
+                                    ('FUCHSCN1', 0.0, '1')):
+        shots = []
+        for kind in ('authored', 'off'):
+            env = {'MW2_CLAN': clan, 'MW2_TEST_SKY_STILL': '1'}
+            if kind == 'off':
+                env['MW2_SKYGND_FOG'] = ''
+            result = c.run('_' + mission + '_' + kind, secs=1.3, throttle=0, nostart=True, size='640x480',
+                           mission=mission, mech='strmcrow/stm00std', look='pvr', env=env)
+            density = expected if kind == 'authored' else 0
+            c(abs(result.last.get('fog', -1) - density) < 1e-8, mission + ' ' + kind + ' density')
+            shots.append(result.shots['final'])
+        difference = mean_diff(*shots, (0, 0, 1, 1))
+        c(difference > 2 if expected else difference == 0,
+          mission + ' authored fog changes the frame only when present', f'RGB difference {difference:.2f}')
+        if mission == 'PINKSCN1':
+            difference = mean_diff(*shots, sky)
+            c(1 < difference < 14, 'the lit haze plane changes the distant sky without bleaching it',
+              f'RGB difference {difference:.2f}')
 
 
 @sequence

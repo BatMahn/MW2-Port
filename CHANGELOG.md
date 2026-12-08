@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.52 (2026-12-08)
+
+- Use the original model colors for cockpit struts and other shaded surfaces in 3Dfx, ATi Rage, S3 ViRGE, Matrox Mystique, and Enhanced. The Stormcrow's struts are blue-gray again.
+- Restore the default wireframe targeting display in 3Dfx, ATi Rage, S3 ViRGE, and Matrox Mystique with their original textures. F4 still switches to the textured target view.
+- Use the original mission light and per-vertex shading in 3Dfx, ATi Rage, S3 ViRGE, and Matrox Mystique. Terrain slopes and vehicle undersides stay in shadow when they face away from the light.
+- Correct PowerVR's surface lighting and sky haze. The haze plane now reflects ambient light and uses the original hardware's opacity steps. Fog retains each mission's own density.
+
 ## v2.51 (2026-12-08)
 
 - Restore PowerVR's square cockpit camera panes, target camera framing, and target name and range placement. Locked installations use the solid target display in PowerVR mode.

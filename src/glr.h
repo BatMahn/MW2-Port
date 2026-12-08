@@ -64,8 +64,10 @@ typedef struct {
     int   dos_near;          /* weapon camera's fixed-point near plane, in quarter centimetres */
     int   dos_sky_smooth;    /* the port's dos_shading=smooth: the Gouraud polygons' and the haze band's colours blended, not
                               * stepped and dithered (0 = original) */
-    int   pvr_veil;          /* PowerVR fog: the 40 % white, fogged plane at y 55555.55 over the sky (0x1005ED90) */
+    int   pvr_veil;          /* PowerVR fog: the translucent fogged plane at y 55555.55 over the sky (0x1005ED90) */
     int   pvr_planes;        /* PowerVR's world-anchored sky and ground planes (0x10060200) */
+    int   accel_light;       /* 1: point light; 2: parallel light in the original queued accelerator renderers */
+    float accel_lite[3];     /* mission LITE vector or position, in renderer coordinates */
     int   solo;              /* the target viewer: black behind, no sky / ground / world layer / effects, no fog */
     float mono[4];           /* a > 0: the actor layer untextured in this colour, lit (the target viewer's solid mode); a = 2: in each
                               * part's own colour (mech3d_part.tint) */

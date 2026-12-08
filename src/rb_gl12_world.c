@@ -1711,9 +1711,22 @@ static void world_tri(const wv *v0, const wv *v1, const wv *v2)
             else memcpy(base, s->color, sizeof base);
             if (textured) memcpy(base, D->u_tint, sizeof base);   /* (x the texel: GL_MODULATE) */
             else if (pfade) for (c = 0; c < 3; c++) base[c] += (pf[c] - base[c]) * F->u_pfade;
-            if (F->u_point) { for (c = 0; c < 3; c++) L[c] = F->u_lpos[c] - s->world[c]; { float l = len3(L); if (l > 0) for (c = 0; c < 3; c++) L[c] /= l; } }
+            if (F->u_point) { for (c = 0; c < 3; c++) L[c] = F->u_lpos[c] - s->world[c]; }
             else memcpy(L, F->u_light, sizeof L);
-            diff = n > 0 ? fabsf(dot3(s->normal, L) / n) : 0.5f;
+            const float dot_light = dot3(s->normal, L);
+            float shade;
+            if (F->u_ati & 8) {
+                const float ax = fabsf(L[0]), ay = fabsf(L[1]), az = fabsf(L[2]);
+                const float largest = fmaxf(ax, fmaxf(ay, az));
+                const float len = 0.75f * largest + 0.25f * (ax + ay + az);
+                diff = len > 1e-7f ? -dot_light / len : 1.0f;
+                shade = fmaxf(F->u_ambient, 5.0f * diff);
+            } else {
+                const float light_length = F->u_point ? len3(L) : 1.0f;
+                diff = n > 0 && light_length > 0 ? dot_light / (n * light_length) : 0.0f;
+                diff = F->u_ati & 16 ? fmaxf(-diff, 0.0f) : n > 0 ? fabsf(diff) : 0.5f;
+                shade = F->u_ambient + diff;
+            }
             if (D->u_unlit || fl->bb || tinted || (fl->tif & 2) || fl->ticm == 3) memcpy(lit, base, sizeof lit);
             else if (D->u_tilit == 1) {
                 float tl[3];
@@ -1725,7 +1738,7 @@ static void world_tri(const wv *v0, const wv *v1, const wv *v2)
                 }
                 for (c = 0; c < 3; c++) lit[c] = base[c] * tl[c];
             } else if (D->u_tilit == 2) for (c = 0; c < 3; c++) lit[c] = base[c] * F->u_tignd[c];
-            else { float m = (F->u_ambient + diff) * ds; if (m > 1.0f) m = 1.0f; for (c = 0; c < 3; c++) lit[c] = base[c] * m; }
+            else for (c = 0; c < 3; c++) lit[c] = base[c] * fminf(1.0f, shade * ds);
             for (c = 0; c < 3; c++) col[i][c] = lit[c];
             col[i][3] = D->u_alpha;
             out_vtx(&o[i], s, col[i]);

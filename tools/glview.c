@@ -179,6 +179,8 @@ static float cockpit_key_delta(float *velocity, int direction, float dt)
 }
 static int        g_lite_level;   /* the planet's LITE ambient level (<4 letters>PLT1, payload +0x14) */
 static float      g_pvr_light[3]; /* direction toward the PowerVR scene light, in renderer coordinates */
+static float      g_accel_light[3];
+static int        g_accel_light_mode;
 static int        g_render_w, g_render_h;   /* MW2PORT.CFG render=: 0 native, else the original's 320x200 / 640x480 / 1024x768 */
 /* the full-width bars: the set's own at the original resolutions; drawing natively between 480 and 768 lines the K
  * bars, so that they still span the wider 4:3 area at 1:1 pixels (port) */
@@ -6611,6 +6613,7 @@ static int load(glr *r, SDL_Window *win, prj_archive *ma, prj_archive *ta, int a
         prj_record pr;
         g_lite_level = 0;
         memset(g_pvr_light, 0, sizeof g_pvr_light);
+        g_accel_light_mode = 0;
         snprintf(pn, sizeof pn, "%.4sPLT1", mission);
         if (prj_read_named(ma, "BWD", pn, &pr) == PRJ_OK) {
             bwd_chunk lc[64];
@@ -6623,6 +6626,12 @@ static int load(glr *r, SDL_Window *win, prj_archive *ma, prj_archive *ta, int a
                 const float y = (float)(int32_t)(d[12] | d[13] << 8 | d[14] << 16 | (uint32_t)d[15] << 24);
                 const float z = (float)(int32_t)(d[16] | d[17] << 8 | d[18] << 16 | (uint32_t)d[19] << 24);
                 const float length = sqrtf(x * x + y * y + z * z);
+                if (lc[q].size >= 24) {
+                    g_accel_light[0] = x;
+                    g_accel_light[1] = y;
+                    g_accel_light[2] = -z;
+                    g_accel_light_mode = d[22] || d[23] ? 2 : 1;
+                }
                 if (length > 0) {
                     /* SGL sets the direction the light shines (0x100609a0). The renderer needs the vector
                      * toward the light, in a coordinate system with the game Z axis reversed. */
@@ -6768,6 +6777,10 @@ static void edition_look(glr_view *v)
     glr_default_view(&defaults);
     const int pvr_light = g_edition == PORTCFG_ED_PVR && !c3d_ti && g_pvr_light[1] > 0;
     memcpy(v->light, pvr_light ? g_pvr_light : defaults.light, sizeof v->light);
+    const int accel_light = g_edition == PORTCFG_ED_3DFX || g_edition == PORTCFG_ED_ATI ||
+                            g_edition == PORTCFG_ED_S3 || g_edition == PORTCFG_ED_MGA;
+    v->accel_light = accel_light && !c3d_ti ? g_accel_light_mode : 0;
+    memcpy(v->accel_lite, g_accel_light, sizeof v->accel_lite);
     v->tex_min = v->tex_mag = v->env_min = v->env_mag = 0; v->mga_mip = 0;
     /* the 3D editions' laser bolts by default (user choice); MW2_DOS_LASERS=1: glowing balls (a port option). The DOS
      * edition draws its own LASER1-3 objects (DOS MW2_SHT1: scale 3, 3, 12; Gouraud vertices a 33 / 37, 13 / 15, 45 / 47 -
@@ -11490,7 +11503,10 @@ int main(int argc, char **argv)
         const int target_actor = g_tgt_sel >= 0 && g_tgt_sel < g_actor_count;
         const int target_thing = !target_actor && g_tgt_thing >= 0 && g_tgt_thing < g_sim.bld_count &&
                                  g_sim.bld[g_tgt_thing].hp > 0;
-        const int target_solid = g_tgtdisp == 1 && g_tex_kind != 3 && (target_actor || (pvr_panels && target_thing));
+        /* The stock accelerators use the wireframe in mode 1 except PowerVR's separate SGL view. */
+        const int target_solid = g_tgtdisp == 1 && g_tex_kind != 3 &&
+                                 ((pvr_panels && target_thing) ||
+                                  (target_actor && (pvr_panels || g_edition == PORTCFG_ED_ENHANCED || c3d_ti)));
         if (g_world && HUD_VIEW && (target_solid || (g_tgtdisp == 2 && (target_actor || target_thing))) &&
             g_layout_n > 13 && !g_hud_off && td_on && td_wf >= 1.0f && td_hf >= 1.0f &&
             g_pow == 2 && !g_snow_show[1]) {

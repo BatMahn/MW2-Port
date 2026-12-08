@@ -570,6 +570,18 @@ void main() {
   v_tic = a_tic.rgb;
 #endif
   v_ticm = int(a_tic.a + 0.5); v_gs = a_uv; v_uvl = a_uv;
+#if !DOS_LOOK
+  if ((u_ati & 8) != 0) {
+    // The stock queued renderers shade each corner before interpolation (accel/queueface.c).
+    vec3 light = u_point != 0 ? u_lpos - p : u_light;
+    vec3 mag = abs(light);
+    float largest = max(max(mag.x, mag.y), mag.z);
+    float len = 0.75 * largest + 0.25 * (mag.x + mag.y + mag.z);
+    float diffuse = len > 1e-7 ? -dot(nrm, light) / len : 1.0;
+    float damage = v_dnib > 0 ? (u_dsign != 0 ? 1.0 : -1.0) * float(v_dnib) / 15.0 : 0.0;
+    v_gs.x = min(1.0, max(u_ambient, 5.0 * diffuse) * (1.0 + damage));
+  }
+#endif
   int hi = e / 32; e -= hi * 32; int corner = e - 3 * (e / 3);
   v_bary = vec3(corner == 0 ? 1.0 : 0.0, corner == 1 ? 1.0 : 0.0, corner == 2 ? 1.0 : 0.0); v_emask = (e / 3) | (hi << 3);
 #if DOS_LOOK
