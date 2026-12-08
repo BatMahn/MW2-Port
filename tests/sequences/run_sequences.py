@@ -192,10 +192,14 @@ def run(name, secs, throttle=-9, twist=-999, fire=0, jet=0, keys=(), hold=(), en
     if look3dfx:   # RENDERER = 3DFX: the 3Dfx archive's own textures (portcfg_edition: textures = models, kind 3dfx)
         cmd = [GLVIEW, os.path.join(GAME, '3d', 'models.prj'), os.path.join(GAME, '3d', 'models.prj'), '3dfx', '@', mission]
         e['MW2_EDITION'] = '3dfx'
-    if look in ('s3', 'pvr', 'mga'):   # RENDERER = S3 VIRGE / POWERVR / MATROX MYSTIQUE: the 3Dfx models, the edition's textures and sky file
-        cmd = [GLVIEW, os.path.join(GAME, '3d', 'models.prj'), os.path.join(GAME, '3d', look, 'MW2.PRJ'), look, '@', mission]
+    if look in ('s3', 'pvr', 'mga'):
+        archive = os.path.join(GAME, '3d', look, 'MW2.PRJ')
+        models = archive if look == 'pvr' else os.path.join(GAME, '3d', 'models.prj')
+        cmd = [GLVIEW, models, archive, look, '@', mission]
         e['MW2_EDITION'] = look
         e['MW2_SKYGND'] = os.path.join(GAME, '3d', look, 'skygnd.par')
+        if look == 'pvr':
+            e.setdefault('MW2_SKYGND_FOG', e['MW2_SKYGND'])
     if lookati:   # RENDERER = ATI RAGE: the ATi archive for models, data and textures, its own sky file, no fog (portcfg_edition)
         cmd = [GLVIEW, os.path.join(GAME, '3d', 'textures.prj'), os.path.join(GAME, '3d', 'textures.prj'), 'ati', '@', mission]
         e['MW2_EDITION'] = 'ati'
@@ -3470,6 +3474,27 @@ def target_viewer_camera(c):
     c(dim == 0, 'the DOS wireframe uses solid palette pixels', '%d dim blue pixels' % dim)
     bot = count_px(r.shots['tv'], lambda R, G, B: ((B > 150) & (R < 60) & (G < 90)) | ((R > 150) & (G > 120) & (B < 60)), (0.045, 0.885, 0.185, 0.893))
     c(bot > 5, 'the model reaches the bottom edge (cut off, as DOS)', '%d px on the bottom rows' % bot)
+
+
+@sequence
+def powervr_target_panel(c):
+    """Silent Thunder's original targeting display and the Stormcrow's blue-gray cockpit struts."""
+    for mode in ('640x480', '1280x720'):
+        result = c.run('_' + mode, secs=2, mission='PINKSCN1', look='pvr', nostart=True, size=mode,
+                       mech='strmcrow/stm00std',
+                       env={'MW2_TEST_TARGET': '0', 'MW2_HUD_LAYOUT': 'wide', 'MW2_CLAN': '1'})
+        path = result.shots['final']
+        w, h = map(int, mode.split('x'))
+        def box(x0, y0, x1, y1):
+            return x0 * h / (480 * w), y0 / 480, x1 * h / (480 * w), y1 / 480
+        blue = count_px(path, lambda r, g, b: (b > 80) & (b > r + 65) & (b > g + 40), box(37, 357, 123, 444))
+        name = count_px(path, lambda r, g, b: (r > 95) & (g < r / 2) & (b < r / 2), box(32, 327, 128, 350))
+        distance = count_px(path, lambda r, g, b: (g > 95) & (r < g / 2) & (b < g / 2), box(32, 450, 128, 474))
+        c(result.last.get('tgt') == 0 and blue > 600 and name > 25 and distance > 25,
+          mode + ' target picture, name and range', f'{blue} blue, {name} red, {distance} green pixels')
+        if mode == '640x480':
+            struts = count_px(path, lambda r, g, b: (b > r + 10) & (g > r + 5), box(302, 355, 341, 370))
+            c(struts > 400, 'Stormcrow uses the cockpit model’s blue-gray material', f'{struts} blue-gray pixels')
 
 
 @sequence

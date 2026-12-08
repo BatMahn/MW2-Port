@@ -65,6 +65,7 @@ typedef struct {
     int   dos_sky_smooth;    /* the port's dos_shading=smooth: the Gouraud polygons' and the haze band's colours blended, not
                               * stepped and dithered (0 = original) */
     int   pvr_veil;          /* PowerVR fog: the 40 % white, fogged plane at y 55555.55 over the sky (0x1005ED90) */
+    int   pvr_planes;        /* PowerVR's world-anchored sky and ground planes (0x10060200) */
     int   solo;              /* the target viewer: black behind, no sky / ground / world layer / effects, no fog */
     float mono[4];           /* a > 0: the actor layer untextured in this colour, lit (the target viewer's solid mode); a = 2: in each
                               * part's own colour (mech3d_part.tint) */
@@ -128,6 +129,7 @@ void glr_destroy(glr *r);
 /* Select the models to use for parts from a different renderer family.
  * The archive belongs to the caller and remains open until replaced. */
 void glr_set_visual_archive(glr *r, prj_archive *archive);
+void glr_set_pvr_materials(glr *r, int on);
 const wtb_model *glr_visual_model(glr *r, const mech3d_part *part);
 int  glr_set_mech(glr *r, const mech3d *m, const uint8_t palette[256][3],
                   texture *const slots[GLR_SLOTS], int camo, int clan);

@@ -103,6 +103,8 @@ static int parse_object(const uint8_t *d, size_t len, size_t *off, wtb_object *o
         for (k = 0; k < q->n; k++) {
             q->idx[k] = rd16(d + p + ioff + (size_t)k * 2);
             if (q->idx[k] >= o->vert_count) return -1;
+            if (ext && (q->color & 0xf000) == 0x4000)
+                memcpy(o->verts[q->idx[k]].face_rgb, d + p + 3, 3);
         }
         p += size;
     }

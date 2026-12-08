@@ -45,6 +45,7 @@ typedef struct {
     uint16_t a, b;         /* DOS: unknown; 3D editions: texel u, v */
     float    normal[3];    /* 3D editions only (smooth shading) */
     int8_t   depth_offset[3];  /* clearance added by the depth-buffered vehicle renderer */
+    uint8_t  face_rgb[3];  /* 3D draw mode 4: RGB from the last face using this vertex */
 } wtb_vertex;
 
 static inline int32_t wtb_vertex_x(const wtb_vertex *vertex, int dos)

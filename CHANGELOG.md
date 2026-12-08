@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## v2.51 (2026-12-08)
+
+- Restore PowerVR's square cockpit camera panes, target camera framing, and target name and range placement. Locked installations use the solid target display in PowerVR mode.
+- Use each mission's original PowerVR light direction for the cockpit and scene, with a separate light for the targeting display.
+- Restore the PowerVR cockpit struts' original RGB materials from the model files.
+- Use the original PowerVR sky plane and ground texture scale instead of the shared 3Dfx environment geometry.
+
 ## v2.50 (2026-12-08)
 
 - Match DOS power-up controls. Light Amplification is available during startup, and Image Enhancement becomes available once the ’Mech is online.

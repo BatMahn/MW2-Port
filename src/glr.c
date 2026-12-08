@@ -91,6 +91,7 @@ struct glr {
     texture *const *bank0;                  /* glr_set_bank0 (the caller's array) */
     glr_layer layer[GLR_LAYERS];
     int separate_terrain;
+    int pvr_materials;
     int sky_root;
     float layer_min[GLR_LAYERS][3], layer_max[GLR_LAYERS][3];
     rb_tex env_tex[2];                     /* 0 ground, 1 sky */
@@ -1012,6 +1013,8 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                 /* type 1 (0x1xxx): never textured - 0x1002a4b0 makes it 0x1000 | ((w >> 8) & 0xf) << 4 and 0x10026e80 draws
                  * palette entry ((w >> 8) & 0xf) << 4 | 0xf, lit (the T_1 pad / runway markings, 0x1c70 -> 0xcf) */
                 else if (model->extended && (q->color >> 12) == 1) batch = GLR_SLOTS;
+                const int pvr_rgb = r->pvr_materials && model->extended && !part->shadow && (q->color >> 12) == 4;
+                if (pvr_rgb) batch = GLR_SLOTS;
                 /* colour slot 0xf0: a plain palette colour (colour >> 8), never textured - the cockpit frames' (repr 4) and
                  * many low-detail polygons use it with every kind of material, never with the textured hull material
                  * (0x98); the mission maps' own texture in slot 0xf0 (a clan crest) is not meant for them */
@@ -1092,7 +1095,8 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                     if (r->visual_archive && !r->dos && !model->extended && !ti && !shield)
                         pidx = tk == 0 || tk == 2 || tk == 3 ? (q->color >> 4) & 0xff :
                                ((q->color >> 8) & 0xf) * 16 + 8;
-                    for (c0 = 0; c0 < 3; c0++) pc[c0] = (float)palette[pidx][c0] / 255.0f;
+                    for (c0 = 0; c0 < 3; c0++)
+                        pc[c0] = pvr_rgb ? (float)v0->face_rgb[c0] / 256.0f : (float)palette[pidx][c0] / 255.0f;
                     if (batch < GLR_SLOTS && slots[batch] && slots[batch]->rgba && slots[batch]->w > 0 && slots[batch]->h > 0)
                     {   /* the textures off: the whole bitmap's average (0x1002d330), cached by texture */
                         if (asrc[batch] != slots[batch]) { glr_texture_average(slots[batch], aval[batch]); asrc[batch] = slots[batch]; }
@@ -1298,7 +1302,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                             f[8] += (float)dos_depth_mode / 16.0f;
                         /* a palette-coloured polygon (untextured, 3D editions): its index + 1 for the palette fades; a
                          * textured one: minus its texture switch class (notex_class) */
-                        f[11] = batch >= GLR_SLOTS && !part->tint && !(r->dos && !model->extended) ? (float)((ti_flat && tk4 ? v->a & 0xff : pidx) + 1) : batch < GLR_SLOTS ? (float)-notex_cls : 0.0f;
+                        f[11] = batch >= GLR_SLOTS && !part->tint && !pvr_rgb && !(r->dos && !model->extended) ? (float)((ti_flat && tk4 ? v->a & 0xff : pidx) + 1) : batch < GLR_SLOTS ? (float)-notex_cls : 0.0f;
                         if (r->dos && !model->extended && batch < GLR_SLOTS) {
                             const int material = (q->color >> 12) & 7;
                             /* Bit 4 marks affine UV. Type 6 also uses the perspective path's
@@ -1786,6 +1790,7 @@ static int rendition_ground(float *out, const float eye[3], const float view[16]
 }
 
 void glr_set_bank0(glr *r, texture *const bank0[GLR_SLOTS]) { if (r) r->bank0 = bank0; }
+void glr_set_pvr_materials(glr *r, int on) { r->pvr_materials = on; }
 
 void glr_set_skydome(glr *r, const wtb_object *o, texture *const slots[GLR_SLOTS])
 {
@@ -2905,7 +2910,7 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
             {-64e6f, 2.2e6f, -64e6f, 0, 0}, {-64e6f, 2.2e6f, 64e6f, 1, 0}, {-76.8e6f, -0.4e6f, 76.8e6f, 1, 1}, {-76.8e6f, -0.4e6f, -76.8e6f, 0, 1},
             {64e6f, 2.2e6f, -64e6f, 0, 0}, {64e6f, 2.2e6f, 64e6f, 1, 0}, {76.8e6f, -0.4e6f, 76.8e6f, 1, 1}, {76.8e6f, -0.4e6f, -76.8e6f, 0, 1}};
         float env[(24 + 6 + 6 + 6 + 6) * FLOATS_PER_VERTEX], *f = env, sproj[16], sview[16], smvp[16], origin[3] = {0, 0, 0};
-        float half = 2.0e6f, gs = r->tile_ground / 32.0e6f;  /* repeats per unit */
+        float half = 2.0e6f, gs = r->tile_ground / (v->pvr_planes ? 16.0e6f : 32.0e6f);  /* repeats per unit */
         float cx = eye[0], cz = eye[2];
         int q, c;
         static const int QUAD[6] = {0, 1, 2, 0, 2, 3};
@@ -2914,7 +2919,17 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
                 const float *sv = SKY[q * 4 + QUAD[c]];
                 f = env_vertex(f, sv[0], sv[1], -sv[2], 0, 0, 0, sv[3] * r->tile_sky, sv[4] * r->tile_sky * 0.2f);   /* the skirt does not drift (0x100278b0, fixed UVs) */
             }
-        {   /* the sky ceiling (engine 0x10027ab0): y = 2e6, +-64e6, UVs 0..tile_sky, drift on both axes */
+        if (v->pvr_planes) {
+            /* SGL's sky is one plane, with UV zero at world X/Z zero (0x1005ed90, 0x1005efe0).
+             * The stored tile count already accounts for the PowerVR repeat length. */
+            const float sky_half = 5.0e8f, ss = r->tile_sky / 128.0e6f;
+            const float sx[4] = {cx - sky_half, cx + sky_half, cx + sky_half, cx - sky_half};
+            const float sz[4] = {cz + sky_half, cz + sky_half, cz - sky_half, cz - sky_half};
+            for (c = 0; c < 6; c++) {
+                const int k = QUAD[c];
+                f = env_vertex(f, sx[k], 2.0e6f, sz[k], 0, 0, 0, sx[k] * ss + v->sky_scroll, -sz[k] * ss + v->sky_scroll);
+            }
+        } else {   /* the 3Dfx ceiling (0x10027ab0), drift on both axes */
             static const float CX[4] = {-64e6f, 64e6f, 64e6f, -64e6f}, CZ[4] = {-64e6f, -64e6f, 64e6f, 64e6f};
             static const float CU[4] = {0, 1, 1, 0}, CV[4] = {0, 0, 1, 1};
             for (c = 0; c < 6; c++) {
@@ -2926,7 +2941,7 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
             float gx[4] = {cx - half, cx + half, cx + half, cx - half}, gz[4] = {cz - half, cz - half, cz + half, cz + half};
             for (c = 0; c < 6; c++) {
                 int k = QUAD[c];
-                f = env_vertex(f, gx[k], 0, gz[k], 0, 1, 0, gx[k] * gs, -gz[k] * gs);
+                f = env_vertex(f, gx[k], v->pvr_planes ? -10.0f : 0.0f, gz[k], 0, 1, 0, gx[k] * gs, -gz[k] * gs);
             }
         }
         /* the sky and ground fills draw without the alpha mask in the ATi look (ATi 0x1002e690 / 0x1002e7a0 -> 0x1002bc60
@@ -2996,8 +3011,8 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
         if (r->env_has[1] && !r->dos) {
             /* rotation-only view so the tent stays centred on the eye */
             look_at(sview, origin, (float[3]){r->center[0] - eye[0], r->center[1] - eye[1], r->center[2] - eye[2]}, ly);
-            perspective(sproj, v->vfov, (float)w / (float)(h > 0 ? h : 1), 1.0e5f, 2.0e8f);
-            mat_mul(smvp, sproj, sview);
+            perspective(sproj, v->vfov, (float)w / (float)(h > 0 ? h : 1), 1.0e5f, v->pvr_planes ? 2.0e9f : 2.0e8f);
+            mat_mul(smvp, sproj, v->pvr_planes ? view : sview);
             rb_depth_test(0);
             rb_depth_write(0);
             UV(r->F.u_mvp, smvp, 16);
@@ -3006,7 +3021,8 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
             U4(r->F.u_tifog, 0, 0, 0, 1);
             r->F.u_ambient = 1;
             glr_bind(v->flat_sky && r->sky_flat ? r->sky_flat : r->env_tex[1], (v->mga_mip ? RB_NEAREST : eminf), emagf);   /* Mystique sky: one level */
-            glr_draw_arrays(r, 0, 30);   /* walls + ceiling */
+            if (v->pvr_planes) glr_draw_arrays(r, 24, 6);
+            else glr_draw_arrays(r, 0, 30);   /* walls + ceiling */
             U4(r->F.u_tifog, v->ortho_w > 0 ? 0.0f : v->ti_fog[0], v->ti_fog[1], 0, v->ti_fog[2]);
             rb_depth_write(1);
             rb_depth_test(1);

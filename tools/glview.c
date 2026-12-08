@@ -178,6 +178,7 @@ static float cockpit_key_delta(float *velocity, int direction, float dt)
     return direction * (0.5f * (speed + end_speed) * ramp_time + max_speed * (dt - ramp_time));
 }
 static int        g_lite_level;   /* the planet's LITE ambient level (<4 letters>PLT1, payload +0x14) */
+static float      g_pvr_light[3]; /* direction toward the PowerVR scene light, in renderer coordinates */
 static int        g_render_w, g_render_h;   /* MW2PORT.CFG render=: 0 native, else the original's 320x200 / 640x480 / 1024x768 */
 /* the full-width bars: the set's own at the original resolutions; drawing natively between 480 and 768 lines the K
  * bars, so that they still span the wider 4:3 area at 1:1 pixels (port) */
@@ -380,15 +381,49 @@ static hud_win hud_window(int cx0, int cy0, int cx1, int cy1, int fx, int fy)
  * (214, 15, 52, 8) x 686-850, y 58-85 at 1024 x 768 (429-531, 36-53 at 640 x 480); the target viewer (13) 32-196 x
  * 559-686 (20-122 x 349-428) */
 static int g_layout[24][4];   /* the CPIT record's rectangles (hud_layout) */
-static hud_win cpit_window(int k, int fx, int fy)
+static int g_edition;         /* PORTCFG_ED_* from MW2_EDITION (the shell's renderer choice) */
+
+/* PowerVR replaces the two camera panes and the target text pane after loading CPIT (0x10060030).
+ * Scale its 640x480 viewport coordinates to the port's HUD area. */
+static void cockpit_panel_edges(int k, int cols, int rows, int e[4])
 {
     const int *r = g_layout[k];
-    return hud_window(r[0], r[1], r[0] + r[2] - 1, r[1] + r[3] - 1, fx, fy);
+    e[0] = cpit_px(r[0], cols - 1, 319);
+    e[1] = cpit_px(r[1], rows - 1, 199);
+    e[2] = cpit_px(r[0] + r[2] - 1, cols - 1, 319);
+    e[3] = cpit_px(r[1] + r[3] - 1, rows - 1, 199);
+    if (g_edition != PORTCFG_ED_PVR || (k != 2 && k != 13 && k != 14)) return;
+
+    const int left = (k == 2 ? 512 : 32) * cols / 640;
+    const int top = 352 * rows / 480;
+    const int bottom = 448 * rows / 480 - 1;
+    if (k == 14) {
+        const int half = (e[3] - e[1] + 1) / 2;
+        e[2] += left - e[0];
+        e[0] = left;
+        e[1] = top - half;
+        e[3] = bottom + half - 1;
+    } else {
+        e[0] = left;
+        e[1] = top;
+        e[2] = (k == 2 ? 608 : 128) * cols / 640 - 1;
+        e[3] = bottom;
+    }
+}
+
+static hud_win cpit_window(int k, int fx, int fy)
+{
+    int e[4];
+    const float ux = hud_px_x(g_hud, 1.0f), uy = hud_px_y(g_hud, 1.0f);
+    cockpit_panel_edges(k, (int)lrintf(640.0f / ux), (int)lrintf(480.0f / uy), e);
+    const int rx = e[0] + fx16_round((long long)(e[2] - e[0]) * fx);
+    const int ry = e[1] + fx16_round((long long)(e[3] - e[1]) * fy);
+    return (hud_win){e[0], e[1], e[2], e[3], rx, ry, ux, uy};
 }
 /* Transform the CPIT edges into the 3D frame, using the HUD's pixel grid. */
 static void mfd_camera_rect(int window, int side, int w, int h, int lowres, int rect[4])
 {
-    const int *r = g_layout[window];
+    int e[4];
     const float width = lowres ? (float)w : fminf((float)w, (float)h * 4.0f / 3.0f);
     const float margin = ((float)w - width) * 0.5f;
     const float ox = margin * (float)(1 + (g_hud_wide ? side : 0));
@@ -397,10 +432,11 @@ static void mfd_camera_rect(int window, int side, int w, int h, int lowres, int 
     const int rows = lowres ? 200 : (int)lrintf(width * 0.75f / scale);
     const float sx = lowres ? (float)w / 320.0f : scale;
     const float sy = lowres ? (float)h / 200.0f : scale;
-    const int left = (int)lrintf(ox + sx * cpit_px(r[0], cols - 1, 319));
-    const int right = (int)lrintf(ox + sx * (cpit_px(r[0] + r[2] - 1, cols - 1, 319) + 1));
-    const int top = (int)lrintf(sy * cpit_px(r[1], rows - 1, 199));
-    const int bottom = (int)lrintf(sy * (cpit_px(r[1] + r[3] - 1, rows - 1, 199) + 1));
+    cockpit_panel_edges(window, cols, rows, e);
+    const int left = (int)lrintf(ox + sx * (float)e[0]);
+    const int right = (int)lrintf(ox + sx * (float)(e[2] + 1));
+    const int top = (int)lrintf(sy * (float)e[1]);
+    const int bottom = (int)lrintf(sy * (float)(e[3] + 1));
     rect[0] = left; rect[1] = h - bottom; rect[2] = right - left; rect[3] = bottom - top;
 }
 /* engine-pixel drawing in a window's pixel grid: a filled span, both ends inclusive (the engine's lines 0x10061763 /
@@ -806,7 +842,6 @@ static mech3d *ti_actor(int k, const mech3d *full, const char *skel, int repr)
 static struct { float pos[3], v[3], off[20][3]; float born; } g_tip[TI_EMIT_MAX];
 static int g_tip_n, g_tip_state;   /* g_tip_state: 0 not loaded, 1 loaded, -1 no particle.PID */
 static int g_tip_keyed = -1;        /* the textures were made with index 0 keyed out (all but RENDITION) */
-static int g_edition;               /* (below: the renderer, PORTCFG_ED_*) */
 static texture g_tip_tex[8 + 1];    /* palette 0x15 and 0x3f..0x38 */
 static char g_ti_dir[PORTCFG_PATH];
 static const uint8_t TI_TIP_COL[18] = {0x15, 0x15, 0x3f, 0x3f, 0x3e, 0x3e, 0x3d, 0x3d, 0x3c, 0x3c, 0x3b, 0x3b, 0x3a, 0x3a, 0x39, 0x39, 0x38, 0x38};
@@ -1443,7 +1478,6 @@ static float g_proj_len[3];
 static float g_proj_off[3];
 static int   g_dos_lasers;
 static int   g_tex_kind;   /* 0 3Dfx / S3, 1 ATi, 2 PowerVR, 3 DOS, 4 Matrox Mystique */
-static int   g_edition;    /* PORTCFG_ED_* from MW2_EDITION (the shell's RENDERER choice) */   /* MW2_DOS_LASERS=1: the DOS edition's green balls instead of the 3D editions' bolts */   /* LASER1-3 model lengths (z extent), cm */
 static int   g_texset;     /* PORTCFG_TX_* from MW2_TEXTURES (the shell's TEXTURES choice; TITANIUM: c3d_ti is open) */
 /* Does the renderer draw fog? The PowerVR edition (its sgl fog) and the enhanced mix (which takes it); the 3Dfx, ATi,
  * S3 and Mystique editions draw none (no fog file). With the Titanium textures that renderer draws the Titanium fog
@@ -6568,6 +6602,7 @@ static int load(glr *r, SDL_Window *win, prj_archive *ma, prj_archive *ta, int a
         }
     }
     c3d_load_scene(ma, ta, ati, mission, &g_scene);
+    glr_set_pvr_materials(r, ati == 2 && !c3d_ti);
     glr_set_bank0(r, g_scene.bank0);   /* scrub billboards (colour type 3) */
     if (ati == 3) dos_scene(r, ma, mission);   /* the DOS edition: its palette, LUMA table, light and flat sky / ground */
     else glr_set_dos(r, NULL, NULL);
@@ -6575,12 +6610,27 @@ static int load(glr *r, SDL_Window *win, prj_archive *ma, prj_archive *ta, int a
         char pn[16];
         prj_record pr;
         g_lite_level = 0;
+        memset(g_pvr_light, 0, sizeof g_pvr_light);
         snprintf(pn, sizeof pn, "%.4sPLT1", mission);
         if (prj_read_named(ma, "BWD", pn, &pr) == PRJ_OK) {
             bwd_chunk lc[64];
             int nlc = bwd_chunks(pr.data, pr.size, lc, 64), q;
-            for (q = 0; q < nlc; q++)
-                if (strcmp(lc[q].tag, "LITE") == 0 && lc[q].size >= 22) g_lite_level = (int16_t)(lc[q].data[20] | lc[q].data[21] << 8);
+            for (q = 0; q < nlc; q++) {
+                if (strcmp(lc[q].tag, "LITE") != 0 || lc[q].size < 22) continue;
+                const uint8_t *d = lc[q].data;
+                g_lite_level = (int16_t)(d[20] | d[21] << 8);
+                const float x = (float)(int32_t)(d[8] | d[9] << 8 | d[10] << 16 | (uint32_t)d[11] << 24);
+                const float y = (float)(int32_t)(d[12] | d[13] << 8 | d[14] << 16 | (uint32_t)d[15] << 24);
+                const float z = (float)(int32_t)(d[16] | d[17] << 8 | d[18] << 16 | (uint32_t)d[19] << 24);
+                const float length = sqrtf(x * x + y * y + z * z);
+                if (length > 0) {
+                    /* SGL sets the direction the light shines (0x100609a0). The renderer needs the vector
+                     * toward the light, in a coordinate system with the game Z axis reversed. */
+                    g_pvr_light[0] = x / length;
+                    g_pvr_light[1] = fmaxf(fabsf(y) / length, 0.3f);
+                    g_pvr_light[2] = -z / length;
+                }
+            }
             prj_record_free(&pr);
         }
     }
@@ -6714,6 +6764,10 @@ static int look_tex(int ed)
  * in-game Renderer / Textures) */
 static void edition_look(glr_view *v)
 {
+    glr_view defaults;
+    glr_default_view(&defaults);
+    const int pvr_light = g_edition == PORTCFG_ED_PVR && !c3d_ti && g_pvr_light[1] > 0;
+    memcpy(v->light, pvr_light ? g_pvr_light : defaults.light, sizeof v->light);
     v->tex_min = v->tex_mag = v->env_min = v->env_mag = 0; v->mga_mip = 0;
     /* the 3D editions' laser bolts by default (user choice); MW2_DOS_LASERS=1: glowing balls (a port option). The DOS
      * edition draws its own LASER1-3 objects (DOS MW2_SHT1: scale 3, 3, 12; Gouraud vertices a 33 / 37, 13 / 15, 45 / 47 -
@@ -6755,6 +6809,7 @@ static void edition_look(glr_view *v)
     /* the PowerVR fog's veil over the sky: with the PowerVR edition and the enhanced mix (which takes its fog); not over
      * the Titanium sky dome (drawn unfogged, mercsw) */
     v->pvr_veil = (g_edition == PORTCFG_ED_PVR || g_edition == PORTCFG_ED_ENHANCED) && !c3d_ti;
+    v->pvr_planes = g_edition == PORTCFG_ED_PVR && !c3d_ti;
     /* the Titanium textures: the effect frames (textures of type > 0, with their alpha) alpha-blended - the engine picks
      * Render type 8 by the texture's type (mercsw 0x1000131e; dx5draw 0x100044ff), whatever the plugin */
     v->fx_blend = c3d_ti != NULL;
@@ -6840,6 +6895,7 @@ static int switch_look(glr *r, glr_view *v, prj_archive *ma, prj_archive **ta, i
     edition_look(v);
     c3d_free_scene(&g_scene);
     c3d_load_scene(em, nt, k, mission, &g_scene);
+    glr_set_pvr_materials(r, k == 2 && !c3d_ti);
     if (k == 3) dos_scene(r, em, mission);
     else glr_set_dos(r, NULL, NULL);
     if (alternate_models) glr_set_visual_archive(r, em);
@@ -11373,6 +11429,7 @@ int main(int argc, char **argv)
         }
         float vp_wf = 1, vp_hf = 1, td_wf = 1, td_hf = 1;
         int vp_on = pow_window(1, &vp_wf, &vp_hf), td_on = pow_window(1, &td_wf, &td_hf);   /* windows 2 and 13 (see pow_update) */
+        const int pvr_panels = g_edition == PORTCFG_ED_PVR;
         if (g_world && HUD_VIEW && g_layout_n > 2 && !g_hud_off &&
             ((g_vport >= 1 && g_vport <= 2) || wcam >= 0) && vp_on && !g_snow_show[0] && vp_wf * vp_hf > 0) {
             glr_view vv = v;
@@ -11412,6 +11469,7 @@ int main(int argc, char **argv)
                 vv.look_pitch = -90.0f;
             } else vv.look_pitch = -89.0f;
             vv.vfov = 2.0f * atanf(tanf(73.74f * 3.14159265f / 360.0f) / 2.0f) * 180.0f / 3.14159265f;   /* all three at zoom 2.0 (0x1001bc50) */
+            if (pvr_panels) vv.vfov = 2.0f * atanf(1.0f / 1.3333f) * 180.0f / 3.14159265f; /* SGL camera zoom (0x1005eba0) */
             /* DOSBox YELLSCN1 F7: the inset clips the haze band, whose height still scales with the full frame width. */
             if (g_tex_kind == 3 && pw > 0 && ph > 0) {
                 vv.vfov = 2.0f * atanf((float)ph / (2.0f * (float)pw)) * 180.0f / 3.14159265f;   /* 0x28810: zoom 2 over the inset. */
@@ -11432,7 +11490,7 @@ int main(int argc, char **argv)
         const int target_actor = g_tgt_sel >= 0 && g_tgt_sel < g_actor_count;
         const int target_thing = !target_actor && g_tgt_thing >= 0 && g_tgt_thing < g_sim.bld_count &&
                                  g_sim.bld[g_tgt_thing].hp > 0;
-        const int target_solid = g_tgtdisp == 1 && g_tex_kind != 3 && target_actor;
+        const int target_solid = g_tgtdisp == 1 && g_tex_kind != 3 && (target_actor || (pvr_panels && target_thing));
         if (g_world && HUD_VIEW && (target_solid || (g_tgtdisp == 2 && (target_actor || target_thing))) &&
             g_layout_n > 13 && !g_hud_off && td_on && td_wf >= 1.0f && td_hf >= 1.0f &&
             g_pow == 2 && !g_snow_show[1]) {
@@ -11513,7 +11571,9 @@ int main(int argc, char **argv)
             if (one.part_count > 0 && glr_set_actors(r, &one, (const uint8_t (*)[3])g_scene.palette, g_scene.slot, g_camo, g_clan) == 0) {
                 const float lx = center[0] - (float)g_pl.origin[0], lz = center[2] - (float)g_pl.origin[2];
                 const float bearing = fabsf(lx) + fabsf(lz) < 1.0f ? 0.0f : atan2f(lx, lz);
-                const float distance = 3.0f * fmaxf(R, 1.0f);
+                /* SGL's separate camera (0x10020450): closer to the target, with no scene fog. */
+                const float back = pvr_panels ? (target_thing ? 2.0f : 2.5f) : 3.0f;
+                const float distance = back * fmaxf(R, 1.0f);
                 vv.free_cam = 1; vv.ortho_w = 0; vv.solo = 1; vv.wire = 0; vv.fog_density = 0;
                 vv.eye[0] = center[0] - sinf(bearing) * distance;
                 vv.eye[1] = center[1];
@@ -11524,8 +11584,16 @@ int main(int argc, char **argv)
                     vv.mono[0] = vv.mono[1] = vv.mono[2] = 0.0f; vv.mono[3] = 2.0f;
                     vv.ambient = 0.35f; vv.point_light = 0;
                 }
+                if (pvr_panels) {
+                    /* The target has its own light below it and no haze (0x100609a0). */
+                    vv.light[1] = -vv.light[1];
+                    if (!target_solid) vv.ambient = (float)g_lite_level / 256.0f;
+                    vv.point_light = 0;
+                    vv.ti_fog[0] = 0;
+                }
                 mfd_camera_rect(13, -1, w, h, g_frame_320, rect);
-                vv.vfov = 2.0f * atanf((float)rect[3] / (2.0f * (float)rect[2])) * 180.0f / 3.14159265f;
+                const float fov_tan = pvr_panels ? 1.0f / 1.3333f : (float)rect[3] / (2.0f * (float)rect[2]);
+                vv.vfov = 2.0f * atanf(fov_tan) * 180.0f / 3.14159265f;
                 glr_draw_rect(r, &vv, rect[0], rect[1], rect[2], rect[3]);
                 rb_viewport(0, 0, w, h);
                 target_camera_drawn = 1;
@@ -12368,7 +12436,7 @@ int main(int argc, char **argv)
                      * an 18 px line */
                     const int fhp = (int)lrintf(hud_text_height(g_hud) / txw.uy);
                     const float ty = (float)txw.y0 * txw.uy, nx = (float)txw.x0 * txw.ux, rgx = (float)txw.rx * txw.ux,
-                                rgy = (float)(txw.ry + fhp) * txw.uy;
+                                rgy = (float)(pvr_panels ? txw.y1 - fhp : txw.ry + fhp) * txw.uy;
                     if (tgt >= 0) {
                         if (msim_dos_int && !snow) msim_dos_target_display_lod(&g_sim, tgt);
                         dmg_set *ds = NULL;
