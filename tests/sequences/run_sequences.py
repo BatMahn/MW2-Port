@@ -3540,6 +3540,10 @@ def powervr_mission_fog(c):
                            mission=mission, mech='strmcrow/stm00std', look='pvr', env=env)
             density = expected if kind == 'authored' else 0
             c(abs(result.last.get('fog', -1) - density) < 1e-8, mission + ' ' + kind + ' density')
+            if mission == 'GOLDSCN1' and kind == 'authored':
+                c(result.last.get('ambient') == 0, 'Golden Spade uses the original zero ambient light')
+                c(result.last.get('fog_rgb') == '0.000000,0.015625,0.015625',
+                  'Golden Spade fog RGB matches the original SGL call', str(result.last.get('fog_rgb')))
             shots.append(result.shots['final'])
         difference = mean_diff(*shots, (0, 0, 1, 1))
         c(difference > 2 if expected else difference == 0,

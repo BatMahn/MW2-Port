@@ -179,7 +179,7 @@ static int c3d_load_scene(prj_archive *models, prj_archive *texs, int ati, const
 }
 /* Sky, ground and fog for a mission, the "3dfx + PowerVR fog" way:
  * tiling from MW2_SKYGND (3dfx skygnd.par), fog from MW2_SKYGND_FOG (PowerVR one).
- * Fog colour = mean of ground texture, sky texture and ambient grey (PowerVR recipe).
+ * PowerVR uses the active environment textures and the authored ambient light for fog.
  * fog_override >= 0 replaces the density (per game unit). */
 static void c3d_environment(glr *r, c3d_scene *s, const char *mission, glr_view *v, float fog_override)
 {
@@ -189,17 +189,33 @@ static void c3d_environment(glr *r, c3d_scene *s, const char *mission, glr_view 
     int k;
     skygnd_defaults(&tiles);
     skygnd_lookup(getenv("MW2_SKYGND"), mission, &tiles);
-    /* the PowerVR edition's sky plane repeats every 64e6 / tile_sky (0x1005ED90: q = a2 / a3), twice as often as the 3Dfx
-     * ceiling's 128e6 / tile_sky */
-    if (getenv("MW2_EDITION") && strcmp(getenv("MW2_EDITION"), "pvr") == 0) tiles.tile_sky *= 2.0f;
+    const char *edition = getenv("MW2_EDITION");
+    const int pvr = edition && strcmp(edition, "pvr") == 0;
     skygnd_defaults(&fog);
     skygnd_lookup(getenv("MW2_SKYGND_FOG"), mission, &fog);
-    glr_set_environment(r, g, sky, tiles.tile_sky, tiles.tile_ground);
-    if (g) glr_texture_average(g, ga);
-    if (sky) glr_texture_average(sky, sa);
-    for (k = 0; k < 3; k++) {
-        v->fog_color[k] = (ga[k] + sa[k] + v->ambient) / 3.0f;
-        v->sky_color[k] = v->fog_color[k];
+    if (pvr) {
+        /* 0x10060200 draws a textured plane only when its repeat count exceeds 1.
+         * 0x10060320 uses the enabled textures for fog, with a separate sky-only clear colour. */
+        const int ground_fog = g && fabsf(tiles.tile_ground - 1.0f) >= 1e-7f;
+        const int sky_fog = sky && fabsf(tiles.tile_sky - 1.0f) >= 1e-7f;
+        glr_set_environment(r, tiles.tile_ground > 1.0f ? g : NULL, tiles.tile_sky > 1.0f ? sky : NULL,
+                            tiles.tile_sky * 2.0f, tiles.tile_ground);
+        for (k = 0; k < 3; k++) {
+            const float ground = ground_fog ? g->pvr_average[k] : 0.0f;
+            const float cloud = sky_fog ? sky->pvr_average[k] : 0.0f;
+            const int ground_clear = g && tiles.tile_ground < 0.0f;
+            v->fog_color[k] = ground_clear ? ground :
+                (v->ambient + ground + cloud) / (float)(1 + ground_fog + sky_fog);
+            v->sky_color[k] = !ground_fog && sky_fog ? cloud : v->fog_color[k];
+        }
+    } else {
+        glr_set_environment(r, g, sky, tiles.tile_sky, tiles.tile_ground);
+        if (g) glr_texture_average(g, ga);
+        if (sky) glr_texture_average(sky, sa);
+        for (k = 0; k < 3; k++) {
+            v->fog_color[k] = (ga[k] + sa[k] + v->ambient) / 3.0f;
+            v->sky_color[k] = v->fog_color[k];
+        }
     }
     v->fog_density = fog_override >= 0 ? fog_override : (fog.has_fog ? fog.fog : 0);   /* the raw sgl_set_fog density */
     v->ti_fog[0] = 0;

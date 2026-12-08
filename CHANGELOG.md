@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.53 (2026-12-08)
+
+- Restore Golden Spade's darker PowerVR opening. The renderer honors the mission's zero ambient light and skips its unused ground plane.
+- Compute PowerVR fog and background colors from the original texture averages. Golden Spade's fog RGB and density now match the values the original Win95 simulator sends to SGL.
+
 ## v2.52 (2026-12-08)
 
 - Use the original model colors for cockpit struts and other shaded surfaces in 3Dfx, ATi Rage, S3 ViRGE, Matrox Mystique, and Enhanced. The Stormcrow's struts are blue-gray again.

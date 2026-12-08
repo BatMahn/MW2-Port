@@ -50,6 +50,7 @@ typedef struct {
     int       alt4444;   /* 1: alt is the ARGB4444 reading (rgba the RGB555 one); 0: alt the RGB555, rgba the ARGB4444 */
     int       a1555;     /* TEX_3DFX_*: the texels with bit 15 set (the ARGB1555 reading's alpha bit) */
     int       cel;       /* the archive's CEL record id (the engines' texture id; 0 unknown) - set by the loader */
+    float     pvr_average[3];  /* PowerVR's material colour, from the smallest mip when present */
     /* (3Dfx / S3, with alt) the reading the engine's texture cache holds for it: 0 none yet, 1 ARGB1555, 2 ARGB4444 - the
      * first polygon that draws it decides (glr: glr_view.tex_cache); the loader clears it, glview at an S3 palette reload */
     int       upfmt;

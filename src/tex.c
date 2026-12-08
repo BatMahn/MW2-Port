@@ -142,6 +142,22 @@ int tex_decode(const uint8_t *d, size_t len, int enc, texture *t)
     if (!n || n * 2 > len - hdr) return -1;
     t->rgba = malloc(n * sizeof *t->rgba);
     if (!t->rgba) return -1;
+    if (enc == TEX_PVR) {
+        /* MW2_POWERVR.DLL 0x10027420 uses the 1x1 mip (after a padding word) when present. */
+        const int mipped = (d[2] == 1 || d[2] == 4) && hdr >= 20;
+        const int bits = d[2] == 3 || d[2] == 4 ? 4 : 5;
+        const unsigned scale = 1u << bits;
+        const uint8_t *pixels = d + (mipped ? 18 : hdr);
+        const size_t count = mipped ? 1 : n;
+        uint32_t sum[3] = {0};
+        for (i = 0; i < count; i++) {
+            const unsigned pixel = rd16(pixels + i * 2);
+            sum[0] += (pixel >> (2 * bits)) & (scale - 1);
+            sum[1] += (pixel >> bits) & (scale - 1);
+            sum[2] += pixel & (scale - 1);
+        }
+        for (int k = 0; k < 3; k++) t->pvr_average[k] = (float)sum[k] / (float)(count * scale);
+    }
     if (enc == TEX_3DFX_555 || enc == TEX_3DFX_4444) {   /* (the other reading, see tex.h; none if out of memory) */
         t->alt = malloc(n * sizeof *t->alt);
         t->alt4444 = enc == TEX_3DFX_555;

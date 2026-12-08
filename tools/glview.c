@@ -1487,6 +1487,11 @@ static int   g_texset;     /* PORTCFG_TX_* from MW2_TEXTURES (the shell's TEXTUR
  * mercsw opens it with the fog flag (FirstDevice flags 0x202, mercsw 0x100473ba; zredline 0x100026e1 -> fog state on,
  * VL_SetFogColorRGB with SKYGND.PAR's fog= at 0x10002716) and hands it the vertex fog per vertex. */
 static int look_fog(int ed) { return ed == PORTCFG_ED_PVR || ed == PORTCFG_ED_ENHANCED || ed == PORTCFG_ED_RENDITION; }
+static int authored_ambient(void)
+{
+    /* An authored zero is darkness in the original PowerVR lighting model. */
+    return g_lite_level > 0 || (g_edition == PORTCFG_ED_PVR && !c3d_ti && g_accel_light_mode && g_lite_level == 0);
+}
 static mech3d_part g_proj[9];   /* projectile models: LASER1-3, MISSILE1, BULLET, PPCSHOT1, MISSILE2; debris CHUNKER1-2 */
 static float     g_proj_scale[7][3];   /* the pool object's OBJ scale (x, y, z) for slots 0-6 (MW2_SHT1) */
 /* the PPC (kind 6) and gauss (kind 7) cards: their pool object's colour 0x3xxx -> texture slot (w >> 4) & 0xff (3D 0x0b /
@@ -6654,7 +6659,7 @@ static int load(glr *r, SDL_Window *win, prj_archive *ma, prj_archive *ta, int a
     glr_set_mech(r, &m, (const uint8_t (*)[3])g_scene.palette, g_scene.slot, camo, clan);
     /* the ambient term: LITE level x 3/256 (PowerVR 0x100607d0: sgl ambient = render-config +0x2a x 0.01171875 x the
      * light colour; the fog colour's ambient term is the same value) */
-    if (g_view && g_world && g_lite_level > 0) g_view->ambient = (float)g_lite_level * 3.0f / 256.0f;
+    if (g_view && g_world && authored_ambient()) g_view->ambient = (float)g_lite_level * 3.0f / 256.0f;
     if (g_view) c3d_environment(r, &g_scene, mission, g_view, -1.0f);
     if (g_view && c3d_ti && ati != 3) {   /* the Titanium textures */
         c3d_ti_environment(r, &g_scene, mission, g_view, look_fog(g_edition));
@@ -6918,6 +6923,7 @@ static int switch_look(glr *r, glr_view *v, prj_archive *ma, prj_archive **ta, i
     }
     glr_set_bank0(r, g_scene.bank0);
     glr_flush_textures(r);
+    v->ambient = authored_ambient() ? (float)g_lite_level * 3.0f / 256.0f : 0.35f;
     c3d_environment(r, &g_scene, mission, v, -1.0f);
     if (k == 3) {
         const int32_t clock = msim_dos_frame_ticks(0, g_sim.now);
@@ -6936,7 +6942,6 @@ static int switch_look(glr *r, glr_view *v, prj_archive *ma, prj_archive **ta, i
     glr_set_mech(r, &g_mech, (const uint8_t (*)[3])g_scene.palette, g_scene.slot, g_camo, g_clan);
     g_sat_ground.world = NULL;
     if (!alternate_models && em != nt) prj_close(em);
-    if (g_lite_level > 0) v->ambient = (float)g_lite_level * 3.0f / 256.0f;
     if (c3d_ti) if (MW2_DEVELOPMENT_LOGS) printf("titanium: %d textures from the Titanium archive, %d from %s\n", c3d_ti_hits, c3d_ti_miss, tx);
     portcfg_load(NULL, &raw);   /* the file's own values (unresolved), the look changed: the next mission's */
     raw.renderer = ed; raw.texset = ts;
@@ -7680,6 +7685,9 @@ static void test_dump(const char *tag)
     for (i = 0; i < pu->weapon_count; i++) printf("%s%d:%d:%d:%d", i ? ";" : "", pu->weapons[i].weapon, pu->weapons[i].state, pu->weapons[i].ammo, pu->weapons[i].location);
     printf(" orb=%.0f,%.0f,%.1f orbtilt=%.2f campitch=%.2f pilot=%d fog=%g", (double)g_orb_d, (double)g_orb_h, (double)g_orb_ang, (double)g_orb_tilt, (double)g_cam_pitch,
            g_pilot, g_view ? (double)g_view->fog_density : -1.0);
+    if (g_view && g_edition == PORTCFG_ED_PVR)
+        printf(" fog_rgb=%.6f,%.6f,%.6f ambient=%.6f", (double)g_view->fog_color[0], (double)g_view->fog_color[1],
+               (double)g_view->fog_color[2], (double)g_view->ambient);
     printf(" contact=%d", g_pl_contact);
     printf(" lvl=%d,%d,%d dhits=%d,%d snow=%d,%d snow_n=%d,%d snow_on=%d,%d snow_flips=%d,%d", g_sim.player_unit.display_damage[INST_RADAR], g_sim.player_unit.display_damage[INST_AUX], g_sim.player_unit.display_damage[INST_TGT],
            pu->display_hits, pu->display_hits5, g_snow_show[0], g_snow_show[1], g_snow_n[0], g_snow_n[1], g_snow_on_n[0], g_snow_on_n[1], g_snow_flips[0], g_snow_flips[1]);
@@ -11184,7 +11192,7 @@ int main(int argc, char **argv)
                 static int li = -1;
                 static unsigned char seen[FX_LIVE];
                 int bi;
-                float base_ambient = g_lite_level > 0 ? (float)g_lite_level * 3.0f / 256.0f : 0.35f;
+                float base_ambient = authored_ambient() ? (float)g_lite_level * 3.0f / 256.0f : 0.35f;
                 if (li >= 0 && !g_fxw.e[li].alive) li = -1;
                 for (k = 0; k < FX_LIVE; k++) {
                     const fx_live *e = &g_fxw.e[k];
