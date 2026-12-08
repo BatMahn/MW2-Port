@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.54 (2026-12-08)
+
+- Check the full final flight update before expiring projectiles in the 3D simulation, as the original engine did. Locked LRMs can now register hits on Sable Flame’s Falcon DropShip when they reach its hull on that update. The weapon’s authored lifetime and lock range still apply.
+
 ## v2.53 (2026-12-08)
 
 - Restore Golden Spade's darker PowerVR opening. The renderer honors the mission's zero ambient light and skips its unused ground plane.

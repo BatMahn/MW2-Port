@@ -7197,6 +7197,25 @@ def sable_flame_dropship_broadside(c):
 
 
 @sequence
+def sable_flame_lrm_final_step(c):
+    """A locked LRM can reach the DropShip on the flight update that expires it."""
+    select = [(0.4 + 0.3 * i, 0.51 + 0.3 * i, 'enter') for i in range(7)]
+    for look, distance, hits in ((None, 93000, 20), ('pvr', 93500, 8), ('pvr', 94000, 0)):
+        r = c.run(f'_{distance}', secs=14, throttle=0, mission='SABLSCN1', nostart=True, look=look,
+                  hold=select + [(6, 6.12, 'space')], keys=[(6.4, 'f10')], dump='/0.4',
+                  env={'MW2_TEST_AIM': f'8,{distance},0,90', 'MW2_TEST_TARGET': '8',
+                       'MW2_TEST_WATCH': '0:8', 'MW2_TEST_PASSIVE': '1', 'MW2_MISSILE_TRACE': '1',
+                       'MW2_TEST_FPS': '30'})
+        c(r.at(5.6).get('lock', 0) & 0x80, 'the LRM has a full lock before launch')
+        missiles = re.findall(r'^missile [\d.]+ id (\d+) w 0 at .* homing 8$', r.out, re.M)
+        c(len(set(missiles)) == 20, 'all twenty LRMs guide toward the DropShip')
+        impacts = re.findall(r'^mhit [\d.]+ unit 8 ', r.out, re.M)
+        c(len(impacts) == hits, f'{distance / 100:g} m produces {hits} hull hits', str(len(impacts)))
+        c((r.last.get('a_health', 0) < r.at(5.6).get('a_health', 0)) == (hits > 0),
+          'the hull loses health only when missiles reach it')
+
+
+@sequence
 def sable_flame_dropship_volley(c):
     """Replay the original DOS turret's PPC launch and first two laser hits."""
     frames = ' '.join(map(str, range(168, 3949, 14)))

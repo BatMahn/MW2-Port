@@ -6075,14 +6075,15 @@ static void projectile_step(msim *s, float ticks, int dos_ticks)
     /* fly and collide */
     for (k = 0; k < s->shot_count; k++) {
         msim_shot *sh = &s->shots[k];
-        float total = msim_dos_int ? (float)dos_ticks : fminf(ticks, sh->life);
+        /* Both engines test the full movement before retiring an expired shot
+         * (DOS 0x506f0 / 0x50bc6, 3D 0x10044f60). */
+        float total = msim_dos_int ? (float)dos_ticks : ticks;
         float step, o[3], dv[3], dos_unit_contact[3];
         float tbest = 2;
         int hit_unit = -2, hit_group = 0, gone = 0, sub, nsub = msim_dos_int ? 1 : (int)ceilf(total);
         if (msim_dos_int && !dos_ticks) continue;
         if (nsub < 1) nsub = 1;
         step = total / (float)nsub;
-        /* DOS checks the frame's full segment, including the last frame before retirement (0x506f0 / 0x50bc6). */
         for (sub = 0; sub < nsub && hit_unit == -2; sub++) {
             const float ov[3] = {sh->vx, sh->vy, sh->vz};
             float vnew[3];
@@ -6188,7 +6189,6 @@ static void projectile_step(msim *s, float ticks, int dos_ticks)
                 sh->x = o[0] + dv[0]; sh->y = o[1] + dv[1]; sh->z = o[2] + dv[2];
                 sh->vx = vnew[0]; sh->vy = vnew[1]; sh->vz = vnew[2];
                 sh->life -= step;
-                if (!msim_dos_int && sh->life <= 0) break;
                 if (sh->life > 0 && sh->homing != -2 && sh->age > 0) {
                     /* guidance (0x10045910, from 0x10044f60 after the move, with the velocity the move used): the
                      * acceleration (+0x14..+0x1c) BECOMES unit(target - p) - unit(v) - no gravity while guided - aimed at
