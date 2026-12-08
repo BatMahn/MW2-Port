@@ -1,7 +1,5 @@
 # Changelog
 
-## Unreleased
-
 ## v2.51 (2026-12-08)
 
 - Restore PowerVR's square cockpit camera panes, target camera framing, and target name and range placement. Locked installations use the solid target display in PowerVR mode.
