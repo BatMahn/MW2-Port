@@ -476,7 +476,7 @@ look. In a mission, hold **Ctrl + Alt + Shift** and type the code in lower case.
 | `gankem` | Destroys the targeted unit (the kill is yours) |
 | `enolagay` | A nuke at the targeted unit: a blast that grows out to 4 km over a minute and wrecks everything in it - you included, unless invulnerable |
 | `icanthackit` | Every objective counts as done: the mission is won |
-| `hangaround` | A won or lost mission does not end (leave with Ctrl+Q); the debug keys work too |
+| `hangaround` | A won or lost mission stays open until you leave with Ctrl+Q |
 | `zmak` | Time expansion (a quarter speed) on / off |
 | `meepmeep` | Enables Ctrl+Alt+F (CRACK_MODE): time compression, 8x speed, on / off |
 | `xray` | Image enhancement (wireframe) view |

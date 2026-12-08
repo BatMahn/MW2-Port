@@ -2818,7 +2818,7 @@ static void mission_status_step(msim *s, const mtbl_world *w)
     /* mission end (engine 0x10009f50 for the player's star; 0x100374e0 end sequence: 0x71c ticks) */
     if (!s->ending) {
         if (s->logic.result[0]) s->outcome = s->logic.result[0];
-        if (s->debug_invulnerable && s->player_unit.destroyed) s->player_unit.destroyed = 0;
+        if (MW2_DEVELOPMENT_LOGS && s->debug_invulnerable && s->player_unit.destroyed) s->player_unit.destroyed = 0;
         if (s->player_unit.destroyed && !s->player_counted) {   /* 0x10016280: the player's group, the player included */
             s->player_counted = 1;
             if (s->dos_end) car_inc(s, 0x22);   /* DOS counts the removed player in the allied mech total. */

@@ -14,6 +14,10 @@ for binary do
         printf '%s contains development switches:\n%s\n' "$binary" "$matches" >&2
         exit 1
     fi
+    if matches=$(printf '%s\n' "$contents" | grep -E '^(MW2_(DEBUG|DBG|TEST)(_|$)|MW2_(NO_INTRO|NO_LOADING|VOICE_TEXT)$)'); then
+        printf '%s contains development switches:\n%s\n' "$binary" "$matches" >&2
+        exit 1
+    fi
     if matches=$(printf '%s\n' "$contents" | grep -E '^(STATE |SFXLOG |SATITEM |walkblk |RADIO now=|menu: (open sel=|choose %d|sel=)|sc: (name %d|change mech slot)|damage %s %s %s loc|perf: |%sMW2-Perf\.log$|WRITE-LCD:|Unknown (read|write) %x|sm: unknown (sys )?(read|write) %x|%\.2x %\.4x\\n$|%\.4x\\n$)'); then
         printf '%s contains development diagnostic messages:\n%s\n' "$binary" "$matches" >&2
         exit 1

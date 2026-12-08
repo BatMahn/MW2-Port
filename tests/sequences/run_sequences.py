@@ -3327,6 +3327,19 @@ def hud_sprite_set_by_size(c):
 
 
 @sequence
+def dos_startup_vision(c):
+    """DOS accepts light amplification during power-up and delays image enhancement."""
+    keys = [(1, 'w'), (2, 'l'), (3, 'w'), (4, 'u'), (4.5, '2'), (5.5, '1'), (10, '2')]
+    r = c.run(secs=11, throttle=0, dos_look=True, keys=keys, dump='/0.1', files=voice_off_cfg())
+    times = (1.3, 2.3, 3.3, 4.8, 5.8, 10.4)
+    states = [r.at(t) for t in times]
+    c(all(s.get('pow') == 1 for s in states[:-1]) and states[-1].get('pow') == 2,
+      'the test tries both menu and keyboard input during startup')
+    vision = [s.get('vision') for s in states]
+    c(vision == [0, 1, 1, 1, 0, 2], 'enhancement is blocked during startup and works once online', str(vision))
+
+
+@sequence
 def command_panels(c):
     """the in-mission panels (menu records 0x102653f0; layout 0x10065580, draw 0x10065df0): u (USER_MENU) opens SYSTEMS
     STATUS (menu 5) - Light Amplification / Image Enhancement / HUD / Auto Eject toggled by their digits, the panel
@@ -4426,6 +4439,28 @@ def dos_satellite_building_detail(c):
     dark = count_px(run.shots['map'], lambda r, g, b: (r < 25) & (g < 25) & (b < 25),
                     (295 / 640, 359 / 480, 304 / 640, 368 / 480))
     c(dark >= 72, 'the firebase uses its simpler overhead silhouette at 500 m', str(dark))
+
+
+@sequence
+def dos_satellite_widescreen_edges(c):
+    """Place satellite labels and a selected off-map navpoint at the drawable edges."""
+    from PIL import Image
+
+    for label, x, edge in (('left', 438000, (0, 220, 20, 260)),
+                           ('right', 200000, (940, 220, 960, 260))):
+        r = c.run('_' + label, secs=2.8, throttle=0, mission='YELLSCN1', dos_look=True, nostart=True,
+                  size='960x480', keys=[(0.6, 'f3'), (1.7, 'n')], shots=[(1.3, 'clear'), (2.5, 'target')],
+                  env={'MW2_START': f'{x},247736', 'MW2_HUD_LAYOUT': 'wide'}, files=voice_off_cfg())
+        c(r.at(2.5).get('nav') >= 0, 'a navpoint is selected')
+        with Image.open(r.shots['target']) as target:
+            crop = target.crop(edge)
+            columns = [u for u in range(crop.width) if any(
+                crop.getpixel((u, v)) == (0, 211, 0) for v in range(crop.height))]
+            inset = (min(columns) if label == 'left' else crop.width - 1 - max(columns)) if columns else None
+            c(inset == 2, f'the target marker is inset from the {label} edge', str(inset))
+        green = lambda red, green, blue: (green > 100) & (red < 30) & (blue < 30)
+        labels = count_px(r.shots['clear'], green, (0, 0, 115 / 960, 45 / 480))
+        c(labels > 50, 'Range and Bearing are drawn at the left edge', str(labels))
 
 
 @sequence

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## v2.50 (2026-12-08)
+
+- Match DOS power-up controls. Light Amplification is available during startup, and Image Enhancement becomes available once the ’Mech is online.
+- Anchor the Satellite View range and bearing readouts to the left in the widescreen HUD layout.
+- Place Satellite View off-screen target markers two pixels inside the visible map edges.
+- Disable the port's development camera and fog shortcuts in release builds, including access through the `hangaround` cheat. Exclude test-only loading, intro, and voice text overrides from release binaries.
+
 ## v2.49 (2026-12-07)
 
 - Draw the detached DOS sky in its original painter order on GPU renderers, restoring thin scanlines and overlaps in Tan and Marooned.

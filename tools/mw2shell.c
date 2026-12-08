@@ -1773,7 +1773,7 @@ static void loading_screen(int clan)
     (void)clan;
     const char *shot = mw2_development_env("MW2_LOADING_SHOT");   /* tests: compose, write a PPM, no wait */
     if (mw2_development_env("MW2_LOADING_SCENE")) snprintf(g_load_scene, sizeof g_load_scene, "%s", mw2_development_env("MW2_LOADING_SCENE"));
-    if (getenv("MW2_NO_LOADING") || !g_load_scene[0]) return;
+    if (mw2_development_env("MW2_NO_LOADING") || !g_load_scene[0]) return;
     if (!shot) return;   /* the simulation shows the drop screen in its own window (glview drop_screen_*); this is the test path */
     if (!shot && SDL_GetCurrentVideoDriver() && (strcmp(SDL_GetCurrentVideoDriver(), "offscreen") == 0 || strcmp(SDL_GetCurrentVideoDriver(), "dummy") == 0)) return;   /* tests */
     {   /* the brief record's SUPS: the launch picture's name */
@@ -6955,7 +6955,7 @@ int main(int argc, char **argv)
         running = 0;
     }
     /* the opening movie (main 0x36700: "mintro" unless started as "mw2 sim" - the return from a mission) */
-    if (running && rd && !shot && !getenv("MW2_NO_INTRO") && !(argc > 1 && strcasecmp(argv[argc - 1], "sim") == 0))
+    if (running && rd && !shot && !mw2_development_env("MW2_NO_INTRO") && !(argc > 1 && strcasecmp(argv[argc - 1], "sim") == 0))
         play_cinematic(rd, tx, "MINTRO", 0);
     if (screen != 8 && clan >= 0 && clan <= 1) { reg_load(); g_reg_session = reg_selected(clan) >= 0; }   /* started elsewhere (the
                                          * return from a mission, tests): the pilot on file stands, as the original's restored state */

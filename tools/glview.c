@@ -216,7 +216,16 @@ static SDL_Scancode g_zoom_reset_key = SDL_SCANCODE_UNKNOWN;
  * every key belongs to GAMEKEY.MAP / INPUT.MAP (user report 2026-10-23: rebinding to G dropped the piloting) */
 static void cheat_reset(void);
 static int g_cheat_dbg;   /* the cheat code "hangaround": the debug commands too (Win95 0x1004d321 -> 0x1004af0d) */
-static int dbg_keys(void) { static int v = -1; if (v < 0) v = mw2_development_env("MW2_DEBUG_KEYS") && atoi(mw2_development_env("MW2_DEBUG_KEYS")) > 0; return v || g_cheat_dbg; }
+static int dbg_keys(void)
+{
+    static int enabled = -1;
+    if (!MW2_DEVELOPMENT_LOGS) return 0;
+    if (enabled < 0) {
+        const char *option = mw2_development_env("MW2_DEBUG_KEYS");
+        enabled = option && atoi(option) > 0;
+    }
+    return enabled || g_cheat_dbg;
+}
 #define H(name) (g_im_ok && im_held(&g_im, name, ks))
 
 static mech3d    g_mech;          /* the viewed mech, kept for posing */
@@ -2900,10 +2909,12 @@ static void sat_readouts(void)
     char label[32];
     const double range = 500.0 / (1 << g_sat_i);
     const double bearing = fmodf(g_pl.heading + g_pl.twist + 720.0f, 360.0f);
+    HUD_SIDE(-1);
     snprintf(label, sizeof label, "Range: %3.1fm", range);
     hud_text(g_hud, 6.4f, 4.8f, label, HP(0xe));
     snprintf(label, sizeof label, "Bearing: %3.1f", bearing);
     hud_text(g_hud, 6.4f, 24.0f, label, HP(0xe));
+    HUD_SIDE(0);
 }
 
 /* A high-refresh map samples the last two simulation positions. Keep the
@@ -3482,7 +3493,7 @@ static void hud_message_v2(const char *m, int voice, int suffix)
         hud_message_ex(txt, v1 || v2 ? 0x712 : 0x16a, 0x32);
         return;
     }
-    if (getenv("MW2_VOICE_TEXT")) hud_message_ex(txt, 0x712, 0x32);
+    if (mw2_development_env("MW2_VOICE_TEXT")) hud_message_ex(txt, 0x712, 0x32);
     if (v1 == 74 && !v2) {   /* Enemy power-up detected: play as the contact appears on radar. */
         sfx_play_priority_voice(g_sfx, v1, 0.9f);
         g_sim.radio_busy = 1;
@@ -4176,7 +4187,7 @@ static void drop_screen_build(prj_archive *ma, const char *mission)
     uint8_t pal[256][3];
     uint32_t *rgba;
     int x, y;
-    if (getenv("MW2_NO_LOADING") || !mission || !mission[0]) return;
+    if (mw2_development_env("MW2_NO_LOADING") || !mission || !mission[0]) return;
     snprintf(brf, sizeof brf, "%.4sBRF2", mission);
     if (prj_read_named(ma, "BWD", brf, &r) == PRJ_OK) {
         bwd_chunk ch[96];
@@ -7312,6 +7323,18 @@ static int targeting_online(void)
            (g_sim.now >= g_sim.player_online_at || mw2_development_env("MW2_NO_STARTUP"));
 }
 
+static void vision_toggle(int want)
+{
+    if (want == 2 && msim_dos_int && g_sim.now < g_sim.player_online_at &&
+        !mw2_development_env("MW2_NO_STARTUP")) return;
+    if (want == 1 && g_sim.player_unit.display_damage[INST_RADAR] > 0 && g_vision != 1) return;
+    g_vision = g_vision == want ? 0 : want;
+    if (g_vision == 1) {
+        if (g_sfx) sfx_play(g_sfx, 0xb2, SFX_V64, 0.0f);
+        hud_message_v2("Light amplification engaged.", 77, 80);
+    } else if (g_vision == 2) hud_message_v2("Image enhancement engaged.", 76, 80);
+}
+
 /* TARGET_AT_RETICLE (engine 0x1001d870): the unit the player's aim ray last struck (msim reticle_actor / reticle_bld,
  * 0x10044810 -> DAT_1025a664 - kept while the ray strikes nothing, cleared when that unit goes) becomes the target when
  * it may be targeted (a mech 0x1001d050: not destroyed, within 1750 m - 0x482ae600; a thing thing_targetable with the
@@ -8076,7 +8099,7 @@ static void cheat_key(char ch, SDL_Window *win)
     case CH_FUCK: case CH_SHIT: cheat_msg("Freebirth vulgarity will not be tolerated!"); break;
     case CH_HANGAROUND:
         g_sim.hang_around = !g_sim.hang_around;
-        g_cheat_dbg = g_sim.hang_around;
+        if (MW2_DEVELOPMENT_LOGS) g_cheat_dbg = g_sim.hang_around;
         hud_message_ex(g_sim.hang_around ? "That's better........" : "Now how do I win!", 0xb5, 0x32);
         break;
     case CH_ICANTHACKIT: g_sim.logic.force_win = 1; break;   /* DAT_10154a60: every star counts as won - no message */
@@ -8728,14 +8751,8 @@ int main(int argc, char **argv)
                     else if (act > 0) { g_cc_page = act - 1; g_cc_from_root = 1; }
                     else if (act < 0 && g_cc_page == CC_SYSTEMS) {   /* the toggles (0x10064d90 -> the value record's setter); the panel stays */
                         int it = -act;
-                        if (it <= 2) {   /* as INFRARED / ENHANCED_VISION (0x10007a50) */
-                            int want = it, was = g_vision;
-                            if (want == 1 && g_sim.player_unit.display_damage[INST_RADAR] > 0 && g_vision != 1) want = 0;
-                            if (want) g_vision = g_vision == want ? 0 : want;
-                            if (g_vision == 1 && was != 1 && g_sfx) sfx_play(g_sfx, 0xb2, SFX_V64, 0.0f);   /* 0x10007aa0: volume 0x64 */
-                            if (g_vision == 1 && was != 1) hud_message_v2("Light amplification engaged.", 77, 80);
-                            else if (g_vision == 2 && was != 2) hud_message_v2("Image enhancement engaged.", 76, 80);
-                        } else if (it == 3) g_hud_off = !g_hud_off;
+                        if (it <= 2) vision_toggle(it);
+                        else if (it == 3) g_hud_off = !g_hud_off;
                         else if (!g_sim.player_unit.destroyed) {
                             combat_set_auto_eject(!combat_auto_eject());
                             hud_message_ex(combat_auto_eject() ? "Automatic ejection ON" : "Automatic ejection OFF", 0x16a, 0x32);
@@ -8884,13 +8901,7 @@ int main(int argc, char **argv)
                     hud_message_v2(g_autopilot ? "Autopilot engaged." : "Autopilot disengaged.", 65, g_autopilot ? 80 : 84);
                 }
                 else if (g_world && (A("INFRARED") || A("ENHANCED_VISION")) && g_pilot) {
-                    int want = A("INFRARED") ? 1 : 2;
-                    if (want == 1 && g_sim.player_unit.display_damage[INST_RADAR] > 0 && g_vision != 1) want = 0;   /* refused with the radar (instrument 0) damaged (0x10007a50) */
-                    int was = g_vision;
-                    if (want) g_vision = g_vision == want ? 0 : want;
-                    if (g_vision == 1 && was != 1 && g_sfx) sfx_play(g_sfx, 0xb2, SFX_V64, 0.0f);   /* 0x10007a99: IREDMODE on engaging (volume 0x64, priority 0x50) */
-                    if (g_vision == 1) hud_message_v2("Light amplification engaged.", 77, 80);
-                    else if (g_vision == 2) hud_message_v2("Image enhancement engaged.", 76, 80);
+                    vision_toggle(A("INFRARED") ? 1 : 2);
                 }
                 else if (g_world && A("RADAR_MAP_TOGGLE")) {
                     g_satmap = !g_satmap;
@@ -11918,6 +11929,9 @@ int main(int argc, char **argv)
                     int nblip_u = 0, nblip_t = 0;
                     float ly = g_satmap ? 0.0f : g_pl.heading * 3.14159265f / 180.0f;
                     float rcm = g_satmap ? 50000.0f / (float)(1 << g_sat_i) : RADAR_CM[g_radar_i], rr2 = g_satmap ? 320.0f : rad;
+                    const float sat_left = g_satmap ? hud_left_x(g_hud) : 0.0f;
+                    const float sat_right = 640.0f - sat_left;
+                    const float sat_bottom = g_satmap ? 480.0f * h / hud_screen_y(g_hud, 480.0f) : 480.0f;
                     int nvt = tgt < 0 ? current_nav(NULL) : -1;
                     for (q = -1 - g_sim.nav_count; q < g_actor_count + g_sim.bld_count; q++) {
                         float wx, wz, ddx, ddz, ax, ay, bx, by, dd2;
@@ -11954,7 +11968,8 @@ int main(int argc, char **argv)
                         ax = ddx * cosf(ly) - ddz * sinf(ly); ay = ddx * sinf(ly) + ddz * cosf(ly);   /* aligned with the legs (north on the map) */
                         bx = px + ax * rr2; by = py - ay * rr2;
                         dd2 = (bx - cx) * (bx - cx) + (by - cy) * (by - cy);
-                        if (g_satmap) dd2 = (bx < 0 || bx > 640 || by < 0 || by > 480) ? 1e12f : 0.0f;
+                        if (g_satmap)
+                            dd2 = (bx < sat_left || bx > sat_right || by < 0 || by > sat_bottom) ? 1e12f : 0.0f;
                         if (g_tex_kind == 3 && pxr) {   /* the DOS look: MW2.EXE's radar view (dos_radar_point) */
                             int rx2, ry2;
                             const int RW = rw.x1 - rw.x0 + 1, RH = rw.y1 - rw.y0 + 1;
@@ -11970,18 +11985,24 @@ int main(int argc, char **argv)
                              * by side - a nav point's column 0, RTGTOFF; DOSBox YELLSCN1 n: Nav Epsilon at 1075 m on the 1 km
                              * radar as a green "+" on the circle - the port had dropped an out-of-range nav) */
                             if (!istgt) continue;
+                            sp = &g_hs_rtof[nvq >= 0 ? 0 : sd];
                             if (g_tex_kind == 3 && pxr) ;   /* (dos_radar_edge above) */
                             else if (pxr) {   /* the rim point as the cone's ends (DOS 0x14670 -> 0x147c0): (x1 - x0 + 1) / 2 - 2 out */
                                 float ang = atan2f(bx - cx, cy - by), rim = (float)(rr - 1);
                                 bx = (float)(rcx + (int)-floorf(-rim * sinf(ang))) * rw.ux; by = (float)(rcy - (int)floorf(rim * cosf(ang))) * rw.uy;
-                            } else if (g_satmap) {   /* the satellite map: dd2 was a marker (1e12), not a distance - the rim point
-                                                      * came out at the centre, a red dot on the player's mech (user report) -
-                                                      * the target off the map: at the map's edge, in its direction */
-                                const float ex2 = fabsf(bx - cx) > 1e-3f ? (cx - 8.0f) / fabsf(bx - cx) : 1e30f, ey2 = fabsf(by - cy) > 1e-3f ? (cy - 8.0f) / fabsf(by - cy) : 1e30f;
-                                const float k2 = ex2 < ey2 ? ex2 : ey2;
-                                if (k2 < 1.0f) { bx = cx + (bx - cx) * k2; by = cy + (by - cy) * k2; }
+                            } else if (g_satmap) {
+                                /* Clip the bearing ray to the drawable, allowing for the sprite's hotspot. */
+                                const float dx = bx - cx, dy = by - cy;
+                                const float edge_x = dx < 0 ? sat_left + hud_px_x(g_hud, 2 - sp->left)
+                                                           : sat_right - hud_px_x(g_hud, 2 + sp->left + sp->w);
+                                const float edge_y = dy < 0 ? hud_px_y(g_hud, 2 - sp->top)
+                                                           : sat_bottom - hud_px_y(g_hud, 2 + sp->top + sp->h);
+                                const float tx = fabsf(dx) > 1e-3f ? (edge_x - cx) / dx : 1.0f;
+                                const float ty = fabsf(dy) > 1e-3f ? (edge_y - cy) / dy : 1.0f;
+                                const float scale = fminf(1.0f, fminf(tx, ty));
+                                bx = cx + dx * scale;
+                                by = cy + dy * scale;
                             } else {   float l = sqrtf(dd2); bx = cx + (bx - cx) * rad / l; by = cy + (by - cy) * rad / l; }
-                            sp = &g_hs_rtof[nvq >= 0 ? 0 : sd];
                         } else if (nvq >= 0) {
                             int rch = nvq < 256 && g_nav_seen[nvq];
                             sp = istgt ? &g_hs_rtnp[rch] : &g_hs_rnp[rch];
