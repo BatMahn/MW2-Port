@@ -19,6 +19,8 @@ struct hud_s {
     float  ox0;            /* ox as hud_begin set it (hud_side moves ox to a window edge and back) */
     float  n;              /* screen pixels per sprite pixel: 1, or lines / 768 above 768 lines (the K set at the
                             * size it has at 1024 x 768, its Scale3x texture filtered linearly) */
+    rb_tex font_aa;       /* Scale3x coverage with white RGB under translucent edges */
+    int    antialias;
     rb_tex font_tex, font_tex3;   /* the atlas 1:1 (whole-number scales) and Scale3x'd (in-between scales) */
     int    font_h, cell_w, glyph_w[128], font_sw, font_sh;   /* font_sw / sh: atlas cell strides (1 px gutter) */
 };
@@ -78,6 +80,7 @@ void hud_destroy(hud *h)
     if (!h) return;
     if (h->font_tex) rb_tex_delete(h->font_tex);
     if (h->font_tex3) rb_tex_delete(h->font_tex3);
+    if (h->font_aa) rb_tex_delete(h->font_aa);
     free(h);
     while (g_src_n > 0) { g_src_n--; src_free(&g_src[g_src_n]); }
     g_src_dirty_n = 0;
@@ -389,7 +392,7 @@ static void bind_sprite_tex(const hud *h, const hud_sprite *s, int filter)
 
 static void bind_sprite(const hud *h, const hud_sprite *s, float scale)
 {
-    bind_sprite_tex(h, s, s->smooth || scale * h->n > 1.01f ? RB_LINEAR : RB_NEAREST);
+    bind_sprite_tex(h, s, h->antialias || s->smooth || scale * h->n > 1.01f ? RB_LINEAR : RB_NEAREST);
 }
 
 void hud_draw(hud *h, const hud_sprite *s, float x, float y, const float tint[4])
@@ -601,6 +604,11 @@ void hud_draw_region(hud *h, const hud_sprite *s, float x, float y, float rx, fl
     }
 }
 
+void hud_set_antialias(hud *h, int enabled)
+{
+    h->antialias = enabled;
+}
+
 int hud_font_load(hud *h, prj_archive *a, const char *name)
 {
     prj_record r;
@@ -635,6 +643,7 @@ int hud_font_load(hud *h, prj_archive *a, const char *name)
     }
     if (h->font_tex) rb_tex_delete(h->font_tex);
     if (h->font_tex3) { rb_tex_delete(h->font_tex3); h->font_tex3 = 0; }
+    if (h->font_aa) { rb_tex_delete(h->font_aa); h->font_aa = 0; }
     h->font_tex = rb_tex_new();
     {   /* the atlas at the font's own size, filtered linearly and sampled "sharp bilinear" by hud_text (the
          * Windows editions blitted it 1:1 with DirectDraw; Scale3x + linear had softened the 1-pixel strokes) */
@@ -649,6 +658,16 @@ int hud_font_load(hud *h, prj_archive *a, const char *name)
                 rb_tex_image(h->font_tex3, aw * 3, ah * 3, out, 0);
                 rb_tex_filter(h->font_tex3, RB_LINEAR, RB_LINEAR);
                 rb_tex_wrap(h->font_tex3, RB_CLAMP_TO_EDGE, RB_CLAMP_TO_EDGE);
+#ifndef MW2_RB_GL12
+                /* Straight alpha: interpolation must affect coverage without also dimming the ink. */
+                uint8_t *rgba = (uint8_t *)out;
+                const size_t count = (size_t)aw * (size_t)ah * 9;
+                for (size_t j = 0; j < count; j++) memset(rgba + 4 * j, 255, 3);
+                h->font_aa = rb_tex_new();
+                rb_tex_image(h->font_aa, aw * 3, ah * 3, rgba, 0);
+                rb_tex_filter(h->font_aa, RB_LINEAR, RB_LINEAR);
+                rb_tex_wrap(h->font_aa, RB_CLAMP_TO_EDGE, RB_CLAMP_TO_EDGE);
+#endif
                 free(out);
             }
         }
@@ -673,7 +692,11 @@ float hud_text(hud *h, float x, float y, const char *str, const float rgba[4])
     float X = sx_(h, x), Y = sy_(h, y), X0 = X, aw, ah, n = font_scale(h);
     if (!h->font_tex) return 0;
     aw = (float)(16 * h->font_sw); ah = (float)(8 * h->font_sh);
-    {   /* a whole-number scale: the 1:1 atlas, every font pixel an exact block (DirectDraw's look); else Scale3x */
+    const int smooth = h->antialias && h->font_aa;
+    if (smooth) {
+        rb_texture(0, h->font_aa);
+        h->U.u_sharp = fmaxf(n / 3.0f, 1.0f);
+    } else {   /* The original look uses exact pixel blocks at whole-number scales. */
         int whole = fabsf(n - floorf(n + 0.5f)) < 0.01f || !h->font_tex3;
         rb_texture(0, whole ? h->font_tex : h->font_tex3);
         h->U.u_sharp = whole ? n : 0.0f;
@@ -686,7 +709,10 @@ float hud_text(hud *h, float x, float y, const char *str, const float rgba[4])
         int c = (unsigned char)*str & 127, w = h->glyph_w[c];
         float u = (float)((c % 16) * h->font_sw), v = (float)((c / 16) * h->font_sh), gx = floorf(X + 0.5f);
         if (w <= 0) { X += (float)h->cell_w * 0.5f * n; continue; }
-        quad_px(h, gx, Y, gx + (float)w * n, Y + (float)h->font_h * n, u / aw, v / ah, (u + (float)w) / aw, (v + (float)h->font_h) / ah);
+        const float pad = smooth ? fminf(0.5f / n, 1.0f / 3.0f) : 0.0f;
+        const float ext = pad * n;
+        quad_px(h, gx - ext, Y - ext, gx + (float)w * n + ext, Y + (float)h->font_h * n + ext,
+                (u - pad) / aw, (v - pad) / ah, (u + (float)w + pad) / aw, (v + (float)h->font_h + pad) / ah);
         X += (float)w * n;
     }
     h->U.u_sharp = 0.0f;

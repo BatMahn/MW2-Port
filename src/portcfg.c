@@ -308,7 +308,7 @@ int portcfg_resolve(portcfg *c, const char *exe_dir, const char *hint)
     return c->install[0] ? 0 : -1;
 }
 
-const char *const PORTCFG_ED_NAME[PORTCFG_ED_COUNT] = {"enhanced", "dos", "3dfx", "ati", "s3", "pvr", "mga", "rendition"};
+const char *const PORTCFG_ED_NAME[PORTCFG_ED_COUNT] = {"enhanced", "dos", "3dfx", "ati", "s3", "pvr", "mga", "rendition", "modern"};
 const char *const PORTCFG_TX_NAME[PORTCFG_TX_COUNT] = {"original", "titanium"};
 const char *const PORTCFG_VID_NAME[PORTCFG_VID_COUNT] = {"original", "smooth", "scanlines", "crt", "crt_curved"};
 const char *const PORTCFG_FIT_NAME[PORTCFG_FIT_COUNT] = {"4:3", "fill", "stretch"};
@@ -334,6 +334,15 @@ int portcfg_edition(const portcfg *c, int ed, char *models, char *textures, char
      * untextured geometry with no sky or ground (player report v1.0.1) */
     if (c->no3d && ed != PORTCFG_ED_DOS && ed != PORTCFG_ED_S3 && ed != PORTCFG_ED_MGA && ed != PORTCFG_ED_PVR) return -1;
     if (ed == PORTCFG_ED_ENHANCED) return 0;
+    if (ed == PORTCFG_ED_MODERN) {
+#ifdef MW2_RB_GL12
+        return -1;
+#else
+        /* Use the Enhanced archive mix with the original ATi textures and PowerVR fog. */
+        return c->textures_ati && exists(c->models) && exists(c->textures) &&
+               exists(c->skygnd) && exists(c->skygnd_fog) ? 0 : -1;
+#endif
+    }
     /* RENDITION (the Titanium plugin zredline.dll): the enhanced mix's archives for the models, data and the texture names
      * the Titanium archive lacks; available with the Titanium folder only */
     if (ed == PORTCFG_ED_RENDITION) return portcfg_titanium(c, NULL, NULL) == 0 ? 0 : -1;
@@ -384,7 +393,7 @@ int portcfg_titanium(const portcfg *c, char *prj, char *sky)
 int portcfg_texset_ok(const portcfg *c, int renderer, int texset)
 {
     if (texset == PORTCFG_TX_ORIGINAL) return renderer != PORTCFG_ED_RENDITION;
-    return texset == PORTCFG_TX_TITANIUM && renderer != PORTCFG_ED_DOS && portcfg_titanium(c, NULL, NULL) == 0;
+    return texset == PORTCFG_TX_TITANIUM && renderer != PORTCFG_ED_DOS && renderer != PORTCFG_ED_MODERN && portcfg_titanium(c, NULL, NULL) == 0;
 }
 
 int portcfg_texset_for(const portcfg *c, int renderer, int texset)

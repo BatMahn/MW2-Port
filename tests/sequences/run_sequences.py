@@ -3555,6 +3555,40 @@ def powervr_mission_fog(c):
 
 
 @sequence
+def modern_renderer(c):
+    """Modern keeps the stock assets, authored fog and simulation while extending the scene range."""
+    cfg = os.path.join(OUT, c.name, 'mw2port.cfg')
+    os.makedirs(os.path.dirname(cfg), exist_ok=True)
+    with open(cfg, 'w') as f:
+        f.write('game=%s\naa=4\n' % GAME)
+    common = {'MW2_CONFIG': cfg, 'MW2_TEST_SKY_STILL': '1'}
+    switched = c.run('_live', secs=3, throttle=0, nostart=True, size='960x540',
+                     env=dict(common, MW2_TEST_VIDEO='0.5:modern+titanium,2:enhanced'))
+    if 'gpu: OpenGL' in switched.out:
+        c('video mode: modern' not in switched.out, 'legacy OpenGL does not switch to Modern')
+        return
+    c('video mode: modern, textures original' in switched.out and
+      'video mode: enhanced, textures original' in switched.out, 'switch to Modern and back during the same flight')
+    modern = switched.at(1.5)
+    c(modern.get('viewfar') == 50000 and modern.get('draw_far') == 100000,
+      'Yellow Jacket extends the scene range from 500 m to 1 km', str(modern.get('draw_far')))
+    c('draw_far' not in switched.last and switched.last.get('viewfar') == modern.get('viewfar'),
+      'the authored range is preserved through both switches')
+    for mission, fog in (('GOLDSCN1', 0.002415), ('PINKSCN1', 0.000148), ('FUCHSCN1', 0.0)):
+        result = c.run('_' + mission, secs=0.5, throttle=0, nostart=True, size='960x540', mission=mission,
+                       mech='strmcrow/stm00std', edition='modern',
+                       env=dict(common, MW2_SKYGND_FOG=os.path.join(GAME, '3d', 'pvr', 'skygnd.par')))
+        c(abs(result.last.get('fog', -1) - fog) < 1e-8, mission + ' uses its authored PowerVR fog density')
+        if mission == 'GOLDSCN1':
+            c(result.last.get('ambient') == 0.35, 'Modern keeps the Enhanced ambient fill on Golden Spade')
+        if mission == 'PINKSCN1':
+            has_matrox = os.path.exists(os.path.join(GAME, '3d', 'mga', 'MW2.PRJ'))
+            expected = '256x256' if has_matrox else '128x128'
+            c(result.last.get('ground_tex') == expected,
+              'Silent Thunder uses the largest installed stock ground texture', str(result.last.get('ground_tex')))
+
+
+@sequence
 def dos_target_viewer_draw_order(c):
     """All pixels in the original Falcon Firemoth's target display at 640 by 480."""
     from hashlib import sha256
@@ -6794,6 +6828,20 @@ def sable_flame_saved_patrol_point(c):
 
 
 @sequence
+def attack_reverses_clear_of_slope_3d(c):
+    """A Mad Dog backing against a ridge resumes fighting after repeated terrain contact."""
+    replay = c.run(secs=158, throttle=-9, twist=0, mission='SABLSCN1', size='160x120', dump='/0.5',
+                   keys=[(9.6, '0'), (10.15, 'a')],
+                   env={'MW2_WATCH_ACTOR': 2, 'MW2_BLOCK_TRACE': 2, 'MW2_TEST_FPS': 30, 'SDL_AUDIODRIVER': 'dummy'})
+    before, after = replay.at(145), replay.at(155)
+    c(before.get('w_st') == 3 and after.get('w_st') == 3, 'the Mad Dog keeps its attack order through recovery')
+    c(re.search(r'^block 14[5-9]\.[\d]+s actor 2 ', replay.out, re.M) is not None,
+      'the retreat makes contact with the ridge')
+    progress = math.hypot(after['w_x'] - before['w_x'], after['w_z'] - before['w_z'])
+    c(progress > 3000, 'the Mad Dog moves more than 30 m after hitting the ridge', f'{progress / 100:.1f} m')
+
+
+@sequence
 def sable_flame_mad_dogs_keep_moving(c):
     """Two Mad Dogs on Sable Flame make progress when approached from the sensor dome."""
     for actor in (2, 3):
@@ -7200,7 +7248,7 @@ def sable_flame_dropship_broadside(c):
 def sable_flame_lrm_final_step(c):
     """A locked LRM can reach the DropShip on the flight update that expires it."""
     select = [(0.4 + 0.3 * i, 0.51 + 0.3 * i, 'enter') for i in range(7)]
-    for look, distance, hits in ((None, 93000, 20), ('pvr', 93500, 8), ('pvr', 94000, 0)):
+    for look, distance, hits in ((None, 93000, 20), ('pvr', 94000, 8), ('pvr', 97000, 0)):
         r = c.run(f'_{distance}', secs=14, throttle=0, mission='SABLSCN1', nostart=True, look=look,
                   hold=select + [(6, 6.12, 'space')], keys=[(6.4, 'f10')], dump='/0.4',
                   env={'MW2_TEST_AIM': f'8,{distance},0,90', 'MW2_TEST_TARGET': '8',
@@ -7213,6 +7261,25 @@ def sable_flame_lrm_final_step(c):
         c(len(impacts) == hits, f'{distance / 100:g} m produces {hits} hull hits', str(len(impacts)))
         c((r.last.get('a_health', 0) < r.at(5.6).get('a_health', 0)) == (hits > 0),
           'the hull loses health only when missiles reach it')
+
+
+@sequence
+def burning_chrome_lrm_hull(c):
+    """Follow a locked volley from the west approach to Burning Chrome's dropship."""
+    select = [(0.4 + 0.3 * i, 0.51 + 0.3 * i, 'enter') for i in range(7)]
+    for look, fps in ((None, 30), ('pvr', 120)):
+        replay = c.run(f'_{fps}', secs=13, throttle=0, mission='GREYSCN1', nostart=True, look=look,
+                       hold=select + [(5.5, 5.62, 'space')], keys=[(5.8, 'f10')], dump='/0.15',
+                       env={'MW2_TEST_AIM': '8,90000,0,90', 'MW2_TEST_TARGET': 8,
+                            'MW2_TEST_WATCH': '0:8', 'MW2_TEST_PASSIVE': 1, 'MW2_MISSILE_TRACE': 1,
+                            'MW2_TEST_FPS': fps, 'SDL_AUDIODRIVER': 'none'})
+        c(replay.at(5.3).get('lock', 0) & 0x80, f'{fps} FPS: the stock Timber Wolf has a lock')
+        c(any(s.get('follow', 0) for s in replay.states), f'{fps} FPS: F10 tracks a launched missile')
+        impacts = [int(y) for y in re.findall(r'^mhit [\d.]+ unit 8 group \d+ prox \d+ up (-?\d+)', replay.out, re.M)]
+        c(len(impacts) == 20 and all(1200 < y < 2150 for y in impacts),
+          f'{fps} FPS: all missiles reach the ship along its hull', str(impacts))
+        c(replay.at(5.3).get('a_health', 0) - replay.last.get('a_health', 0) == 40,
+          f'{fps} FPS: the full LRM volley damages the dropship')
 
 
 @sequence

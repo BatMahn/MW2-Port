@@ -19,6 +19,8 @@ typedef struct hud_s hud;
 
 hud *hud_create(prj_archive *a);
 void hud_destroy(hud *h);
+/* Smooth the cockpit sprite edges and use the anti-aliased version of the original glyphs. */
+void hud_set_antialias(hud *h, int enabled);
 /* The palette the sprites loaded from now on are drawn in (768 bytes of 6-bit VGA values, expanded as the VGA DAC:
  * v << 2 | v >> 4). The engine draws the HUD through its 16-bit table 0x10260324, which only 0x1002ac40 fills (all 256
  * entries, RGB555 from the PAL record of the mission's current PALG slot - 0x101b0d20, set from the PALG chunk by

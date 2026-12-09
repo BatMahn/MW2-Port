@@ -3366,13 +3366,17 @@ static void actor_move(msim *s, int i, float dt, int dos_ticks, int starting, in
                      * adds one for every refused move (0x10010530 hit), a mech or a sphere in the way; a harmless one
                      * clears it */
                     s->units[i].blocked = !(imp & 2);
+                    const int terrain_bounce = !msim_dos_int && s->world && g_impact_part >= 0 &&
+                                               s->world->parts[g_impact_part].coll == 5 &&
+                                               (wn[0] != 0.0f || wn[2] != 0.0f);
+                    if (ac->unit_class == 1 && (terrain_bounce ||
+                        (!(imp & 2) && wn[1] < 0.70710677f &&
+                         (wn[1] > 0.0f || (!msim_dos_int && m->state == AI_GODIRECT && wn[1] == 0.0f))))) {
+                        steep_contact = 1;
+                        m->terrain_normal[0] = wn[0];
+                        m->terrain_normal[1] = wn[2];
+                    }
                     if (!(imp & 2)) {
-                        if (ac->unit_class == 1 && wn[1] < 0.70710677f &&
-                            (msim_dos_int ? wn[1] > 0.0f : m->state == AI_GODIRECT && wn[1] >= 0.0f)) {
-                            steep_contact = 1;
-                            m->terrain_normal[0] = wn[0];
-                            m->terrain_normal[1] = wn[2];
-                        }
                         if (s->collision_damage) {
                             float bearing;
                             if (msim_dos_int) {
@@ -3490,8 +3494,7 @@ static void ai_escape_terrain(ai_mind *m, float heading, float goal, int ticks, 
         m->terrain_escape_bearing = downhill + (side < 0.0f ? -angle : angle);
         m->terrain_escape_ticks = (dos ? 3 : 5) * 182;
         m->terrain_block_ticks = 0;
-    } else if (dos && m->terrain_block_ticks >= 182 &&
-               fabsf(wrap180(m->terrain_escape_bearing - heading)) < 20.0f) {
+    } else if (m->terrain_block_ticks >= 182 && fabsf(wrap180(m->terrain_escape_bearing - heading)) < 20.0f) {
         const float downhill = atan2f(m->terrain_normal[0], m->terrain_normal[1]) * 57.29578f;
         if (fabsf(wrap180(m->terrain_escape_bearing - downhill)) > 20.0f) {
             /* A shallow escape can stay pinned at the join between slope faces. */
@@ -4272,10 +4275,37 @@ void msim_step(msim *s, int32_t dt_ms)
             float gb = m->state == AI_TARGET ? v.enemy_bearing : (v.has_goal ? v.goal_bearing : ac->mech.heading);
             avoid_obstacles(s, i, m, gb, dt * 182.0f);
         }
-        if (ac->unit_class == 1 && (msim_dos_int || (m->state == AI_GODIRECT && v.has_goal)) &&
-            !starting && !s->units[i].offline && !s->units[i].shutdown &&
-            !s->units[i].immobile && !m->jet && m->state >= AI_TARGET && m->state <= AI_GODIRECT)
-            ai_escape_terrain(m, ac->mech.heading, v.goal_bearing, dos_ticks, msim_dos_int);
+        const int can_recover = ac->unit_class == 1 && !starting && !s->units[i].offline && !s->units[i].shutdown &&
+                                !s->units[i].immobile && !m->jet && m->state >= AI_TARGET && m->state <= AI_GODIRECT;
+        if (can_recover && msim_dos_int) ai_escape_terrain(m, ac->mech.heading, v.goal_bearing, dos_ticks, 1);
+        if (!msim_dos_int) {
+            const int chasing = v.has_enemy && (m->state == AI_TARGET || m->state == AI_ATTACK);
+            const float bearing = chasing ? v.enemy_bearing : v.goal_bearing;
+            const float distance = chasing ? v.enemy_dist : v.goal_dist;
+            if (can_recover && (chasing || v.has_goal)) {
+                /* In the 3D controller, retained steering can make a unit drive in
+                 * circles near a hill even after its avoidance probe clears. */
+                if (m->state != AI_ATTACK && s->avoid_side && s->avoid_turn && s->avoid_side[i] &&
+                    distance > 12000.0f && m->throttle > 0.0f && m->terrain_escape_ticks <= 0) {
+                    const int x = ac->mech.origin[0], z = ac->mech.origin[2];
+                    const float dx = (float)x - (float)m->terrain_stall_x, dz = (float)z - (float)m->terrain_stall_z;
+                    if (!m->terrain_stall_ticks || dx * dx + dz * dz > 3500.0f * 3500.0f) {
+                        m->terrain_stall_x = x;
+                        m->terrain_stall_z = z;
+                        m->terrain_stall_ticks = 0;
+                    }
+                    m->terrain_stall_ticks += dos_ticks;
+                    if (m->terrain_stall_ticks >= 8 * 182) {
+                        m->terrain_escape_bearing = bearing;
+                        m->terrain_escape_ticks = 5 * 182;
+                        s->avoid_side[i] = 0;
+                        s->avoid_turn[i] = 0;
+                        m->terrain_stall_ticks = 0;
+                    }
+                } else m->terrain_stall_ticks = 0;
+                ai_escape_terrain(m, ac->mech.heading, bearing, dos_ticks, 0);
+            } else m->terrain_stall_ticks = 0;
+        }
         if (!msim_dos_int) actor_move(s, i, dt, dos_ticks, starting, v.jets_installed, 0);
         if (mw2_development_env("MW2_AI_TRACE") && i == atoi(mw2_development_env("MW2_AI_TRACE")) && (s->now / dt_ms) % 10 == 0) {   /* tests: one AI every 10 steps */
             fprintf(stderr, "ai %.2fs actor %d at %d,%d y %.0f immobile %d heading %.1f turn %.0f avoid %.0f/%d goal %.1f\n", s->now / 1000.0, i, ac->mech.origin[0], ac->mech.origin[2], s->units[i].y, s->units[i].immobile,
@@ -6068,10 +6098,30 @@ static void combat_step(msim *s, int32_t dt_ms, int dos_ticks, const player_aim_
     if (!msim_dos_int) projectile_step(s, ticks, dos_ticks);
 }
 
+static int piece_sphere(const mech3d_part *p, float sph[4]);
+
+static void guided_dropship_point(const msim *s, int target, float point[3])
+{
+    const mech3d *hull = &s->actors[target].mech;
+    const unsigned gone = mech3d_fly_mask(s->units[target].loc_gone);
+    /* DropShip controller height can be above the skin. Steer at the live
+     * main hull, whose posed centre stays inside the collision geometry. */
+    for (int i = 0; i < hull->part_count; i++) {
+        const mech3d_part *part = &hull->parts[i];
+        float sphere[4];
+        if (part->group == 3 && part->objl && !part->hidden &&
+            !mech3d_fly_loc(hull, i, gone) && piece_sphere(part, sphere)) {
+            memcpy(point, sphere, sizeof(float) * 3);
+            return;
+        }
+    }
+}
+
 static void projectile_step(msim *s, float ticks, int dos_ticks)
 {
     char line[200];
-    int k;
+    int k, cached_ship = -1;
+    float ship_point[3] = {0};
     /* fly and collide */
     for (k = 0; k < s->shot_count; k++) {
         msim_shot *sh = &s->shots[k];
@@ -6208,7 +6258,24 @@ static void projectile_step(msim *s, float ticks, int dos_ticks)
                     } else {
                         if (th) { tx = tq[0]; ty = tq[1]; tz = tq[2]; }
                         else if (tg == -1) { tx = s->player[0]; ty = s->player_unit.y + s->player_centre_h; tz = s->player[2]; }
-                        else { tx = (float)s->actors[tg].mech.origin[0]; ty = s->units[tg].y + (s->centre_h ? s->centre_h[tg] : 550.0f); tz = (float)s->actors[tg].mech.origin[2]; }
+                        else {
+                            const mech3d *target = &s->actors[tg].mech;
+                            tx = (float)target->origin[0];
+                            ty = s->units[tg].y + (s->centre_h ? s->centre_h[tg] : 550.0f);
+                            tz = (float)target->origin[2];
+                            /* Keep the initial route toward the controller point, then
+                             * converge on the ship's hull for the final approach. */
+                            const float along_x = tx - sh->x, along_z = tz - sh->z;
+                            if (!msim_dos_int && s->units[tg].dropship &&
+                                along_x * along_x + along_z * along_z < 18000.0f * 18000.0f) {
+                                if (tg != cached_ship) {
+                                    ship_point[0] = tx; ship_point[1] = ty; ship_point[2] = tz;
+                                    guided_dropship_point(s, tg, ship_point);
+                                    cached_ship = tg;
+                                }
+                                tx = ship_point[0]; ty = ship_point[1]; tz = ship_point[2];
+                            }
+                        }
                         if (msim_dos_int) {
                             int32_t delta[3] = {(int32_t)tx - (int32_t)sh->x, (int32_t)ty - (int32_t)sh->y,
                                                 (int32_t)tz - (int32_t)sh->z};

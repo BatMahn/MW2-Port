@@ -131,6 +131,20 @@ int main(int argc, char **argv)
         snprintf(b, sizeof b, "%s/g3", base);
         portcfg_defaults(&c); portcfg_resolve(&c, NULL, b);
         CHECK(!c.no3d && portcfg_edition(&c, PORTCFG_ED_ENHANCED, m, t, k, s2, f2) == 0, "with 3d/: no3d 0, ENHANCED (models %s)", c.models);
+        CHECK(portcfg_edition(&c, PORTCFG_ED_MODERN, m, t, k, s2, f2) != 0, "Modern requires the sky and fog files");
+        snprintf(c.skygnd, sizeof c.skygnd, "%s/g3/3d/skygnd.par", base);
+        if ((fp = fopen(c.skygnd, "w"))) fclose(fp);
+        snprintf(c.skygnd_fog, sizeof c.skygnd_fog, "%s/g3/3d/skygnd_pvr.par", base);
+        if ((fp = fopen(c.skygnd_fog, "w"))) fclose(fp);
+#ifdef MW2_RB_GL12
+        CHECK(portcfg_edition(&c, PORTCFG_ED_MODERN, m, t, k, s2, f2) != 0, "legacy OpenGL omits Modern");
+#else
+        CHECK(portcfg_edition(&c, PORTCFG_ED_MODERN, m, t, k, s2, f2) == 0 &&
+              !strcmp(t, c.textures) && !strcmp(k, "ati") && !strcmp(f2, c.skygnd_fog),
+              "Modern uses stock ATi textures and PowerVR fog");
+#endif
+        CHECK(portcfg_texset_for(&c, PORTCFG_ED_MODERN, PORTCFG_TX_TITANIUM) == PORTCFG_TX_ORIGINAL,
+              "Modern forces the original texture set");
     }
 
     {   /* the movie options (videos= / video_fit=): defaults original / 4:3, every value saved and read back, unknown

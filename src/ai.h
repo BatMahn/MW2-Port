@@ -161,6 +161,7 @@ struct ai_mind {
     int   dos_avoid_unit;    /* first blocking unit, -1 player, -2 scenery or none */
     int   terrain_block_ticks, terrain_escape_ticks;
     int   terrain_slide_step[2], terrain_slide_ticks;
+    int   terrain_stall_ticks, terrain_stall_x, terrain_stall_z;
     float terrain_normal[2], terrain_escape_bearing;
     float man_ticks, man_limit;
     float man_phase_ticks;   /* DOS manoeuvre 9 has a separate jet phase deadline. */

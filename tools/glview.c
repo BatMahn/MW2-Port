@@ -1486,7 +1486,7 @@ static int   g_texset;     /* PORTCFG_TX_* from MW2_TEXTURES (the shell's TEXTUR
  * (its SKYGND.PAR colours and depths, made for its sky dome) or none. RENDITION, the Titanium plugin zredline.dll, fogs:
  * mercsw opens it with the fog flag (FirstDevice flags 0x202, mercsw 0x100473ba; zredline 0x100026e1 -> fog state on,
  * VL_SetFogColorRGB with SKYGND.PAR's fog= at 0x10002716) and hands it the vertex fog per vertex. */
-static int look_fog(int ed) { return ed == PORTCFG_ED_PVR || ed == PORTCFG_ED_ENHANCED || ed == PORTCFG_ED_RENDITION; }
+static int look_fog(int ed) { return ed == PORTCFG_ED_PVR || ed == PORTCFG_ED_ENHANCED || ed == PORTCFG_ED_RENDITION || ed == PORTCFG_ED_MODERN; }
 static int authored_ambient(void)
 {
     /* An authored zero is darkness in the original PowerVR lighting model. */
@@ -1738,10 +1738,25 @@ static int proj_slot_w(int w)
 /* ---- the original resolutions (render=320x200 / 640x480 / 1024x768): an off-screen frame, then shown in blocks */
 /* g_lr_fbo[0]: the full frame, [1]: the 320 x 200 frame - render targets of the backend */
 static rb_tex g_lr_fbo[2];
+#ifndef MW2_RB_GL12
+static rb_tex g_modern_scene;
+static int g_modern_scene_w, g_modern_scene_h;
+
+static rb_tex modern_scene_target(int w, int h)
+{
+    if (w == g_modern_scene_w && h == g_modern_scene_h) return g_modern_scene;
+    if (g_modern_scene) rb_tex_delete(g_modern_scene);
+    g_modern_scene_w = w;
+    g_modern_scene_h = h;
+    g_modern_scene = w > 0 && h > 0 && w <= 4096 && h <= 2160 ?
+        rb_target_try_new(w * 2, h * 2, 1, 1) : 0;
+    return g_modern_scene;
+}
+#endif
 static rb_tex g_frame_tgt;   /* the frame's render target: 0 the window, or g_lr_fbo[0] at the original resolutions */
 static int g_vsync = 1;
 static int g_aa;   /* the anti-aliasing samples chosen (mw2port.cfg aa=; the viewer's M key toggles them) */
-static int g_lr_w, g_lr_h, g_out_w, g_out_h;
+static int g_lr_w, g_lr_h, g_out_w, g_out_h, g_lr_samples;
 static int g_frame_320, g_frame_ultrawide_cockpit, g_lr_565, g_lr320_565;
 static int cockpit_width(int w, int h)
 {
@@ -1749,16 +1764,20 @@ static int cockpit_width(int w, int h)
     return h > 0 && w > limit ? limit : w;
 }
 
-static int lowres_target(int w, int h, int rgb565)
+static int lowres_target(int w, int h, int rgb565, int samples)
 {
-    if (g_lr_fbo[0] && g_lr_w == w && g_lr_h == h && g_lr_565 == rgb565) return 0;
+    if (g_lr_fbo[0] && g_lr_w == w && g_lr_h == h && g_lr_565 == rgb565 && g_lr_samples == samples) return 0;
     if (g_lr_fbo[0]) rb_tex_delete(g_lr_fbo[0]);
-    g_lr_fbo[0] = rgb565 ? rb_target_new_rgb565(w, h, 1) : rb_target_new(w, h, 1);
+    g_lr_fbo[0] = 0;
+#ifndef MW2_RB_GL12
+    if (samples > 1) g_lr_fbo[0] = rb_target_try_new(w, h, 1, samples);
+#endif
+    if (!g_lr_fbo[0]) g_lr_fbo[0] = rgb565 ? rb_target_new_rgb565(w, h, 1) : rb_target_new(w, h, 1);
     if (!g_lr_fbo[0] && rgb565 && g_render_w) {
         rgb565 = 0;
         g_lr_fbo[0] = rb_target_new(w, h, 1);
     }
-    g_lr_w = w; g_lr_h = h; g_lr_565 = rgb565;
+    g_lr_w = w; g_lr_h = h; g_lr_565 = rgb565; g_lr_samples = samples;
     return g_lr_fbo[0] ? 0 : -1;
 }
 static void lowres_present(int ow, int oh)
@@ -1775,7 +1794,7 @@ static void lowres_present(int ow, int oh)
     if (vw / sw < k) k = vw / sw;
     if (g_frame_320) { if (vh / 240 >= 2) { vh = vh / 240 * 240; vw = vh * 4 / 3; } }   /* 200 lines at 4:3: multiples of 240 */
     else if (k >= 2) { vh = sh * k; vw = sw * k; }   /* whole multiples when at least 2 fit, else the largest 4:3 that fits */
-    if (g_frame_ultrawide_cockpit) { vw = sw; vh = sh; }
+    if (g_frame_ultrawide_cockpit || (g_edition == PORTCFG_ED_MODERN && !g_render_w)) { vw = sw; vh = sh; }
     x0 = (ow - vw) / 2; y0 = (oh - vh) / 2;
     {
         static const float black[4] = {0, 0, 0, 1};
@@ -4316,7 +4335,7 @@ static void drop_screen_build(prj_archive *ma, const char *mission)
     rb_tex_filter(g_drop_tex, RB_LINEAR, RB_LINEAR);
     free(rgba);
 }
-static void drop_screen_quad(rb_tex tex, float x0, float y0, float x1, float y1)
+static void screen_texture_quad(rb_tex tex, float x0, float y0, float x1, float y1, float level)
 {
     const float qv[4][4] = {{x0, y0, 0, 1}, {x1, y0, 1, 1}, {x0, y1, 0, 0}, {x1, y1, 1, 0}};
     static const int TRI[6] = {0, 1, 2, 2, 1, 3};
@@ -4324,7 +4343,7 @@ static void drop_screen_quad(rb_tex tex, float x0, float y0, float x1, float y1)
     size_t off;
     float *q = rb_stream(24 * sizeof *q, &off);
     for (int k = 0; k < 6; k++) memcpy(q + k * 4, qv[TRI[k]], sizeof qv[0]);
-    u.u_tint[0] = u.u_tint[1] = u.u_tint[2] = g_drop_level;
+    u.u_tint[0] = u.u_tint[1] = u.u_tint[2] = level;
     u.u_tint[3] = 1;
     u.u_textured = 1;
     rb_program(RB_PROG_HUD);
@@ -4332,6 +4351,11 @@ static void drop_screen_quad(rb_tex tex, float x0, float y0, float x1, float y1)
     rb_vertex(0, RB_STREAM, off);
     rb_uniforms(0, &u, sizeof u);
     rb_draw(0, 6);
+}
+
+static void drop_screen_quad(rb_tex tex, float x0, float y0, float x1, float y1)
+{
+    screen_texture_quad(tex, x0, y0, x1, y1, g_drop_level);
 }
 
 static void drop_screen_draw(SDL_Window *win, int state, unsigned elapsed)
@@ -5365,7 +5389,7 @@ static const mm_page MM_PAGE[MP_COUNT] = {
                      {MI_ACCEPT, "Accept (Esc to cancel)", 0}}},
 };
 static const char *const MM_OFFON[2] = {"Off", "On"}, *const MM_LOWHIGH[2] = {"Low", "High"};
-static const char *const MM_ED_TEXT[PORTCFG_ED_COUNT] = {"Enhanced", "DOS", "3Dfx", "ATi", "S3", "PowerVR", "Matrox", "Rendition"};
+static const char *const MM_ED_TEXT[PORTCFG_ED_COUNT] = {"Enhanced", "DOS", "3Dfx", "ATi", "S3", "PowerVR", "Matrox", "Rendition", "Modern"};
 static const char *const MM_TX_TEXT[PORTCFG_TX_COUNT] = {"Original", "Titanium"};
 static const char *const MM_HUD_TEXT[2] = {"Wide", "Original"};
 static const char *const MM_DOSSKY_TEXT[2] = {"Dithered", "Smooth"};
@@ -5425,7 +5449,7 @@ static int mm_look(void) { return g_mm_ned > 0 ? g_mm_eds[g_mm_v[MV_VIDEO]] : g_
 static int mm_tx_locked(void)
 {
     const int look = mm_look();
-    return g_mm_tx_lock > 0 || look == PORTCFG_ED_DOS || look == PORTCFG_ED_RENDITION;
+    return g_mm_tx_lock > 0 || look == PORTCFG_ED_DOS || look == PORTCFG_ED_RENDITION || look == PORTCFG_ED_MODERN;
 }
 static int mm_value_count(int mv) { return mv == MV_VIDEO ? (g_mm_ned > 0 ? g_mm_ned : 1) : mv == MV_TEXSET && mm_tx_locked() ? 1 : 2; }
 static void mm_select_look(int look)
@@ -5580,7 +5604,7 @@ static void mm_step(const mm_item *it, int dir)
         if (mv == MV_VIDEO) {
             const int after = mm_look();
             if (after == MM_LOOK_TITANIUM || after == PORTCFG_ED_RENDITION) g_mm_v[MV_TEXSET] = 1;
-            else if (after == PORTCFG_ED_DOS) g_mm_v[MV_TEXSET] = 0;
+            else if (after == PORTCFG_ED_DOS || after == PORTCFG_ED_MODERN) g_mm_v[MV_TEXSET] = 0;
             else if (before == MM_LOOK_TITANIUM && after == PORTCFG_ED_ENHANCED) g_mm_v[MV_TEXSET] = 0;
         }
         if (mv == MV_TEXSET && mm_look() == MM_LOOK_TITANIUM && !g_mm_v[MV_TEXSET])
@@ -6053,7 +6077,27 @@ static int dorcs_key(SDL_Keycode k, Uint16 mod)
 /* the view distance: the planet record's VIEW chunk {i32 near, i32 far} (DOS MW2.EXE 0x4e741 -> camera +0x3c / +0x40,
  * 3Dfx 0x1003dfbc; YELLPLT1 64 / 50000, GREE 130000, JACK 250000 cm) - objects wholly beyond far are not drawn (0x3f500 /
  * 0x1002fba0), so from high up (the ejection camera) the terrain pieces go and the ground fill alone is left */
+static void load_scene_textures(prj_archive *models, prj_archive *textures, int kind, const char *mission)
+{
+    prj_archive *detail = NULL;
+    if (g_edition == PORTCFG_ED_MODERN && kind == 1) {
+        portcfg pc;
+        char path[PORTCFG_PATH], err[256];
+        char tex[PORTCFG_PATH], enc[PORTCFG_PATH], sky[PORTCFG_PATH], fog[PORTCFG_PATH];
+        portcfg_load(NULL, &pc);
+        portcfg_resolve(&pc, SDL_GetBasePath(), NULL);
+        if (portcfg_edition(&pc, PORTCFG_ED_MGA, path, tex, enc, sky, fog) == 0)
+            detail = prj_open(path, err, sizeof err);
+    }
+    c3d_load_scene(models, textures, kind, detail, mission, &g_scene);
+    if (detail) prj_close(detail);
+}
+
 static float g_view_far;
+static float scene_far_clip(void)
+{
+    return g_edition == PORTCFG_ED_MODERN ? fminf(g_view_far * 2.0f, 2000000.0f) : g_view_far;
+}
 /* A small path-carried object hung on a bigger one - the helicopters' running lights (TEALARE3 RUNLT: a 1 m cube 4 m fore
  * and aft of the heli's origin, inside its hull, blinking red / green by colour frames): the DOS and 3D engines sort and
  * draw polygons by their farthest corner (the painter's way), so both lights are drawn over the heli's hull, whole. In
@@ -6608,7 +6652,7 @@ static int load(glr *r, SDL_Window *win, prj_archive *ma, prj_archive *ta, int a
             if (mech3d_default_loadout(ma, rec, lo, sizeof lo) == 0) mech3d_walk_rate(ma, &m, &g_anim, lo, &speed, &g_kps);
         }
     }
-    c3d_load_scene(ma, ta, ati, mission, &g_scene);
+    load_scene_textures(ma, ta, ati, mission);
     glr_set_pvr_materials(r, ati == 2 && !c3d_ti);
     glr_set_bank0(r, g_scene.bank0);   /* scrub billboards (colour type 3) */
     if (ati == 3) dos_scene(r, ma, mission);   /* the DOS edition: its palette, LUMA table, light and flat sky / ground */
@@ -6804,6 +6848,7 @@ static void edition_look(glr_view *v)
     if (g_edition == PORTCFG_ED_3DFX || g_edition == PORTCFG_ED_PVR) { v->tex_min = RB_LINEAR_MIPMAP_NEAREST; v->tex_mag = RB_LINEAR; }
     else if (g_edition == PORTCFG_ED_ATI) { v->tex_min = RB_NEAREST; v->tex_mag = RB_LINEAR; v->env_min = RB_NEAREST_MIPMAP_NEAREST; v->env_mag = RB_LINEAR; }
     else if (g_edition == PORTCFG_ED_S3) { v->tex_min = RB_LINEAR; v->tex_mag = RB_LINEAR; v->env_min = RB_LINEAR_MIPMAP_NEAREST; v->env_mag = RB_LINEAR; }
+    else if (g_edition == PORTCFG_ED_MODERN) { v->tex_min = RB_ANISOTROPIC; v->tex_mag = RB_LINEAR; }
     else if (g_edition == PORTCFG_ED_MGA) {
         /* Matrox Mystique (MW2.DLL, Msi95): no filtering at all ("Filter Textures" is a dead option, 0x1005fca0 = ret);
          * the ground alone has mips - 2x2 box levels picked per triangle by view depth (2500 / 5000 / 15000 cm, from
@@ -6826,7 +6871,8 @@ static void edition_look(glr_view *v)
     v->ti_fog_vtx = g_edition == PORTCFG_ED_RENDITION;
     /* the PowerVR fog's veil over the sky: with the PowerVR edition and the enhanced mix (which takes its fog); not over
      * the Titanium sky dome (drawn unfogged, mercsw) */
-    v->pvr_veil = (g_edition == PORTCFG_ED_PVR || g_edition == PORTCFG_ED_ENHANCED) && !c3d_ti;
+    v->pvr_veil = (g_edition == PORTCFG_ED_PVR || g_edition == PORTCFG_ED_ENHANCED ||
+                   g_edition == PORTCFG_ED_MODERN) && !c3d_ti;
     v->pvr_planes = g_edition == PORTCFG_ED_PVR && !c3d_ti;
     /* the Titanium textures: the effect frames (textures of type > 0, with their alpha) alpha-blended - the engine picks
      * Render type 8 by the texture's type (mercsw 0x1000131e; dx5draw 0x100044ff), whatever the plugin */
@@ -6874,7 +6920,7 @@ static int switch_look(glr *r, glr_view *v, prj_archive *ma, prj_archive **ta, i
     prj_archive *nt, *em;
     int k;
     if (ed == PORTCFG_ED_RENDITION) ts = PORTCFG_TX_TITANIUM;
-    if (ed == PORTCFG_ED_DOS) ts = PORTCFG_TX_ORIGINAL;
+    if (ed == PORTCFG_ED_DOS || ed == PORTCFG_ED_MODERN) ts = PORTCFG_TX_ORIGINAL;
     if (ed == g_edition && ts == g_texset) return 0;
     bp = SDL_GetBasePath(); portcfg_load(NULL, &pc); portcfg_resolve(&pc, bp, NULL);
     if (portcfg_look(&pc, ed, ts, mo, tx, kind, sky, fog) != 0) return -1;
@@ -6912,7 +6958,7 @@ static int switch_look(glr *r, glr_view *v, prj_archive *ma, prj_archive **ta, i
     }
     edition_look(v);
     c3d_free_scene(&g_scene);
-    c3d_load_scene(em, nt, k, mission, &g_scene);
+    load_scene_textures(em, nt, k, mission);
     glr_set_pvr_materials(r, k == 2 && !c3d_ti);
     if (k == 3) dos_scene(r, em, mission);
     else glr_set_dos(r, NULL, NULL);
@@ -7685,7 +7731,7 @@ static void test_dump(const char *tag)
     for (i = 0; i < pu->weapon_count; i++) printf("%s%d:%d:%d:%d", i ? ";" : "", pu->weapons[i].weapon, pu->weapons[i].state, pu->weapons[i].ammo, pu->weapons[i].location);
     printf(" orb=%.0f,%.0f,%.1f orbtilt=%.2f campitch=%.2f pilot=%d fog=%g", (double)g_orb_d, (double)g_orb_h, (double)g_orb_ang, (double)g_orb_tilt, (double)g_cam_pitch,
            g_pilot, g_view ? (double)g_view->fog_density : -1.0);
-    if (g_view && g_edition == PORTCFG_ED_PVR)
+    if (g_view && (g_edition == PORTCFG_ED_PVR || g_edition == PORTCFG_ED_MODERN))
         printf(" fog_rgb=%.6f,%.6f,%.6f ambient=%.6f", (double)g_view->fog_color[0], (double)g_view->fog_color[1],
                (double)g_view->fog_color[2], (double)g_view->ambient);
     printf(" contact=%d", g_pl_contact);
@@ -7696,6 +7742,10 @@ static void test_dump(const char *tag)
         for (i = 0; i < g_actor_count; i++)
             if (hypotf((float)g_actors[i].mech.origin[0] - (float)g_pl.origin[0], (float)g_actors[i].mech.origin[2] - (float)g_pl.origin[2]) < 1000.0f) near++;
         printf(" near=%d pmech=%s pload=%s billboards=%d", near, g_sim.player_skel, g_sim.player_loadout, glr_billboard_count());
+        if (g_edition == PORTCFG_ED_MODERN) {
+            const texture *ground = g_scene.slot[SKYGND_GROUND_SLOT];
+            printf(" draw_far=%.0f ground_tex=%dx%d", (double)scene_far_clip(), ground ? ground->w : 0, ground ? ground->h : 0);
+        }
         printf(" viewfar=%.0f exitfade=%.2f exitsteps=%u", (double)g_view_far,
                (double)(g_exit_state != DOS_EXIT_INACTIVE ? exit_fade_level() : 0.0f),
                g_exit_state == DOS_EXIT_FADING ? g_exit_delta : 0);
@@ -8282,6 +8332,10 @@ static void classic_flight_cleanup(void)
     memset(&g_hs_edge, 0, sizeof g_hs_edge);
 
     g_drop_tex = g_frame_tgt = 0;
+#ifndef MW2_RB_GL12
+    g_modern_scene = 0;
+    g_modern_scene_w = g_modern_scene_h = 0;
+#endif
     memset(g_drop_texs, 0, sizeof g_drop_texs);
     memset(g_lr_fbo, 0, sizeof g_lr_fbo);
     free(g_wt_box);
@@ -8583,12 +8637,15 @@ int main(int argc, char **argv)
         int k;
         g_edition = g_tex_kind == 3 ? PORTCFG_ED_DOS : PORTCFG_ED_ENHANCED;
         for (k = 0; e && k < PORTCFG_ED_COUNT; k++) if (strcmp(e, PORTCFG_ED_NAME[k]) == 0) g_edition = k;
+#ifdef MW2_RB_GL12
+        if (g_edition == PORTCFG_ED_MODERN) g_edition = PORTCFG_ED_ENHANCED;
+#endif
         if (g_tex_kind == 3) g_edition = PORTCFG_ED_DOS;   /* the DOS renderer is the DOS edition, whatever MW2_EDITION says: its
                                                             * rules follow (CT spread rand(2), MW2.EXE 0x263c8; the self-destruct
                                                             * at once) - the shell sets both together (portcfg_edition) */
         /* (MW2_EDITION=titanium: the old single look - the enhanced mix with the Titanium textures) */
         g_texset = (t && strcmp(t, "titanium") == 0) || (e && strcmp(e, "titanium") == 0) || g_edition == PORTCFG_ED_RENDITION ? PORTCFG_TX_TITANIUM : PORTCFG_TX_ORIGINAL;
-        if (ati == 3 || (g_texset == PORTCFG_TX_TITANIUM && titanium_open(1) != 0)) g_texset = PORTCFG_TX_ORIGINAL;   /* (DOS; no folder) */
+        if (ati == 3 || g_edition == PORTCFG_ED_MODERN || (g_texset == PORTCFG_TX_TITANIUM && titanium_open(1) != 0)) g_texset = PORTCFG_TX_ORIGINAL;   /* (DOS; no folder) */
         if (g_edition == PORTCFG_ED_RENDITION && g_texset != PORTCFG_TX_TITANIUM) g_edition = PORTCFG_ED_ENHANCED;   /* (a Titanium plugin: no folder, no RENDITION) */
     }
     msim_set_dos(g_edition == PORTCFG_ED_DOS);
@@ -8639,6 +8696,9 @@ int main(int argc, char **argv)
     Uint64 drop_fade_t0 = 0;
     int drop_fading = 0, drop_music_started = 0;
     float sat_blend = -1.0f;
+#ifndef MW2_RB_GL12
+    int modern_single_sample = 0;
+#endif
     while (running) {
         SDL_Event e;
         int reload = 0;
@@ -10850,6 +10910,22 @@ int main(int argc, char **argv)
             last = now;
         }
         SDL_GetWindowSizeInPixels(win, &w, &h);   /* real pixels, incl. HiDPI */
+        const int cockpit_w = !g_render_w && VIEW_IN_COCKPIT && !g_satmap ? cockpit_width(w, h) : w;
+        rb_tex supersample = 0;
+        int cockpit_samples = 1;
+#ifndef MW2_RB_GL12
+        if (g_world && g_edition == PORTCFG_ED_MODERN && g_aa > 1 && !g_dorcs.state) {
+            cockpit_samples = g_aa;
+        }
+        if (g_edition != PORTCFG_ED_MODERN && g_modern_scene) modern_scene_target(0, 0);
+        /* Resolve the multisampled cockpit before presenting it. Draw any post-blit
+         * overlays into the same window texture as the resolved frame. */
+        const int single_sample = cockpit_samples > 1 || (g_edition == PORTCFG_ED_MODERN && g_dorcs.state);
+        if (single_sample != modern_single_sample) {
+            rb_samples(single_sample || !msaa ? 1 : g_aa);
+            modern_single_sample = single_sample;
+        }
+#endif
         rb_frame(w, h);
         rb_target(0);
         g_frame_tgt = 0;
@@ -10859,8 +10935,7 @@ int main(int argc, char **argv)
         g_win_lines = h; g_win_cols = w;
         music_poll();
         const int rgb565 = g_world && g_edition == PORTCFG_ED_RENDITION && w > 0 && h > 0 && rb_rgb565_available();
-        const int cockpit_w = !g_render_w && VIEW_IN_COCKPIT && !g_satmap ? cockpit_width(w, h) : w;
-        if (g_world && (g_render_w || rgb565 || cockpit_w != w)) {
+        if (g_world && (g_render_w || rgb565 || cockpit_w != w || cockpit_samples > 1)) {
             /* DOS renders 320 x 200 directly. The 3D looks retain their point-sampled 640 x 480 picture.
              * The presenter stretches either 320 x 200 target to 4:3 for the VGA pixel aspect. */
             const int downsample_320 = g_render_w == 320 && g_tex_kind != 3;
@@ -10883,8 +10958,8 @@ int main(int argc, char **argv)
             }
             g_frame_320 = g_frame_320 && w >= 320 && h >= 200;
 #endif
-            if ((g_frame_320 || rgb565 || dw != w || dh != h ||
-                 (int64_t)w * 3 != (int64_t)h * 4) && lowres_target(dw, dh, rgb565) == 0) {
+            if ((g_frame_320 || rgb565 || dw != w || dh != h || cockpit_samples > 1 ||
+                 (int64_t)w * 3 != (int64_t)h * 4) && lowres_target(dw, dh, rgb565, cockpit_samples) == 0) {
                 g_frame_ultrawide_cockpit = cockpit_w != w;
                 w = dw; h = dh;
                 rb_target(g_lr_fbo[0]);
@@ -10897,6 +10972,9 @@ int main(int argc, char **argv)
             }
             g_frame_320 = g_frame_320 && g_frame_tgt && (!downsample_320 || g_lr_fbo[1]);
         }
+#ifndef MW2_RB_GL12
+        if (cockpit_samples > 1 && g_frame_tgt && !g_satmap) supersample = modern_scene_target(w, h);
+#endif
         if (g_mm_world_dirty) {   /* Object density or the visible DOS scenery detail changed. */
             glr_set_mech(r, &g_mech, (const uint8_t (*)[3])g_scene.palette, g_scene.slot, g_camo, g_clan);
             g_mm_world_dirty = 0;
@@ -11132,7 +11210,7 @@ int main(int argc, char **argv)
                             float dx = corner[pk][0] - centre[0], dy = corner[pk][1] - centre[1], dz = corner[pk][2] - centre[2];
                             pr = fmaxf(pr, dx * dx + dy * dy + dz * dz);
                         }
-                    } else if (g_view_far > 0) {
+                    } else if (scene_far_clip() > 0) {
                         /* the object's view-distance cull (DOS 0x3f500: its position and radius wholly beyond the planet's
                          * VIEW far, not drawn) - the dots had shown across the whole map, before the buildings (user report,
                          * Wolf 3, 1.1.37) */
@@ -11141,11 +11219,12 @@ int main(int argc, char **argv)
                             if (r2 > pr) pr = r2;
                         }
                     }
-                    if (g_view_far > 0 || beacon) {
+                    const float far_clip = scene_far_clip();
+                    if (far_clip > 0 || beacon) {
                         pr = sqrtf(pr);
                         float dx = centre[0] - v.eye[0], dy = centre[1] - v.eye[1], dz = centre[2] - v.eye[2];
                         range = sqrtf(dx * dx + dy * dy + dz * dz);
-                        if (g_view_far > 0 && range > g_view_far + pr) continue;
+                        if (far_clip > 0 && range > far_clip + pr) continue;
                     }
                     /* Use the animated beacon's palette colour on a small, depth-tested card once the
                      * mesh is below a radius of 1.5 pixels at the 640x480 reference size. */
@@ -11349,7 +11428,8 @@ int main(int argc, char **argv)
         }
         v.wire = g_world && HUD_VIEW && g_vision == 2;
         v.notex_world = g_notex_world; v.notex_actors = g_notex_actors;
-        v.far_cull = g_world ? g_view_far : 0.0f;   /* the planet's VIEW far (load_view_far) */
+        v.far_cull = g_world ? scene_far_clip() : 0.0f;
+        v.extended_view = g_world && g_edition == PORTCFG_ED_MODERN;
         v.dos_sky_smooth = g_exit_state == DOS_EXIT_PROBE ? 0 : g_dos_sky_smooth;
         /* the ATi look's affine polygons follow COMBAT VARIABLES DISPLAY DETAIL (ATi 0x10066570: high -> 0x1018a84c = 0,
          * types 5 / 9 / 11 perspective-correct; low -> 1, every textured polygon affine) */
@@ -11380,8 +11460,23 @@ int main(int argc, char **argv)
             }
             rb_viewport(0, 0, w, h);
             rb_clear(ground, 1, 1);
+        } else if (supersample && g_frame_tgt) {
+            rb_target(supersample);
+            glr_draw(r, &v, w * 2, h * 2);
+            /* Sample the scene into the multisampled cockpit target before drawing the instruments and insets. */
+            rb_target(g_frame_tgt);
+            rb_viewport(0, 0, w, h);
+            rb_scissor(0, 0, 0, 0, 0);
+            static const float black[4] = {0, 0, 0, 1};
+            rb_clear(black, 1, 1);
+            rb_depth_test(0);
+            rb_blend(RB_BLEND_OFF);
+            rb_tex_filter(supersample, RB_LINEAR, RB_LINEAR);
+            screen_texture_quad(supersample, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f);
+            rb_depth_test(1);
         } else glr_draw(r, &v, w, h);
         perf_mark(1);
+        if (g_hud) hud_set_antialias(g_hud, g_edition == PORTCFG_ED_MODERN && g_aa > 1);
         if (g_sim_ok) {   /* the HUD's power state (see pow_update): 3 shut down, 1 starting, else 2 */
             const combat_unit *pp = &g_sim.player_unit;
             int st = pp->destroyed ? 4 : pp->shutdown ? 3 : (g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP")) ? 1 : 2;

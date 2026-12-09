@@ -33,6 +33,7 @@ typedef uint32_t rb_buf;   /* 0: none (rb_vertex: zeros) */
 #define RB_LINEAR_MIPMAP_NEAREST  0x2701
 #define RB_NEAREST_MIPMAP_LINEAR  0x2702
 #define RB_LINEAR_MIPMAP_LINEAR   0x2703
+#define RB_ANISOTROPIC            0x9001 /* trilinear, with anisotropy when supported */
 #define RB_REPEAT                 0x2901
 #define RB_CLAMP_TO_EDGE          0x812F
 
@@ -68,6 +69,9 @@ void rb_frame(int w, int h);
 void rb_samples(int samples);
 /* an off-screen target (colour, with a depth buffer if depth), usable as a texture */
 rb_tex rb_target_new(int w, int h, int depth);
+#ifndef MW2_RB_GL12
+rb_tex rb_target_try_new(int w, int h, int depth, int samples);   /* 0 if the GPU cannot allocate it */
+#endif
 int rb_rgb565_available(void);
 rb_tex rb_target_new_rgb565(int w, int h, int depth);
 void rb_target(rb_tex t);                /* draw into t (0: the window's picture) */

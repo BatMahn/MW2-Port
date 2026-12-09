@@ -20,8 +20,8 @@ development switches, scripted test input and routine diagnostic logging.
   single-player combat uses the weapon data and volley timing from `BATTLE.DLL` with the 8-bit archive and
   `MERCSW.DLL` with the 16-bit archive or Rendition.
 - **Look:** chosen in Combat Variables with two settings. RENDERER: ENHANCED (the default: 3Dfx look + PowerVR fog), DOS,
-  3DFX, ATI RAGE, S3 VIRGE, POWERVR, MATROX MYSTIQUE or RENDITION (the Titanium disc's Rendition Verite renderer; needs the Titanium files). TEXTURES: ORIGINAL (each renderer's own textures, sky and
-  ground) or TITANIUM (with the Titanium disc's files, its own models and lighting). The DOS look uses the original
+  3DFX, ATI RAGE, S3 VIRGE, POWERVR, MATROX MYSTIQUE, RENDITION (requires the Titanium disc's files) or MODERN.
+  TEXTURES selects the renderer's stock assets or the optional Titanium assets. The DOS look uses the original
   cockpit layouts and palette. The 3D looks reproduce edition-specific filtering and lighting, with hardware
   comparisons still open for some effects.
 - **Graphics (from v1.1.0):** drawn through SDL3's GPU API - Direct3D 12 or Vulkan on Windows, Vulkan on Linux, Metal
@@ -209,6 +209,16 @@ can rebuild a working setup.
 shows RENDERER as "DOS - NO 3D FOLDER". (Before v1.0.2 a 3D renderer without it drew grey sky and ground and untextured
 models.)
 
+### Modern renderer
+
+Select **Modern** under **Combat Variables → Renderer** or the in-mission **Graphics → Renderer** menu. It uses the
+original ATi textures with larger matching textures from the Matrox Mystique archive when available. It keeps
+PowerVR mission fog and Enhanced lighting. Modern uses perspective-correct texture mapping, trilinear
+filtering with up to 8× anisotropy, and up to twice the original scenery draw distance.
+With anti-aliasing enabled, it uses supersampling for the main scene through 4096 × 2160 when the GPU has room.
+The HUD and camera insets use multisampling at display resolution, and the original cockpit glyphs use a
+sharper anti-aliased mask. Modern requires the stock `3d/` files and a Vulkan, Direct3D 12 or Metal build.
+
 ### The Titanium textures (optional, from your own disc)
 If you own *MechWarrior 2: 31st Century Combat - Titanium Edition* (1998), the game can also use its textures, sky dome
 (clouds, mountains, sun and moon), ground, fog, lights, models and missile smoke. Copy these files from the disc's
@@ -219,8 +229,8 @@ If you own *MechWarrior 2: 31st Century Combat - Titanium Edition* (1998), the g
     MW2-game/titanium/particle.PID  (Install/16bit/particle.PID - the missile smoke; optional)
 
 (or set `titanium=/path/to/folder` in the settings file). COMBAT VARIABLES -> TEXTURES (and Textures in the
-in-mission Graphics menu) then switches between ORIGINAL and TITANIUM; without the folder, and with the DOS renderer,
-TEXTURES stays ORIGINAL (greyed). TITANIUM goes with any 3D renderer: the Titanium textures, sky dome and ground drawn
+in-mission Graphics menu) then switches between ORIGINAL and TITANIUM. TEXTURES stays ORIGINAL (greyed) in DOS and
+MODERN, or when the Titanium folder is missing. The other 3D renderers draw the Titanium textures, sky dome and ground
 with that renderer's filtering; the renderers that have fog (ENHANCED, POWERVR) draw the Titanium fog (its own colours
 and depths, made for its sky), the others (3DFX, ATI RAGE, S3 VIRGE, MATROX MYSTIQUE) none, as in their editions; the
 Titanium effects are always alpha-blended (the Titanium engine's choice for its textures). The missions, models and
@@ -430,7 +440,7 @@ remembers the folder in the per-user settings file:
     aa=4                      # anti-aliasing: 0 2 4 8
     vsync=1                   # sync mission presentation to the display: 0 off, 1 on
     render=native             # native | full-native | 320x200 | 640x480 | 1024x768
-    renderer=enhanced         # enhanced | dos | 3dfx | ati | s3 | pvr | mga | rendition
+    renderer=enhanced         # enhanced | dos | 3dfx | ati | s3 | pvr | mga | rendition | modern
     textures=original         # original | titanium (the old edition= is still read: edition=titanium becomes
                               # renderer=enhanced textures=titanium)
     menu_music=auto           # auto | mt32 | sc55 | gus (the menu music's device; auto: the first present, in that order)

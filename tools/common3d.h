@@ -96,8 +96,31 @@ static void c3d_texture_cache_reset(c3d_scene *s)
     }
 }
 
+/* Larger, matching Matrox records store the same art in the same 1555 format as ATi.
+ * Use the stored colours directly instead of applying the Mystique's runtime palette conversion. */
+static texture *c3d_scene_texture(prj_archive *texs, int ati, prj_archive *detail, const char *name, int alpha)
+{
+    texture *base = c3d_texture(texs, ati, name, alpha);
+    if (!detail || !base) return base;
+    prj_record record;
+    if (prj_read_named(detail, "CEL", name, &record) != PRJ_OK) return base;
+    const unsigned w = record.size >= 4 ? (unsigned)record.data[0] | (unsigned)record.data[1] << 8 : 0;
+    const unsigned h = record.size >= 4 ? (unsigned)record.data[2] | (unsigned)record.data[3] << 8 : 0;
+    texture high;
+    const int upgraded = w > (unsigned)base->w && h > (unsigned)base->h &&
+                         w * (unsigned)base->h == h * (unsigned)base->w &&
+                         tex_decode(record.data, record.size, TEX_ATI, &high) == 0;
+    prj_record_free(&record);
+    if (upgraded) {
+        high.cel = base->cel;
+        tex_free(base);
+        *base = high;
+    }
+    return base;
+}
+
 /* mission: 4-letter code, e.g. "CYAN" (uses CYANMAP1 and the CYAN_DA palette) */
-static int c3d_load_scene(prj_archive *models, prj_archive *texs, int ati, const char *mission, c3d_scene *s)
+static int c3d_load_scene(prj_archive *models, prj_archive *texs, int ati, prj_archive *detail, const char *mission, c3d_scene *s)
 {
     char name[16];
     prj_record rec;
@@ -141,7 +164,7 @@ static int c3d_load_scene(prj_archive *models, prj_archive *texs, int ati, const
                 maps++;
                 for (i = 0; i < GLR_SLOTS; i++)
                     if (map.present[i]) {
-                        texture *t = c3d_texture(texs, ati, map.name[i], 0);
+                        texture *t = c3d_scene_texture(texs, ati, detail, map.name[i], 0);
                         int f;
                         if (!t) continue;
                         if (s->slot[i]) { tex_free(s->slot[i]); free(s->slot[i]); } else s->textures_loaded++;
@@ -151,12 +174,12 @@ static int c3d_load_scene(prj_archive *models, prj_archive *texs, int ati, const
                         s->nfr[i] = 1; s->rate[i] = map.rate[i]; s->mode[i] = map.mode[i];
                         s->fr[i][0] = t;
                         for (f = 1; f < map.frames[i]; f++)   /* the group's other frames (a missing one ends the group) */
-                            if (!(s->fr[i][f] = c3d_texture(texs, ati, map.frame[i][f], 0))) break;
+                            if (!(s->fr[i][f] = c3d_scene_texture(texs, ati, detail, map.frame[i][f], 0))) break;
                             else s->nfr[i] = f + 1;
                     }
                 for (i = 0; i < GLR_SLOTS; i++)   /* bank 0: only the scrub bitmaps matter here (effects load their own) */
                     if (map.b0_present[i]) {
-                        texture *t = c3d_texture(texs, ati, map.b0_name[i], 1);
+                        texture *t = c3d_scene_texture(texs, ati, detail, map.b0_name[i], 1);
                         if (!t) continue;
                         if (s->bank0[i]) { tex_free(s->bank0[i]); free(s->bank0[i]); }
                         s->bank0[i] = t;
@@ -246,7 +269,7 @@ static void c3d_ti_environment(glr *r, c3d_scene *s, const char *mission, glr_vi
     c3d_ti = NULL;   /* (the scene below is all Titanium: no overlay counting) */
     glr_set_titanium(r, NULL, NULL);
     if (c3d_ti_have_scene) { c3d_free_scene(&c3d_ti_scene); c3d_ti_have_scene = 0; }
-    c3d_load_scene(keep, keep, 5, mission, &ts);
+    c3d_load_scene(keep, keep, 5, NULL, mission, &ts);
     c3d_ti = keep;
     if (ts.slot[0x4a]) ground = ts.slot[0x4a];
     /* the ground quad (0x1005545b): half size ground_max x 2 around the camera, UV = world / (half size / tile_ground):

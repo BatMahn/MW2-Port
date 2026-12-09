@@ -104,7 +104,7 @@ static int g_rgb565_available;
 static rpipe *g_pipes;
 static int g_npipes, g_cappipes;
 static rsamp *g_samps;
-static int g_nsamps, g_capsamps;
+static int g_nsamps, g_capsamps, g_anisotropy;
 /* the zero buffer: unbound vertex bindings (0, 0, 0, 0) and the storage buffer when none */
 static SDL_GPUBuffer *g_zero;
 static uint32_t g_zero_cap;
@@ -223,7 +223,7 @@ static void order_for(int pref, int out[3], int *n)
 #endif
 }
 
-static SDL_PropertiesID device_props(int b)
+static SDL_PropertiesID device_props(int b, int anisotropy)
 {
     SDL_PropertiesID p = SDL_CreateProperties();
     SDL_SetStringProperty(p, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, backend_sdl_name(b));
@@ -235,13 +235,17 @@ static SDL_PropertiesID device_props(int b)
     SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_VERBOSE_BOOLEAN, MW2_DEVELOPMENT_LOGS);
 #endif
     /* only what the renderer uses, so that older GPUs qualify: no clip distances, depth clamping (the pipelines clip),
-     * indirect draws or anisotropic filtering (Vulkan); Direct3D 12 resource binding tier 1 (Haswell / Broadwell: the
+     * indirect draws, with anisotropic filtering optional (Vulkan); Direct3D 12 resource binding tier 1 (Haswell / Broadwell: the
      * shaders take 3 textures, 2 uniform blocks, 1 storage buffer); Metal GPU family Mac1 (no sRGB targets are drawn) */
 #ifdef SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN
     SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, false);
     SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DEPTH_CLAMPING_BOOLEAN, false);
     SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_INDIRECT_DRAW_FIRST_INSTANCE_BOOLEAN, false);
-    SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_ANISOTROPY_BOOLEAN, false);
+#endif
+#ifdef SDL_PROP_GPU_DEVICE_CREATE_FEATURE_ANISOTROPY_BOOLEAN
+    SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_ANISOTROPY_BOOLEAN, anisotropy != 0);
+#else
+    (void)anisotropy;
 #endif
 #ifdef SDL_PROP_GPU_DEVICE_CREATE_D3D12_ALLOW_FEWER_RESOURCE_SLOTS_BOOLEAN
     SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_D3D12_ALLOW_FEWER_RESOURCE_SLOTS_BOOLEAN, true);
@@ -266,13 +270,14 @@ static SDL_GPUSampleCount sample_mode(int samples)
 }
 
 /* Select one count for both attachments and every pipeline, including those made before the first frame. */
-static int window_samples(int requested)
+static int target_samples(int requested, SDL_GPUTextureFormat color, int depth)
 {
     for (int n = 8; n > 1; n /= 2) {
         if (n > requested) continue;
         const SDL_GPUSampleCount mode = sample_mode(n);
-        if (SDL_GPUTextureSupportsSampleCount(g_dev, g_win_fmt, mode) &&
-            (g_depth_fmt == SDL_GPU_TEXTUREFORMAT_INVALID || SDL_GPUTextureSupportsSampleCount(g_dev, g_depth_fmt, mode)))
+        if (SDL_GPUTextureSupportsSampleCount(g_dev, color, mode) &&
+            (!depth || g_depth_fmt == SDL_GPU_TEXTUREFORMAT_INVALID ||
+             SDL_GPUTextureSupportsSampleCount(g_dev, g_depth_fmt, mode)))
             return n;
     }
     return 1;
@@ -307,9 +312,18 @@ int rb_init(SDL_Window *win, int pref, int samples, char *err, size_t errn)
     k = 0;
 retry:
     for (; k < n && !g_dev; k++) {
-        SDL_PropertiesID p = device_props(order[k]);
+        g_anisotropy = 1;
+        SDL_PropertiesID p = device_props(order[k], g_anisotropy);
         g_dev = SDL_CreateGPUDeviceWithProperties(p);
         SDL_DestroyProperties(p);
+#ifdef SDL_PROP_GPU_DEVICE_CREATE_FEATURE_ANISOTROPY_BOOLEAN
+        if (!g_dev && order[k] == RB_GPU_VULKAN) {
+            g_anisotropy = 0;
+            p = device_props(order[k], g_anisotropy);
+            g_dev = SDL_CreateGPUDeviceWithProperties(p);
+            SDL_DestroyProperties(p);
+        }
+#endif
         if (!g_dev) {
             if (err && errn) { size_t at = strlen(err); SDL_snprintf(err + at, errn - at, "%s%s: %s", at ? "; " : "", backend_sdl_name(order[k]), SDL_GetError()); }
             continue;
@@ -363,7 +377,7 @@ retry:
     memset(&g_buf[0], 0, sizeof g_buf[0]);
     memset(&S, 0, sizeof S);
     S.dtest = 0; S.dwrite = 1; S.dfunc = RB_LESS;
-    g_win_samples = window_samples(samples);
+    g_win_samples = target_samples(samples, g_win_fmt, 1);
     if (probe_programs() != 0) {
         if (err && errn) { size_t at = strlen(err); SDL_snprintf(err + at, errn - at, "%s%s (shaders): %s", at ? "; " : "", backend_sdl_name(g_backend), g_probe_err); }
         fprintf(stderr, "gpu: %s can't run the game's shaders (%s)%s\n", rb_backend_name(), g_probe_err, k < n ? " - trying the next" : "");
@@ -556,7 +570,9 @@ static SDL_GPUSampler *sampler(const rtex *t)
     memset(&si, 0, sizeof si);
     si.min_filter = t->min == RB_NEAREST || t->min == RB_NEAREST_MIPMAP_NEAREST || t->min == RB_NEAREST_MIPMAP_LINEAR ? SDL_GPU_FILTER_NEAREST : SDL_GPU_FILTER_LINEAR;
     si.mag_filter = t->mag == RB_NEAREST ? SDL_GPU_FILTER_NEAREST : SDL_GPU_FILTER_LINEAR;
-    si.mipmap_mode = t->min == RB_NEAREST_MIPMAP_LINEAR || t->min == RB_LINEAR_MIPMAP_LINEAR ? SDL_GPU_SAMPLERMIPMAPMODE_LINEAR : SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
+    si.mipmap_mode = t->min == RB_NEAREST_MIPMAP_LINEAR || t->min == RB_LINEAR_MIPMAP_LINEAR || t->min == RB_ANISOTROPIC ? SDL_GPU_SAMPLERMIPMAPMODE_LINEAR : SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
+    si.enable_anisotropy = t->min == RB_ANISOTROPIC && g_anisotropy;
+    si.max_anisotropy = si.enable_anisotropy ? 8.0f : 1.0f;
     si.address_mode_u = t->ws == RB_CLAMP_TO_EDGE ? SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE : SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
     si.address_mode_v = t->wt == RB_CLAMP_TO_EDGE ? SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE : SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
     si.address_mode_w = si.address_mode_v;
@@ -782,6 +798,18 @@ rb_tex rb_target_new(int w, int h, int depth)
     return k;
 }
 
+rb_tex rb_target_try_new(int w, int h, int depth, int samples)
+{
+    while (samples > 0) {
+        const int supported = target_samples(samples, COLOR_FMT, depth);
+        rb_tex k = rb_tex_new();
+        if (target_make(&g_tex[k], w, h, depth, supported, COLOR_FMT, 1) == 0) return k;
+        rb_tex_delete(k);
+        samples = supported / 2;
+    }
+    return 0;
+}
+
 int rb_rgb565_available(void)
 {
     return g_rgb565_available;
@@ -815,7 +843,7 @@ void rb_frame(int w, int h)
 
 void rb_samples(int samples)
 {
-    g_win_samples = window_samples(samples);
+    g_win_samples = target_samples(samples, g_win_fmt, 1);
     if (g_win_tex && g_win_w) rb_frame(g_win_w, g_win_h);
 }
 

@@ -316,7 +316,7 @@ static int load_mission(int idx)
     g_cur = idx;
     scene = g_ms[idx].scene;
     snprintf(code, sizeof code, "%.4s", scene);
-    c3d_load_scene(g_ma, g_ta, g_kind, code, &g_sc);
+    c3d_load_scene(g_ma, g_ta, g_kind, NULL, code, &g_sc);
     g_sc_ok = 1;
     if (world3d_mission(g_ma, scene, 1, &g_world) <= 0) snprintf(g_msg, sizeof g_msg, "%s: no world records", scene);
     if (world3d_actors(g_ma, scene, &g_ac, &g_na) != 0) { g_ac = NULL; g_na = 0; }

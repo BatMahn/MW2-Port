@@ -2823,7 +2823,7 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
     }
     const int dos_original_raster = r->dos && primary && w <= 1024 && h <= 768;
     const int dos_vga = dos_original_raster && w == 320 && h == 200;
-    const float far_plane = r->env_has[0] ? 2.0e6f : dist * 4.0f + r->radius * 2.0f;
+    const float far_plane = (r->env_has[0] || v->extended_view) ? 2.0e6f : dist * 4.0f + r->radius * 2.0f;
     int dos_near = v->dos_near;
     near_plane = dist * (v->use_target ? 0.01f : 0.05f);
     if (r->dos && dos_near > 0) near_plane = (float)dos_near * 0.25f;

@@ -770,6 +770,7 @@ static int direct_ok(const gl12_tex *t, int kind, int param)
 
 static GLint gl_min(int f, int levels)
 {
+    if (f == RB_ANISOTROPIC) f = RB_LINEAR_MIPMAP_LINEAR;
     if (levels <= 1) return f == RB_LINEAR || f == RB_LINEAR_MIPMAP_NEAREST || f == RB_LINEAR_MIPMAP_LINEAR ? GL_LINEAR : GL_NEAREST;
     return f;
 }

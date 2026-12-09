@@ -90,7 +90,7 @@ int main(int argc, char **argv)
             printf("posed with anim %d (%d tracks, %d bindings) at key %s\n", m.anim_id, an.track_count, m.bind_count, getenv("MW2_ANIM_KEY"));
         }
     }
-    c3d_load_scene(ma, ta, strcmp(argv[3], "ati") == 0, argv[5], &sc);
+    c3d_load_scene(ma, ta, strcmp(argv[3], "ati") == 0, NULL, argv[5], &sc);
     if (!SDL_Init(SDL_INIT_VIDEO) || rb_init(NULL, RB_GPU_AUTO, samples, err, sizeof err) != 0) { fprintf(stderr, "no GPU device: %s\n", err[0] ? err : SDL_GetError()); return 1; }
     rb_frame(w, h);   /* the picture: w x h, multisampled with samples > 1 */
     rb_target(0);

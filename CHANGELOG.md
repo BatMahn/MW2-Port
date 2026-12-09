@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.55 (2026-12-08)
+
+- Add the Modern renderer for Vulkan, Direct3D 12 and Metal. It combines the original ATi textures with higher-resolution Matrox copies where available, PowerVR mission fog and Enhanced lighting. Perspective-correct texture mapping, trilinear filtering with up to 8× anisotropy and up to twice the original scenery draw distance improve visibility and reduce texture shimmer.
+- With anti-aliasing enabled in Modern, supersample the main scene at display resolutions up to 4096 × 2160 when GPU memory allows. Multisample the HUD and camera insets at display resolution, and smooth the edges of the original cockpit lettering, including weapon names.
+- In the 3D simulation, steer locked missiles toward a live DropShip hull section on final approach. In Burning Chrome, a stock Timber Wolf's full LRM volley hit the hull at 900 m in replays at 30 and 120 FPS. Missiles retain their authored flight time and collide with intervening terrain.
+- Improve 3D ’Mech recovery when repeated slope contact or a tight avoidance loop prevents progress. A pinned Mad Dog resumed its attack and moved more than 30 m in the recovery replay. The exact three-enemy stall reported in Burning Chrome remains unconfirmed.
+- Build all release packages with development diagnostics disabled. Check both Windows packages for debug directories, debug sections and COFF symbol tables.
+
 ## v2.54 (2026-12-08)
 
 - Check the full final flight update before expiring projectiles in the 3D simulation, as the original engine did. Locked LRMs can now register hits on Sable Flame’s Falcon DropShip when they reach its hull on that update. The weapon’s authored lifetime and lock range still apply.
