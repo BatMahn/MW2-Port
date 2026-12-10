@@ -1,6 +1,6 @@
 # Changelog
 
-## v2.56 (2026-12-10)
+## v2.57 (2026-12-10)
 
 - Smooth DOS Satellite View scrolling between simulation updates. Terrain, buildings and ’Mechs now follow the same camera at high refresh rates, including on Iron Piston and Velvet Hammer.
 - Draw DOS Satellite View terrain, hull outlines, fire and smoke in their original depth order. Roofs can cover ’Mech outlines and effects, and the overhead map uses the original fire and smoke sprites.
@@ -11,6 +11,11 @@
 - Make configurable combat and nav targeting use the same selection rules as the stock DOS bindings, including the nearest-enemy range limit.
 - Add the macOS Game Mode keys to the game bundle.
 - Disable development diagnostics in release builds. Check both Windows ZIPs' executables and SDL libraries for debug metadata and symbol tables.
+- Use SDL's OpenGL declarations on Windows so the legacy build can load optional framebuffer and shader support when its driver provides it.
+
+## v2.56 (2026-12-10)
+
+- Superseded by v2.57 after the legacy Windows package failed to compile.
 
 ## v2.55 (2026-12-08)
 

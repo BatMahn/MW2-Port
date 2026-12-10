@@ -22,6 +22,10 @@
 #endif
 #if defined(MW2_CLASSIC_MAC)
 #include <SDL3/SDL_opengl.h>   /* the classic Mac build: GL loaded by name at start (platform/carbon/gl_dyn.h) */
+#elif defined(_WIN32) && defined(MW2_SDL2)
+#include <SDL_opengl.h>
+#elif defined(_WIN32)
+#include <SDL3/SDL_opengl.h>
 #elif defined(__APPLE__)
 #include <OpenGL/gl.h>
 #else
