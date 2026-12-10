@@ -20,6 +20,13 @@ if [ -f mapview ]; then sh scripts/check_release_binary.sh mapview; fi
 # bundle APP BINARY BUNDLE_ID NAME
 bundle() {
   APP=$1; BIN=$2; ID=$3; NAME=$4
+  GAME_MODE_KEYS=
+  if [ "$BIN" = mw2 ]; then
+    # Game Mode used the Game Controller key before macOS 26.
+    GAME_MODE_KEYS='  <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
+  <key>LSSupportsGameMode</key><true/>
+  <key>GCSupportsGameMode</key><true/>'
+  fi
   rm -rf "$APP"
   mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/assets/fonts"
   cp "$BIN" "$APP/Contents/MacOS/"
@@ -64,6 +71,7 @@ bundle() {
   <key>CFBundleVersion</key><string>$VERSION</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>LSMinimumSystemVersion</key><string>10.14</string>
+$GAME_MODE_KEYS
 </dict></plist>
 PLIST
   # install_name_tool voids the linker's signature; arm64 macOS refuses to run unsigned code, so re-sign ad hoc

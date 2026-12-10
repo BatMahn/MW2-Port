@@ -139,26 +139,26 @@ static int node_ready(const mtbl_logic *ml, int t, int i)
     return n->require_all;
 }
 
-static void finish_s(mtbl_logic *ml, int t, int i, int ok, const mtbl_world *w, int silent)
+static void finish_s(mtbl_logic *ml, int t, int i, int ok, const mtbl_world *w, int silent, int dos)
 {
     ml->state[t][i] = ok ? MTBL_OK : MTBL_FAILED;
     ml->ended[t][i] = ml->now;
-    if (ml->current[t] == i) ml->current[t] = -1;   /* re-picked at the end of the step */
+    if (!dos && ml->current[t] == i) ml->current[t] = -1;
     ml->silent = silent;
     if (w && w->finished) w->finished(w->user, t, i, ok);
     ml->silent = 0;
 }
-static void finish(mtbl_logic *ml, int t, int i, int ok, const mtbl_world *w) { finish_s(ml, t, i, ok, w, 0); }
+static void finish(mtbl_logic *ml, int t, int i, int ok, const mtbl_world *w, int dos) { finish_s(ml, t, i, ok, w, 0, dos); }
 
-static void pick_current(mtbl_logic *ml)
+static void pick_current(mtbl_logic *ml, int t)
 {
-    /* engine 0x1000a9b0: the first node (table order) that is ready and is not a table-control
-     * kind (kind & 0xffff0000 == 0) is the group's current order */
-    int t, i;
-    for (t = 0; t < ml->table_count; t++) {
-        ml->current[t] = -1;
-        for (i = 0; i < ml->tables[t].node_count; i++)
-            if (node_ready(ml, t, i) && (ml->tables[t].nodes[i].kind & 0xFFFF0000u) == 0) { ml->current[t] = i; break; }
+    /* First ready order in table order, excluding table controls. */
+    ml->current[t] = -1;
+    for (int i = 0; i < ml->tables[t].node_count; i++) {
+        if (node_ready(ml, t, i) && (ml->tables[t].nodes[i].kind & 0xffff0000u) == 0) {
+            ml->current[t] = i;
+            break;
+        }
     }
 }
 
@@ -180,6 +180,32 @@ static int standing_protection(const mtbl_logic *ml, int node)
     return 1;
 }
 
+static void evaluate_result(mtbl_logic *ml, int t, int dos)
+{
+    int all = 1, failed = 0, guard = -1, objective_done = 0;
+    if (ml->result[t]) return;
+    for (int i = 0; i < ml->tables[t].node_count; i++) {
+        const mtbl_node *n = &ml->tables[t].nodes[i];
+        if (n->objective != 'M') continue;
+        if (ml->state[t][i] == MTBL_OK) {
+            if (n->kind != MTBL_K_START) objective_done = 1;
+            continue;
+        }
+        /* DOS 0x16ef1 checks every primary, including hidden protection. */
+        if (!dos && t == 0 && standing_protection(ml, i)) { guard = i; continue; }
+        all = 0;
+        if (ml->state[t][i] == MTBL_FAILED || ml->state[t][i] == MTBL_PARTIAL_LOSS) failed = 1;
+    }
+    if (guard >= 0 && !objective_done) all = 0;
+    if (all || ml->force_win) ml->result[t] = 2;
+    else if (failed) ml->result[t] = 3;
+    /* DOS 0x1600e stamps the star's start again during mission setup.
+     * In single play this is zero. The 3D logic retains its -1 start. */
+    else if ((int32_t)ml->tables[t].time_limit > 0 &&
+             ml->now / 1000 + !dos >= (int32_t)ml->tables[t].time_limit) ml->result[t] = 4;
+    if (ml->result[t]) ml->result_time[t] = ml->now;
+}
+
 void mtbl_logic_step(mtbl_logic *ml, int32_t now, const mtbl_world *w, int dos)
 {
     int t, i, changed = 1, guard = 0;
@@ -194,20 +220,19 @@ void mtbl_logic_step(mtbl_logic *ml, int32_t now, const mtbl_world *w, int dos)
                 const char *tg = (n->target[0] && strcmp(n->target, "NULL") != 0) ? n->target : NULL;
                 int elapsed;
                 if (!node_ready(ml, t, i)) continue;
-                if (ml->state[t][i] != MTBL_ACTIVE) {
+                if (ml->started[t][i] < 0) {
                     ml->state[t][i] = MTBL_ACTIVE;
                     ml->started[t][i] = now;
                     if (w && w->started) w->started(w->user, t, i);
-
                 }
                 /* the timer (engine 0x1000a1d0): delay < floor(now) - floor(armed), whole mission seconds (clock / 181);
                  * a negative delay never passes */
                 elapsed = (int32_t)n->delay >= 0 && (int64_t)(int32_t)n->delay < (int64_t)(now / 1000) - (int64_t)(ml->started[t][i] / 1000);
                 switch (n->kind) {
                 case MTBL_K_START: case MTBL_K_INSTANT:
-                    finish(ml, t, i, 1, w); changed = 1; break;   /* no condition: LAB_1000a621 with the test true */
+                    finish(ml, t, i, 1, w, dos); changed = 1; break;   /* no condition: LAB_1000a621 with the test true */
                 case MTBL_K_TIMER: case MTBL_K_TIMER2: case MTBL_K_ORDER: case MTBL_K_HOLD:
-                    if (elapsed) { finish(ml, t, i, 1, w); changed = 1; }
+                    if (elapsed) { finish(ml, t, i, 1, w, dos); changed = 1; }
                     break;
                 case MTBL_K_DESTROY1: case MTBL_K_DESTROY2: case MTBL_K_SCAN: case MTBL_K_ALLMAIN: case MTBL_K_REACH:
                 case MTBL_K_LEAVE: {
@@ -221,8 +246,8 @@ void mtbl_logic_step(mtbl_logic *ml, int32_t now, const mtbl_world *w, int dos)
                     if (n->kind == MTBL_K_ALLMAIN)   /* and every OTHER main ('M') node of the table succeeded (node +0x75) */
                         for (j = 0; j < ml->tables[t].node_count && ok; j++)
                             if (j != i && ml->tables[t].nodes[j].objective == 'M' && ml->state[t][j] != MTBL_OK) ok = 0;
-                    if (ok) { finish(ml, t, i, 1, w); changed = 1; }   /* LAB_1000a621 */
-                    else if (elapsed) { finish(ml, t, i, 0, w); changed = 1; }   /* timed out */
+                    if (ok) { finish(ml, t, i, 1, w, dos); changed = 1; }   /* LAB_1000a621 */
+                    else if (elapsed) { finish(ml, t, i, 0, w, dos); changed = 1; }   /* timed out */
                     break;
                 }
                 case MTBL_K_PROTECT: {
@@ -233,8 +258,14 @@ void mtbl_logic_step(mtbl_logic *ml, int32_t now, const mtbl_world *w, int dos)
                     int nok = 0, cnt = w && w->targets ? w->targets(w->user, t, i, n->kind, tg, &nok) : 0;
                     int any = nok > 0, all = nok >= cnt;
                     if (!elapsed) {
-                        if ((any && t == 0) || all) { finish_s(ml, t, i, 0, w, !any); changed = 1; }
-                    } else { finish_s(ml, t, i, !any, w, any); changed = 1; }
+                        if ((any && t == 0) || all) { finish_s(ml, t, i, 0, w, !any, dos); changed = 1; }
+                        else if (dos) {
+                            /* 0x16e0c records a partial NPC loss. The star can
+                             * fail now, but dependent orders still wait for state 6. */
+                            ml->state[t][i] = any ? MTBL_PARTIAL_LOSS : MTBL_ACTIVE;
+                            if (any) ml->ended[t][i] = now;
+                        }
+                    } else { finish_s(ml, t, i, !any, w, any, dos); changed = 1; }
                     break;
                 }
                 case MTBL_K_STAR_WIN: case MTBL_K_STAR_LOSE:
@@ -242,20 +273,20 @@ void mtbl_logic_step(mtbl_logic *ml, int32_t now, const mtbl_world *w, int dos)
                     if (n->other_table < 0 || n->other_table >= ml->table_count) break;
                     ml->result[n->other_table] = n->kind == MTBL_K_STAR_WIN ? 2 : 3;
                     ml->result_time[n->other_table] = now;
-                    finish(ml, t, i, 1, w); changed = 1; break;
+                    finish(ml, t, i, 1, w, dos); changed = 1; break;
                 case MTBL_K_TOGGLE:
                     /* flips the shown flag of node (other_table, other_node) - another table's node too */
                     if (n->other_table < 0 || n->other_table >= ml->table_count || n->other_node < 0 ||
                         n->other_node >= MTBL_MAX_NODES || n->other_node > ml->tables[n->other_table].node_count) break;
                     ml->shown[n->other_table][n->other_node] ^= 1;
-                    finish(ml, t, i, 1, w); changed = 1; break;
+                    finish(ml, t, i, 1, w, dos); changed = 1; break;
                 case MTBL_K_FAIL: case MTBL_K_SUCCEED: {
                     /* out of range, or the target already finished: this node stays pending (state 3) */
                     int ot = n->other_table, on = n->other_node;
                     if (ot < 0 || ot >= ml->table_count || on < 0 || on >= MTBL_MAX_NODES || on > ml->tables[ot].node_count ||
                         ml->state[ot][on] == MTBL_OK || ml->state[ot][on] == MTBL_FAILED) break;
-                    finish(ml, ot, on, n->kind == MTBL_K_SUCCEED, w);
-                    finish(ml, t, i, 1, w); changed = 1; break;
+                    finish(ml, ot, on, n->kind == MTBL_K_SUCCEED, w, dos);
+                    finish(ml, t, i, 1, w, dos); changed = 1; break;
                 }
                 case MTBL_K_RESET:
                     /* every node of the table back to unfinished with no times, the announce flags cleared (start nodes
@@ -270,7 +301,7 @@ void mtbl_logic_step(mtbl_logic *ml, int32_t now, const mtbl_world *w, int dos)
                         ml->current[ot] = -1;
                         ml->result[ot] = 0; ml->result_time[ot] = -1;
                     }
-                    finish(ml, t, i, 1, w); changed = 1; break;
+                    finish(ml, t, i, 1, w, dos); changed = 1; break;
                 case MTBL_K_REARM:
                     /* node (other_table, other_node) back to unfinished with no times; the engine clears the announce
                      * flag of its OWN index (unless the target is a start node) - kept as the engine has it */
@@ -280,38 +311,23 @@ void mtbl_logic_step(mtbl_logic *ml, int32_t now, const mtbl_world *w, int dos)
                     ml->started[n->other_table][n->other_node] = -1;
                     ml->ended[n->other_table][n->other_node] = -1;
                     if (ml->tables[n->other_table].nodes[n->other_node].kind != MTBL_K_START) ml->announced[i] = 0;
-                    finish(ml, t, i, 1, w); changed = 1; break;
+                    finish(ml, t, i, 1, w, dos); changed = 1; break;
                 default:
                     /* anything else goes the generic way (LAB_1000a621): no condition -> succeeds */
-                    finish(ml, t, i, 1, w); changed = 1; break;
+                    finish(ml, t, i, 1, w, dos); changed = 1; break;
                 }
             }
-        }
-    }
-    /* per-star mission result (engine 0x1000a9b0): every main ('M') node done -> success; any failed
-     * -> failure; else the table's time limit -> time exceeded */
-    for (t = 0; t < ml->table_count; t++) {
-        int all = 1, failed = 0, guard = -1, objective_done = 0;
-        if (ml->result[t]) continue;
-        for (i = 0; i < ml->tables[t].node_count; i++) {
-            const mtbl_node *n = &ml->tables[t].nodes[i];
-            if (n->objective != 'M') continue;
-            if (ml->state[t][i] == MTBL_OK) {
-                if (n->kind != MTBL_K_START) objective_done = 1;
-                continue;
+            if (dos) {
+                /* 0x16e80 commits both decisions before visiting the next star. */
+                evaluate_result(ml, t, dos);
+                pick_current(ml, t);
             }
-            if (t == 0 && standing_protection(ml, i)) { guard = i; continue; }
-            all = 0;
-            if (ml->state[t][i] == MTBL_FAILED) failed = 1;
         }
-        if (guard >= 0 && !objective_done) all = 0;
-        if (all || ml->force_win) ml->result[t] = 2;
-        else if (failed) ml->result[t] = 3;
-        /* DOS 0x1600e stamps the star's start again during mission setup.
-         * In single play this is zero. The 3D logic retains its -1 start. */
-        else if ((int32_t)ml->tables[t].time_limit > 0 &&
-                 now / 1000 + !dos >= (int32_t)ml->tables[t].time_limit) ml->result[t] = 4;
-        if (ml->result[t]) ml->result_time[t] = now;
     }
-    pick_current(ml);
+    if (!dos) {
+        for (t = 0; t < ml->table_count; t++) {
+            evaluate_result(ml, t, dos);
+            pick_current(ml, t);
+        }
+    }
 }

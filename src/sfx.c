@@ -11,9 +11,10 @@
 #define SFX_VOICES 24
 #define SFX_CACHE  512
 enum { SFX_SPEECH = 1, SFX_PRIORITY_SPEECH };
+enum { DOS_ONESHOT_CHANNELS = 8, DOS_SCENERY_CHANNELS = 8 };
 
 typedef struct { unsigned char *data; int len; Uint32 last; } clip;
-typedef struct { const clip *c; double pos, step; float l, r; int loop, is_voice, index, prio; clip own; } voice;   /* pos < 0: a delayed start (sfx_play_at) */
+typedef struct { const clip *c; double pos, step; float l, r; int loop, is_voice, index, prio, start_tick; clip own; } voice;
 /* the engine's sound table (0x1024e6a8, copied by 0x10030590): {sound, priority, playing cap, rate}; -1 = none
  * (priority default 0x32, no cap, the default rate). A later entry for the same sound replaces the earlier (64). */
 static const short SND_TABLE[][4] = {
@@ -288,7 +289,7 @@ static void mix(void *user, Uint8 *stream, int len)
     }
     for (k = 0; k < SFX_VOICES; k++) {
         voice *vc = &s->v[k];
-        if (!vc->c) continue;
+        if (!vc->c || vc->start_tick) continue;
         for (f = vc->is_voice == SFX_SPEECH ? speech_hold : 0; f < frames; f++) {
             int i, n = vc->c->len;
             if (vc->pos < 0) { vc->pos += vc->step; continue; }   /* not started yet: the sound's travel time */
@@ -369,8 +370,7 @@ void sfx_destroy(sfx *s)
     free(s);
 }
 
-static void sfx_play_g(sfx *s, int index, float volume, float pan);
-static double s_delay;   /* the next sfx_play_g starts this many seconds late (sfx_play_at) */
+static void sfx_play_g(sfx *s, int index, float volume, float pan, double delay, int start_tick);
 void sfx_set_gains(sfx *s, float effects, float voice)
 {
     if (!s) return;
@@ -388,13 +388,13 @@ int sfx_voice_audible(sfx *s, int index)
     if (!c->data) c->len = sfx_decode(s->a, index, &c->data);
     return c->data && c->len > 0;
 }
-void sfx_play(sfx *s, int index, float volume, float pan) { if (s) sfx_play_g(s, index, volume * gain_of(s->gain_fx), pan); }
-void sfx_play_voice(sfx *s, int index, float volume) { if (s) { s->next_is_voice = SFX_SPEECH; sfx_play_g(s, index, volume * gain_of(s->gain_voice), 0.0f); s->next_is_voice = 0; } }
+void sfx_play(sfx *s, int index, float volume, float pan) { if (s) sfx_play_g(s, index, volume * gain_of(s->gain_fx), pan, 0, 0); }
+void sfx_play_voice(sfx *s, int index, float volume) { if (s) { s->next_is_voice = SFX_SPEECH; sfx_play_g(s, index, volume * gain_of(s->gain_voice), 0.0f, 0, 0); s->next_is_voice = 0; } }
 void sfx_play_priority_voice(sfx *s, int index, float volume)
 {
     if (!s || sfx_playing(s, index)) return;
     s->next_is_voice = SFX_PRIORITY_SPEECH;
-    sfx_play_g(s, index, volume * gain_of(s->gain_voice), 0.0f);
+    sfx_play_g(s, index, volume * gain_of(s->gain_voice), 0.0f, 0, 0);
     s->next_is_voice = 0;
 }
 
@@ -402,20 +402,40 @@ double sfx_log_time = -1;   /* TEST ONLY (MW2_SFX_LOG): the caller's clock (s) p
 /* TEST ONLY (MW2_SFX_SIMCLOCK=1): the voice channel counts as busy for each line's length on that clock (sfx_log_time),
  * not while the audio device plays it - headless runs go faster than real time, so voice order is checkable */
 static double s_sim_voice_end = -1;
+
+/* DOS 0x3ffc0: eight one-shot handles are shared by effects and speech.
+ * Use the first free handle or replace the last lower-priority effect. A
+ * protected speech handle is skipped by effects and rejects another speech
+ * request if it is encountered before a free handle. */
+static int dos_oneshot_channel(const sfx *s, int speech, int priority)
+{
+    int replacement = -1;
+    for (int k = 0; k < DOS_ONESHOT_CHANNELS; k++) {
+        const voice *v = &s->v[k];
+        if (!v->c) return k;
+        if (v->is_voice) {
+            if (speech) return -1;
+        } else if (speech || v->prio < priority) {
+            replacement = k;
+        }
+    }
+    return replacement;
+}
+
 static void sim_voice(int samples, int rate) { if (mw2_development_env("MW2_SFX_SIMCLOCK")) s_sim_voice_end = sfx_log_time + (double)samples / rate; }
-static void sfx_log(const char *what, int index, float volume, int voice, float pan)
+static void sfx_log(const char *what, int index, float volume, int voice, float pan, double delay)
 {
     char pn[32] = "";
     if (!mw2_development_env("MW2_SFX_LOG")) return;
     if (pan != 0.0f) snprintf(pn, sizeof pn, " pan %.2f", (double)pan);   /* off centre only */
-    if (s_delay > 0) fprintf(stderr, "SFXLOG %.3f %s %d vol %.2f delay %.3f%s\n", sfx_log_time, what, index, (double)volume, s_delay, pn);
+    if (delay > 0) fprintf(stderr, "SFXLOG %.3f %s %d vol %.2f delay %.3f%s\n", sfx_log_time, what, index, (double)volume, delay, pn);
     else fprintf(stderr, "SFXLOG %.3f %s %d vol %.2f%s%s\n", sfx_log_time, what, index, (double)volume, voice ? " voice" : "", pn);
 }
-static void sfx_play_g(sfx *s, int index, float volume, float pan)
+static void sfx_play_g(sfx *s, int index, float volume, float pan, double delay, int start_tick)
 {
     clip *c;
-    int k, best = 0;
-    if (s && index > 0) sfx_log("snd", index, volume, s->next_is_voice, pan);   /* TEST ONLY */
+    int k, best = -1;
+    if (s && index > 0) sfx_log("snd", index, volume, s->next_is_voice, pan, delay);   /* TEST ONLY */
     if (!s || index <= 0 || index >= SFX_CACHE || volume <= 0.01f) return;
     c = &s->cache[index];
     if (!c->data) { c->len = sfx_decode(s->a, index, &c->data); if (c->len <= 0) return; }
@@ -426,13 +446,21 @@ static void sfx_play_g(sfx *s, int index, float volume, float pan)
          * Voice lines have their own handles. */
         int prio, cap, same = 0, busy = 0, steal = -1;
         snd_rule(index, &prio, &cap);
+        if (s->dos && index >= 303 && index <= 306) prio = 80;   /* TAN_* entries in the DOS table */
         for (k = 0; k < SFX_VOICES; k++) if (s->v[k].c && s->v[k].index == index) same++;
         if (cap >= 0 && same >= cap) { SDL_UnlockAudioStream(s->stream); return; }
-        /* DOS object loops use channels 8–15, apart from the eight effects. */
-        for (k = 0; k < SFX_VOICES; k++) if (s->v[k].c && !s->v[k].is_voice && !(s->dos && s->v[k].loop)) { busy++; if (s->v[k].prio < prio && !s->v[k].loop) steal = k; }
-        best = -1;
-        if (s->next_is_voice || busy < 8) { for (k = 0; k < SFX_VOICES; k++) if (!s->v[k].c) { best = k; break; } }
-        else best = steal;
+        if (s->dos) {
+            best = dos_oneshot_channel(s, s->next_is_voice, prio);
+        } else {
+            for (k = 0; k < SFX_VOICES; k++) {
+                if (!s->v[k].c || s->v[k].is_voice) continue;
+                busy++;
+                if (s->v[k].prio < prio && !s->v[k].loop) steal = k;
+            }
+            if (s->next_is_voice || busy < 8) {
+                for (k = 0; k < SFX_VOICES; k++) if (!s->v[k].c) { best = k; break; }
+            } else best = steal;
+        }
         if (best < 0) { SDL_UnlockAudioStream(s->stream); return; }
         s->v[best].index = index; s->v[best].prio = prio;
     }
@@ -447,7 +475,8 @@ static void sfx_play_g(sfx *s, int index, float volume, float pan)
             s_sim_voice_end += old_end - sfx_log_time;
     }
     s->v[best].is_voice = s->next_is_voice; s->next_is_voice = 0;
-    s->v[best].pos = -s_delay * 11025.0;   /* the handle is taken now, the sample starts after the delay (0x100328e0 +0x3a8) */
+    s->v[best].start_tick = start_tick;
+    s->v[best].pos = start_tick ? 0 : -delay * 11025.0;
     s->v[best].step = 11025.0 / (double)s->rate;    /* engine rate: 11025 Hz */
     s->v[best].l = volume * (pan <= 0 ? 1.0f : 1.0f - pan);
     s->v[best].r = volume * (pan >= 0 ? 1.0f : 1.0f + pan);
@@ -471,9 +500,30 @@ float sfx_pos_pan(float dx, float dz, float listener_yaw) { return sfx_pan(sfx_p
 void sfx_play_positional(sfx *s, int index, int volume_percent, int pan, double delay)
 {
     if (!s) return;
-    s_delay = delay;
-    sfx_play(s, index, (float)volume_percent / 100.0f * 0.8f, sfx_pan(pan));
-    s_delay = 0;
+    sfx_play_g(s, index, (float)volume_percent / 100.0f * 0.8f * gain_of(s->gain_fx), sfx_pan(pan), delay, 0);
+}
+
+void sfx_play_dos_positional(sfx *s, int index, int volume_percent, int pan, int tick, int delay)
+{
+    if (!s) return;
+    const int start_tick = delay > 0 ? tick + delay : 0;
+    sfx_play_g(s, index, (float)volume_percent / 100.0f * 0.8f * gain_of(s->gain_fx), sfx_pan(pan),
+               start_tick ? delay / 182.0 : 0, start_tick);
+}
+
+void sfx_dos_update(sfx *s, int tick)
+{
+    if (!s) return;
+    SDL_LockAudioStream(s->stream);
+    for (int i = 0; i < SFX_VOICES; i++) {
+        voice *v = &s->v[i];
+        if (v->c && v->start_tick && tick >= v->start_tick) {
+            if (mw2_development_env("MW2_SFX_LOG"))
+                fprintf(stderr, "SFXSTART tick %d snd %d due %d\n", tick, v->index, v->start_tick);
+            v->start_tick = 0;
+        }
+    }
+    SDL_UnlockAudioStream(s->stream);
 }
 
 void sfx_play_at3(sfx *s, int index, float dx, float dy, float dz, float listener_yaw, int half)
@@ -500,15 +550,26 @@ int sfx_play_pcm(sfx *s, const unsigned char *pcm, int len, int rate, float volu
 {
     if (s && !s->next_is_voice) volume *= gain_of(s->gain_fx);   /* the EFFECTS slider (a voice line: the VOICE one, already) */
     int k, best = -1;
-    if (s && pcm) sfx_log("pcm", len, volume, s->next_is_voice, 0.0f);   /* TEST ONLY */
+    if (s && pcm) sfx_log("pcm", len, volume, s->next_is_voice, 0.0f, 0);   /* TEST ONLY */
     if (!s || !pcm || len <= 0 || rate <= 0) return -1;
     SDL_LockAudioStream(s->stream);
-    for (k = 0; k < SFX_VOICES; k++) if (!s->v[k].c) { best = k; break; }
-    if (best < 0) best = 0;
+    if (s->dos && !loop) {
+        best = dos_oneshot_channel(s, s->next_is_voice, 0x32);
+    } else {
+        int first = s->dos ? DOS_ONESHOT_CHANNELS : 0;
+        int end = s->dos ? first + DOS_SCENERY_CHANNELS : SFX_VOICES;
+        for (k = first; k < end; k++) if (!s->v[k].c) { best = k; break; }
+        if (best < 0 && !s->dos) best = 0;
+    }
+    if (best < 0) {
+        SDL_UnlockAudioStream(s->stream);
+        return -1;
+    }
     s->v[best].index = -1; s->v[best].prio = 0x32; s->v[best].is_voice = 0;
     s->v[best].own.data = (unsigned char *)pcm;   /* not owned: never freed here */
     s->v[best].own.len = len;
     s->v[best].c = &s->v[best].own;
+    s->v[best].start_tick = 0;
     s->v[best].pos = 0;
     s->v[best].step = (double)rate / (double)s->rate;
     s->v[best].l = s->v[best].r = volume;
@@ -525,8 +586,8 @@ int sfx_play_pcm_voice(sfx *s, const unsigned char *pcm, int len, int rate, floa
                                          * inf x 0 = NaN with EFFECTS at 0 - a silent line and a NaN in the mix) */
     if (volume <= 0.0f) return -1;
     s->next_is_voice = SFX_SPEECH;
-    sim_voice(len, rate);   /* TEST ONLY */
     int result = sfx_play_pcm(s, pcm, len, rate, volume, 0);
+    if (result == 0) sim_voice(len, rate);   /* TEST ONLY */
     s->next_is_voice = 0;
     return result;
 }
@@ -535,11 +596,18 @@ int sfx_voice_busy(sfx *s)
 {
     int k, on = 0;
     if (!s) return 0;
+    const int test_clock = mw2_development_env("MW2_SFX_SIMCLOCK") != NULL;
+    const int test_busy = test_clock && sfx_log_time >= 0 && sfx_log_time < s_sim_voice_end;
     SDL_LockAudioStream(s->stream);
-    for (k = 0; k < SFX_VOICES; k++) if (s->v[k].c && s->v[k].is_voice) on = 1;
+    for (k = 0; k < SFX_VOICES; k++) {
+        voice *v = &s->v[k];
+        if (!v->c || !v->is_voice) continue;
+        /* Keep the DOS handle pool in step with the test dispatch clock. */
+        if (s->dos && test_clock && !test_busy) v->c = NULL;
+        else on = 1;
+    }
     SDL_UnlockAudioStream(s->stream);
-    if (mw2_development_env("MW2_SFX_SIMCLOCK")) return sfx_log_time >= 0 && sfx_log_time < s_sim_voice_end;   /* TEST ONLY */
-    return on;
+    return test_clock ? test_busy : on;
 }
 
 void sfx_stop_voice(sfx *s, int index)
@@ -613,7 +681,7 @@ void sfx_stop_loops(sfx *s)
     int k;
     if (!s) return;
     SDL_LockAudioStream(s->stream);
-    sfx_log("stoploops", 0, 0.0f, 0, 0.0f);   /* TEST ONLY */
+    sfx_log("stoploops", 0, 0.0f, 0, 0.0f, 0);   /* TEST ONLY */
     for (k = 0; k < SFX_VOICES; k++) if (s->v[k].loop) { s->v[k].c = NULL; s->v[k].loop = 0; }
     SDL_UnlockAudioStream(s->stream);
 }

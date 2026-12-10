@@ -1063,8 +1063,8 @@ static void snd_vector_at(int snd, float x, float y, float z, float yaw, int hal
         int pan, delay;
         int volume = msim_dos_sound_at(&g_sim, (int32_t)lrintf(x), (int32_t)lrintf(y), (int32_t)lrintf(z),
                                        (int32_t)lrintf(yaw * 65536.0f), half, 1, &pan, &delay);
-        if (volume > 0) sfx_play_positional(g_sfx, snd, volume, pan,
-                                            delay > g_snd_frame_ticks ? delay / 182.0 : 0.0);
+        if (volume > 0) sfx_play_dos_positional(g_sfx, snd, volume, pan, msim_dos_frame_ticks(0, g_sim.now),
+                                                delay > g_snd_frame_ticks ? delay : 0);
     } else {
         sfx_play_at3(g_sfx, snd, x, y, z, yaw, half);
     }
@@ -1139,6 +1139,11 @@ static int player_gait_request(float throttle, int *gait)
     return g_reverse ? 2 : seq;
 }
 
+static int player_torso_motor_active(void)
+{
+    return view_in_cockpit() && fabsf(g_twist_dem - g_pl.twist) > 2.0f;
+}
+
 static void dos_player_gait_sound(void)
 {
     /* The player controller runs after weapon dispatch. Its drive demand takes effect on the next move. */
@@ -1173,6 +1178,9 @@ static void dos_player_gait_sound(void)
             }
         }
     }
+    /* DOS 0x2830f requests the motor sample each controller update. The
+     * mixer uses the sample's rate, but the request advances the combat RNG. */
+    if (player_torso_motor_active()) msim_dos_sound_pitch(&g_sim);
 }
 
 /* an effect starts (msim on_effect): pool, then its sound at its position (engine table 0x1025b168) */
@@ -1317,12 +1325,13 @@ static void obj_sounds(void)
             if (k == 8) continue;   /* every channel taken: retried at its next run */
             id = st >= 0 ? prj_find_id(g_ma, st, s[i].name) : -1;
             if (id <= 0 || (len = obj_snd_pcm(id, &pcm, &frate)) <= 0) { free(pcm); bad[s[i].task] = 1; continue; }
+            if (sfx_play_pcm(g_sfx, pcm, len, rate, 0.0f, 1) != 0) {
+                free(pcm);
+                continue;   /* retry when a loop handle becomes available */
+            }
             c = k; ch[c].task = s[i].task; ch[c].pcm = pcm;
-            if (msim_dos_int) rate = msim_dos_sound_pitch(&g_sim);
-            sfx_play_pcm(g_sfx, pcm, len, rate, 0.0f, 1);   /* the record's own rate (frate) is overridden */
-        } else if (msim_dos_int) {
-            rate = msim_dos_sound_pitch(&g_sim);
         }
+        if (msim_dos_int) rate = msim_dos_sound_pitch(&g_sim);
         sfx_pcm_level(g_sfx, ch[c].pcm, (float)vol / 100.0f * 0.8f * 0.25f, pan);
         sfx_pcm_rate(g_sfx, ch[c].pcm, rate);
         if (mw2_development_env("MW2_SFX_LOG")) fprintf(stderr, "LOOPLOG %.3f task %d %s run %d vol %d rate %d\n", sfx_log_time, s[i].task, s[i].name, s[i].runs, vol, rate);   /* TEST ONLY */
@@ -1344,12 +1353,55 @@ static int ui_click(void)
 static float g_fade_level = 1.0f;   /* the opening fade: 0 black .. 1 done */
 static int   g_voice_off;   /* the VOICE slider is at zero or audio is unavailable */
 static int   g_radio_qn;    /* radio lines waiting (the msim end sequence waits for none, DAT_1024f6bc) */
-static int   g_radio_waiting;   /* mission radio lines queued, not yet playing (the voice queue lets them go first) */
-static int radio_has_speech(const char *name)
+static int   g_radio_waiting;   /* queued mission radio available to the voice dispatcher */
+static int   g_radio_pending;
+static int   g_vq_n;            /* entries, including a started head */
+static int   g_vq_phase;        /* 0 waiting, 1 first clip, 2 second clip */
+static int   g_dos_radio_rejected_slots, g_dos_radio_flushed;
+static int32_t g_dos_caption_at = -1;
+enum { DOS_RADIO_SLOTS = 8 };
+static uint32_t g_radio_post_order;
+static struct radio_line {
+    char name[12], text[52];
+    int priority, sound_id;
+    uint32_t order;
+} g_radio_queue[DOS_RADIO_SLOTS];
+
+static int dos_radio_order(int sound_id, int suffix, int priority, uint32_t *order);
+
+/* The DOS pool at 0x1500a0 includes the active message and is shared by
+ * mission speech and cockpit messages (0x41b30). The port retains the active
+ * cockpit message in its queue, while a playing radio line has left its queue. */
+static int dos_radio_full(void)
 {
-    if (!name[0] || !g_ma) return 0;
+    const int playing_radio = !g_vq_phase && sfx_voice_busy(g_sfx);
+    return g_radio_pending + g_vq_n + playing_radio + g_dos_radio_rejected_slots >= DOS_RADIO_SLOTS;
+}
+static int radio_sound_id(const char *name)
+{
+    if (!name[0] || !g_ma) return -1;
     const int type = prj_find_type(g_ma, "SNDS");
-    if (type >= 0 && prj_find_id(g_ma, type, name) > 0) return 1;
+    return type < 0 ? -1 : prj_find_id(g_ma, type, name);
+}
+
+static void radio_enqueue(const char *name, const char *text, int priority, int sound_id, uint32_t order)
+{
+    struct radio_line *const queue = g_radio_queue;
+    int at = g_radio_pending++;
+    while (msim_dos_int && at > 0 && queue[at - 1].order > order) {
+        queue[at] = queue[at - 1];
+        at--;
+    }
+    snprintf(queue[at].name, sizeof queue[at].name, "%s", name);
+    snprintf(queue[at].text, sizeof queue[at].text, "%s", text ? text : "");
+    queue[at].priority = priority;
+    queue[at].sound_id = sound_id;
+    queue[at].order = order;
+}
+
+static int radio_has_file(const char *name)
+{
+    if (!name[0]) return 0;
     char path[32];
     unsigned char *data;
     size_t size;
@@ -1363,57 +1415,58 @@ static int radio_has_speech(const char *name)
  * arrives while another plays waits for it */
 static void on_radio(void *user, const char *name, const char *text)
 {
-    static struct radio_line { char name[12], text[52]; int priority; } queue[8];
-    static int qn, flushed;
+    struct radio_line *const queue = g_radio_queue;
+    static int flushed;
     static int32_t t_free = -100000;
     static unsigned char *pcm;
-    static int32_t caption_at = -1, caption_end_at = -1;
     (void)user;
+    if (name && msim_dos_int && g_dos_radio_flushed) return;
     if (msim_dos_int && g_sim_ok && g_voice_off) {
         /* 0x41e96 posts one caption on each simulation update. The caption
          * lasts 1820 ticks without holding up the mission result or exit prompt. */
         g_radio_qn = g_radio_waiting = 0;
         if (name) {
-            if (text && qn < (int)(sizeof queue / sizeof queue[0])) {
-                snprintf(queue[qn].name, sizeof queue[qn].name, "%s", name);
-                snprintf(queue[qn].text, sizeof queue[qn].text, "%s", text);
-                queue[qn++].priority = g_sim.ending ? 0x50 : 0x32;
+            const int active = g_dos_caption_at == g_sim.now;
+            if (g_radio_pending + active + g_dos_radio_rejected_slots >= DOS_RADIO_SLOTS) return;
+            if (!active && !g_radio_pending) {
+                if (text && text[0]) {
+                    hud_message_ex(text, 1820, 50);
+                    g_dos_caption_at = g_sim.now;
+                }
+            } else {
+                int sound_id = radio_sound_id(name);
+                uint32_t order;
+                if (dos_radio_order(sound_id, 0, 0x50, &order))
+                    radio_enqueue(name, text, 0x50, sound_id, order);
             }
-        } else if (caption_at != g_sim.now) {
-            caption_at = g_sim.now;
-            if (qn) {
-                if (queue[0].text[0]) hud_message_ex(queue[0].text, 1820, 50);
-                memmove(queue, queue + 1, (size_t)--qn * sizeof queue[0]);
-            }
-            if (!g_sim.ending) caption_end_at = -1;
-            else if (caption_end_at < 0) caption_end_at = g_sim.now;
-            else if (g_sim.now > caption_end_at) {
-                /* 0x16fd9 flushes pending text-only entries after the next
-                 * radio update, preserving captions backed by speech. */
-                int keep = 0;
-                for (int i = 0; i < qn; i++)
-                    if (radio_has_speech(queue[i].name)) queue[keep++] = queue[i];
-                qn = keep;
-                caption_end_at = INT32_MAX;
+        } else {
+            while (g_dos_caption_at != g_sim.now && g_radio_pending) {
+                if (queue[0].text[0]) {
+                    hud_message_ex(queue[0].text, 1820, 50);
+                    g_dos_caption_at = g_sim.now;
+                }
+                memmove(queue, queue + 1, (size_t)--g_radio_pending * sizeof queue[0]);
             }
         }
         return;
     }
     if (!g_sfx) {
-        qn = g_radio_qn = g_radio_waiting = flushed = 0;
+        g_radio_pending = g_radio_qn = g_radio_waiting = flushed = 0;
+        g_radio_post_order = 0;
+        g_dos_radio_rejected_slots = g_dos_radio_flushed = 0;
+        g_dos_caption_at = -1;
         t_free = -100000;
-        caption_at = caption_end_at = -1;
         free(pcm);
         pcm = NULL;
         return;
     }
-    g_radio_qn = qn + sfx_voice_busy(g_sfx);
-    g_radio_waiting = qn;
-    if (!flushed && g_sim.end_flush_at && g_sim.now >= g_sim.end_flush_at) {
+    g_radio_qn = g_radio_pending + sfx_voice_busy(g_sfx);
+    g_radio_waiting = g_radio_pending;
+    if (!msim_dos_int && !flushed && g_sim.end_flush_at && g_sim.now >= g_sim.end_flush_at) {
         /* the end sequence's flush (0x10031640(1)): queued lines below priority 0x50 dropped (the outcome line is 0x50) */
         int a = 0, b;
-        for (b = 0; b < qn; b++) if (queue[b].priority >= 0x50) queue[a++] = queue[b];
-        qn = a;
+        for (b = 0; b < g_radio_pending; b++) if (queue[b].priority >= 0x50) queue[a++] = queue[b];
+        g_radio_pending = a;
         flushed = 1;
     }
     if (!name) {   /* drain: start the next queued line when the voice channel is free */
@@ -1421,7 +1474,7 @@ static void on_radio(void *user, const char *name, const char *text)
         int32_t now = g_sim.now;
         /* DOS 0x41df5 advances as soon as the voice channel clears. */
         if (sfx_voice_busy(g_sfx)) { t_free = now; return; }
-        if (!qn || !g_ma || (!msim_dos_int && now - t_free < 1200)) return;
+        if (!g_radio_pending || !g_ma || (!msim_dos_int && now - t_free < 1200)) return;
         st = prj_find_type(g_ma, "SNDS");
         id = st >= 0 && queue[0].name[0] ? prj_find_id(g_ma, st, queue[0].name) : -1;
         if (mw2_development_env("MW2_STATE_DUMP")) printf("RADIO now=%d %s id=%d\n", (int)g_sim.now, queue[0].name, id);   /* TEST hook (tests/sequences) */
@@ -1433,7 +1486,7 @@ static void on_radio(void *user, const char *name, const char *text)
             char path[32];
             unsigned char *raw;
             size_t size;
-            snprintf(path, sizeof path, "KEATING/%s.SFL", queue[0].name);
+            snprintf(path, sizeof path, "KEATING/%.11s.SFL", queue[0].name);
             if (dp_read_file(path, &raw, &size) == 0) {
                 unsigned char *decoded = NULL;
                 int len = sfx_decode_sflx(raw, size, &decoded);
@@ -1449,21 +1502,24 @@ static void on_radio(void *user, const char *name, const char *text)
             }
         }
         if (!msim_dos_int && !played && queue[0].text[0]) hud_message_ex(queue[0].text, 1820, 50);
-        memmove(queue, queue + 1, (size_t)--qn * sizeof queue[0]);
+        memmove(queue, queue + 1, (size_t)--g_radio_pending * sizeof queue[0]);
         return;
     }
     /* With DOS speech enabled, the radio dispatcher tries the sound.
      * The muted path above handles captions, including text-only entries. */
     if (msim_dos_int && !name[0]) return;
-    if (mw2_development_env("MW2_RADIO_TRACE")) fprintf(stderr, "radio %s\n", name);
-    if (qn < 8) {   /* lines queued together play in their numbered order (trn1_01S, the 41 s introduction, before trn1_02S) */
-        int q2 = qn++;
+    if (g_radio_pending < DOS_RADIO_SLOTS && (!msim_dos_int || !dos_radio_full())) {
+        const int priority = msim_dos_int || g_sim.ending ? 0x50 : 0x32;
+        int sound_id = 0;
+        uint32_t order;
+        if (msim_dos_int) {
+            sound_id = radio_sound_id(name);
+            if (!dos_radio_order(sound_id, 0, priority, &order)) return;
+        } else order = g_radio_post_order++;
+        if (mw2_development_env("MW2_RADIO_TRACE")) fprintf(stderr, "radio %s at %d ms\n", name, (int)g_sim.now);
+        radio_enqueue(name, text, priority, sound_id, order);
         g_sim.radio_busy = 1;
-        snprintf(queue[q2].name, sizeof queue[q2].name, "%s", name);
-        snprintf(queue[q2].text, sizeof queue[q2].text, "%s", text ? text : "");
-        /* DOS 0x423d0 posts objective and result speech at priority 0x50.
-         * Equal-priority lines keep the order in which the mission posts them. */
-        queue[q2].priority = msim_dos_int || g_sim.ending ? 0x50 : 0x32;
+        int q2 = g_radio_pending - 1;
         while (!msim_dos_int && q2 > 0 && strncasecmp(queue[q2 - 1].name, queue[q2].name, 5) == 0 &&
                strcasecmp(queue[q2 - 1].name, queue[q2].name) > 0) {
             struct radio_line tmp = queue[q2 - 1];
@@ -1753,10 +1809,14 @@ static rb_tex modern_scene_target(int w, int h)
     return g_modern_scene;
 }
 #endif
+static int g_dos_indexed_frame;
+static rb_tex g_dos_palette_texture;
+static void screen_texture_quad(rb_tex tex, float x0, float y0, float x1, float y1, float level, rb_tex palette);
 static rb_tex g_frame_tgt;   /* the frame's render target: 0 the window, or g_lr_fbo[0] at the original resolutions */
 static int g_vsync = 1;
 static int g_aa;   /* the anti-aliasing samples chosen (mw2port.cfg aa=; the viewer's M key toggles them) */
 static int g_lr_w, g_lr_h, g_out_w, g_out_h, g_lr_samples;
+static int g_lr_index_requested, g_lr_indexed;
 static int g_frame_320, g_frame_ultrawide_cockpit, g_lr_565, g_lr320_565;
 static int cockpit_width(int w, int h)
 {
@@ -1764,14 +1824,20 @@ static int cockpit_width(int w, int h)
     return h > 0 && w > limit ? limit : w;
 }
 
-static int lowres_target(int w, int h, int rgb565, int samples)
+static int lowres_target(int w, int h, int rgb565, int samples, int indexed)
 {
-    if (g_lr_fbo[0] && g_lr_w == w && g_lr_h == h && g_lr_565 == rgb565 && g_lr_samples == samples) return 0;
+    if (g_lr_fbo[0] && g_lr_w == w && g_lr_h == h && g_lr_565 == rgb565 &&
+        g_lr_samples == samples && g_lr_index_requested == indexed) return 0;
     if (g_lr_fbo[0]) rb_tex_delete(g_lr_fbo[0]);
     g_lr_fbo[0] = 0;
 #ifndef MW2_RB_GL12
     if (samples > 1) g_lr_fbo[0] = rb_target_try_new(w, h, 1, samples);
+    g_lr_indexed = indexed;
+#else
+    if (indexed) g_lr_fbo[0] = rb_gl12_indexed_target(w, h);
+    g_lr_indexed = g_lr_fbo[0] != 0;
 #endif
+    g_lr_index_requested = indexed;
     if (!g_lr_fbo[0]) g_lr_fbo[0] = rgb565 ? rb_target_new_rgb565(w, h, 1) : rb_target_new(w, h, 1);
     if (!g_lr_fbo[0] && rgb565 && g_render_w) {
         rgb565 = 0;
@@ -1802,7 +1868,19 @@ static void lowres_present(int ow, int oh)
         rb_viewport(0, 0, ow, oh);
         rb_scissor(0, 0, 0, 0, 0);
         rb_clear(black, 1, 0);
-        rb_blit(src, 0, 0, sw, sh, 0, x0, y0, x0 + vw, y0 + vh, 0);
+        if (g_dos_indexed_frame) {
+            rb_depth_test(0);
+            rb_blend(RB_BLEND_OFF);
+            const float xmin = 2.0f * (float)x0 / (float)ow - 1.0f;
+            const float ymin = 2.0f * (float)y0 / (float)oh - 1.0f;
+            const float xmax = 2.0f * (float)(x0 + vw) / (float)ow - 1.0f;
+            const float ymax = 2.0f * (float)(y0 + vh) / (float)oh - 1.0f;
+#ifdef MW2_RB_GL12
+            rb_gl12_indexed_present(src, g_dos_palette_texture, xmin, ymin, xmax, ymax);
+#else
+            screen_texture_quad(src, xmin, ymin, xmax, ymax, 1.0f, g_dos_palette_texture);
+#endif
+        } else rb_blit(src, 0, 0, sw, sh, 0, x0, y0, x0 + vw, y0 + vh, 0);
     }
 }
 /* the inspection's result in the viewer's text line (0x10020e40, DAT_1024c8ac): for 0x16a ticks after an inspection
@@ -2835,7 +2913,7 @@ static struct {
     float colours[256][4];
     size_t capacity;
     const mech3d_part *world;
-    int x, z, range, count, now, checked_at;
+    int x, z, range, count, now, checked_at, ranked;
 } g_sat_ground;
 
 static int sat_dos_shade(float height)
@@ -2896,8 +2974,336 @@ static int sat_ground_matches(int x, int z, int range, int width, int height)
            g_sat_ground.world == g_sim.world->parts && !memcmp(g_sat_ground.colours, g_hp, sizeof g_sat_ground.colours);
 }
 
+enum { SAT_DRAW_NONE, SAT_DRAW_SHADE, SAT_DRAW_BITMAP, SAT_DRAW_SILHOUETTE, SAT_DRAW_WIRE, SAT_DRAW_EDGE };
+typedef struct {
+    const mech3d_part *part;
+    const wtb_object *object;
+    int order, raster, colour;
+} sat_shape;
+
+typedef struct {
+    const wtb_poly *poly;
+    sat_shape shape;
+    int key;
+} sat_face;
+
+typedef struct {
+    const float *eye;
+    int width, height, pad, scale;
+    sat_face *faces;
+    int count, capacity;
+    unsigned char *projected;
+    int vertex_capacity;
+} sat_queue;
+
+static void sat_project(const sat_queue *queue, const float point[3], int pixel[2])
+{
+    const int dx = (int)lroundf(point[0]) - (int)lroundf(queue->eye[0]);
+    const int dz = (int)lroundf(point[2]) - (int)lroundf(queue->eye[2]);
+    const int scale = queue->scale;
+    if (queue->pad) {
+        /* Use the same world pixel grid on every repaint. */
+        pixel[0] = 320 + (int)floorf((float)dx / scale + 0.5f);
+        pixel[1] = 239 + queue->pad - (int)floorf((float)dz / scale + 0.5f);
+    } else {
+        /* 0x3dd5c rounds east and truncates north to two-centimetre units. */
+        const int view_x = (dx + 1) >> 1;
+        const int view_z = dz / 2;
+        pixel[0] = 320 + ((8 * view_x / scale + 2) >> 2);
+        pixel[1] = 239 - ((8 * view_z / scale + 2) >> 2);
+    }
+}
+
+static int sat_bitmap_quad(const mech3d_part *part, const wtb_object *object)
+{
+    return part->facing && !part->model.extended && object->vert_count == 4 &&
+           object->poly_count == 1 && object->polys[0].n == 4;
+}
+
+static dos_matrix sat_bitmap_pose(const mech3d_part *part)
+{
+    /* In the overhead camera the card faces south and leans 45 degrees
+     * from vertical. Its local origin stays at the authored position. */
+    dos_matrix pose = dos_matrix_rotation(-45 * 65536, 180 * 65536, 0);
+    memcpy(pose.p, part->pos, sizeof pose.p);
+    return pose;
+}
+
+static void sat_shape_vertex(const sat_shape *shape, const wtb_vertex *vertex, float world[3])
+{
+    if (shape->raster == SAT_DRAW_BITMAP) {
+        const dos_matrix pose = sat_bitmap_pose(shape->part);
+        const int32_t local[3] = {wtb_vertex_x(vertex, 1), wtb_vertex_y(vertex, 1), wtb_vertex_z(vertex, 1)};
+        int32_t placed[3];
+        dos_matrix_point(&pose, local, placed);
+        for (int axis = 0; axis < 3; axis++) world[axis] = (float)placed[axis];
+    } else sat_vertex(shape->part, vertex, world);
+}
+
+static void sat_ground_bitmap(const sat_queue *queue, const sat_face *face)
+{
+    const texture *tex = sat_poly_texture(face->poly);
+    if (!tex || !tex->rgba || !tex->indexed || tex->w < 1 || tex->h < 1) return;
+    int low[2] = {INT_MAX, INT_MAX}, high[2] = {INT_MIN, INT_MIN};
+    for (int v = 0; v < face->poly->n; v++) {
+        float point[3];
+        int pixel[2];
+        sat_shape_vertex(&face->shape, &face->shape.object->verts[face->poly->idx[v]], point);
+        sat_project(queue, point, pixel);
+        for (int axis = 0; axis < 2; axis++) {
+            if (pixel[axis] < low[axis]) low[axis] = pixel[axis];
+            if (pixel[axis] > high[axis]) high[axis] = pixel[axis];
+        }
+    }
+    const int side = (queue->width - 640) / 2;
+    const int x0 = low[0] < -side ? -side : low[0], x1 = high[0] < queue->width - side ? high[0] : queue->width - side - 1;
+    const int y0 = low[1] < 0 ? 0 : low[1], y1 = high[1] < queue->height ? high[1] : queue->height - 1;
+    /* The DOS type-7 span includes both ends and samples the nearest
+     * texel. The card's right edge starts at texture column zero. */
+    const int64_t last_u = (int64_t)(tex->w - 1) * 65536;
+    const int64_t last_v = (int64_t)(tex->h - 1) * 65536;
+    const int64_t x_step = high[0] > low[0] ? -last_u / (high[0] - low[0]) : 0;
+    const int64_t y_step = high[1] > low[1] ? last_v / (high[1] - low[1]) : 0;
+    for (int y = y0; y <= y1; y++) {
+        const int vi = (int)((32768 + y_step * (y - low[1])) >> 16);
+        const uint32_t *source = tex->rgba + (size_t)vi * tex->w;
+        uint32_t *dest = g_sat_ground.pixels + (size_t)y * queue->width + side;
+        for (int x = x0; x <= x1; x++) {
+            const int ui = (int)((last_u + 32768 + x_step * (x - low[0])) >> 16);
+            const uint32_t pix = source[ui];
+            if (pix >> 24) dest[x] = g_sat_ground.palette[(uint8_t)pix];
+        }
+    }
+}
+
+static int sat_shape_order(const void *a, const void *b)
+{
+    const sat_shape *left = a, *right = b;
+    return (left->order < right->order) - (left->order > right->order);
+}
+
+/* The overhead view admits the bounding sphere before traversing its faces. */
+static int sat_shape_visible(const sat_queue *queue, const sat_shape *shape)
+{
+    const mech3d_part *part = shape->part;
+    const wtb_object *first = &part->model.objects[0];
+    int32_t local[4], centre[3];
+    dos_matrix pose;
+    mech3d_dos_model_sphere(first, local);
+    if (shape->raster == SAT_DRAW_BITMAP) pose = sat_bitmap_pose(part);
+    else if (part->has_dos_rot) memcpy(pose.r, part->dos_rot, sizeof pose.r);
+    else if (part->has_rot) {
+        for (int i = 0; i < 9; i++) pose.r[i] = (int32_t)llround(part->rot[i] * 536870912.0);
+    } else pose = dos_matrix_rotation(0, (int32_t)lroundf(part->yaw * 65536.0f), 0);
+    memcpy(pose.p, part->pos, sizeof pose.p);
+    dos_matrix_point(&pose, local, centre);
+    const float unit = queue->eye[1] / 640.0f;
+    return fabsf(centre[0] - queue->eye[0]) <= queue->width * 0.5f * unit + local[3] &&
+           fabsf(centre[2] - queue->eye[2]) <= queue->height * 0.5f * unit + local[3] &&
+           centre[1] - local[3] <= queue->eye[1] && centre[1] + local[3] >= -1000;
+}
+
+static int sat_queue_shape(sat_queue *queue, const sat_shape *shape)
+{
+    const wtb_object *object = shape->object;
+    if (!object->vert_count || !sat_shape_visible(queue, shape)) return 1;
+    if (object->vert_count > queue->vertex_capacity) {
+        unsigned char *projected = realloc(queue->projected, (size_t)object->vert_count);
+        if (!projected) return 0;
+        queue->projected = projected;
+        queue->vertex_capacity = object->vert_count;
+    }
+    memset(queue->projected, 0, (size_t)object->vert_count);
+    const int side = (queue->width - 640) / 2;
+    const unsigned flags = shape->part->dos_draw_flags;
+    for (int i = 0; i < object->poly_count; i++) {
+        const wtb_poly *poly = &object->polys[i];
+        if (poly->n < 3) continue;
+        float corners[WTB_MAX_POLY_VERTS][3];
+        for (int v = 0; v < poly->n; v++) sat_shape_vertex(shape, &object->verts[poly->idx[v]], corners[v]);
+        if (!dos_front_face(object, poly, corners, queue->eye)) continue;
+        int outside = 15, farthest = INT_MIN, nearest = INT_MAX;
+        int64_t total = 0;
+        for (int v = 0; v < poly->n; v++) {
+            const int index = poly->idx[v];
+            const int depth = 4 * ((int)queue->eye[1] - (int)lroundf(corners[v][1]));
+            if (depth > farthest) farthest = depth;
+            if (depth < nearest) nearest = depth;
+            total += depth;
+            /* At 0x130d8 a vertex already projected for this shape contributes
+             * a zero outcode, even when its cached projection lies offscreen. */
+            if (queue->projected[index]) outside = 0;
+            else {
+                int pixel[2];
+                sat_project(queue, corners[v], pixel);
+                outside &= (pixel[0] < -side ? 1 : pixel[0] >= queue->width - side ? 2 : 0) |
+                           (pixel[1] < 0 ? 4 : pixel[1] >= queue->height ? 8 : 0);
+                queue->projected[index] = 1;
+            }
+        }
+        if (outside) continue;
+        if (queue->count == queue->capacity) {
+            const int capacity = queue->capacity ? queue->capacity * 2 : 256;
+            sat_face *faces = realloc(queue->faces, (size_t)capacity * sizeof *faces);
+            if (!faces) return 0;
+            queue->faces = faces;
+            queue->capacity = capacity;
+        }
+        const int key = flags & DOS_DEPTH_AVERAGE ? (int)(total / poly->n) :
+                        flags & DOS_DEPTH_NEAREST ? nearest : farthest;
+        queue->faces[queue->count++] = (sat_face){poly, *shape, key};
+    }
+    return 1;
+}
+
+static void sat_ground_face(const sat_queue *queue, const mech3d_part *part,
+                            const wtb_object *object, const wtb_poly *poly, int queued)
+{
+    const int group = ((poly->color >> 12) & 7) == 3 ? SAT_COL[10] : ((poly->color >> 4) & 0xf0);
+    int vertices[WTB_MAX_POLY_VERTS][2], shade[WTB_MAX_POLY_VERTS];
+    float points[WTB_MAX_POLY_VERTS][3];
+    for (int v = 0; v < poly->n; v++) sat_vertex(part, &object->verts[poly->idx[v]], points[v]);
+    if (!queued && !dos_front_face(object, poly, points, queue->eye)) return;
+    for (int v = 0; v < poly->n; v++) {
+        sat_project(queue, points[v], vertices[v]);
+        shade[v] = (group | sat_dos_shade(points[v][1])) * 65536;
+    }
+    sat_dos_fill(vertices, shade, poly->n, -(queue->width - 640) / 2, queue->width, queue->height);
+}
+
+/* The DOS VFX line (0x53821), carrying a truncated 32-bit fraction from the original first endpoint. */
+static void dos_raster_line(uint32_t *pixels, int w, int h, int x0, int y0, int x1, int y1, uint32_t color)
+{
+    int dx = abs(x1 - x0), dy = abs(y1 - y0), steep = dy > dx;
+    int major = steep ? dy : dx, minor = steep ? dx : dy;
+    int start = steep ? y0 : x0, other = steep ? x0 : y0;
+    int limit = steep ? h : w, other_limit = steep ? w : h;
+    int direction = (steep ? y1 >= y0 : x1 >= x0) ? 1 : -1;
+    int other_direction = (steep ? x1 >= x0 : y1 >= y0) ? 1 : -1;
+    int first = direction > 0 ? -start : start - (limit - 1);
+    int last = direction > 0 ? (limit - 1) - start : start;
+    const uint64_t fraction = major ? ((uint64_t)minor << 32) / (uint64_t)major : 0;
+    if (first < 0) first = 0;
+    if (last > major) last = major;
+    for (int step = first; step <= last; step++) {
+        int a = start + direction * step;
+        int b = other + other_direction * (int)((0x80000000u + (uint64_t)step * fraction) >> 32);
+        if (b >= 0 && b < other_limit) {
+            int x = steep ? b : a, y = steep ? a : b;
+            pixels[(size_t)y * (size_t)w + (size_t)x] = color;
+        }
+    }
+}
+
+/* The DOS flat fill steps each edge in 16.16 and covers both span endpoints. */
+static void dos_raster_face(uint32_t *pixels, int w, int h, const int *x, const int *y, int n, uint32_t color)
+{
+    int first = y[0], last = y[0];
+    for (int i = 1; i < n; i++) {
+        if (y[i] < first) first = y[i];
+        if (y[i] > last) last = y[i];
+    }
+    if (first < 0) first = 0;
+    if (last >= h) last = h - 1;
+    for (int row = first; row <= last; row++) {
+        int left = w, right = -1;
+        for (int i = 0; i < n; i++) {
+            int a = i, b = (i + 1) % n;
+            if (y[a] > y[b]) { int temp = a; a = b; b = temp; }
+            if (row < y[a] || row > y[b]) continue;
+            if (y[a] == y[b]) {
+                if (x[a] < left) left = x[a];
+                if (x[b] < left) left = x[b];
+                if (x[a] > right) right = x[a];
+                if (x[b] > right) right = x[b];
+            } else {
+                const int64_t step = ((int64_t)x[b] - x[a]) * 65536 / (y[b] - y[a]);
+                const int at = (int)(((int64_t)x[a] * 65536 + step * (row - y[a]) + 32768) >> 16);
+                if (at < left) left = at;
+                if (at > right) right = at;
+            }
+        }
+        if (left < 0) left = 0;
+        if (right >= w) right = w - 1;
+        for (int col = left; col <= right; col++) pixels[(size_t)row * (size_t)w + (size_t)col] = color;
+    }
+}
+
+static void sat_ground_outline(const sat_queue *queue, const sat_face *face)
+{
+    const sat_shape *shape = &face->shape;
+    const wtb_poly *poly = face->poly;
+    int x[WTB_MAX_POLY_VERTS], y[WTB_MAX_POLY_VERTS];
+    const int side = (queue->width - 640) / 2;
+    for (int v = 0; v < poly->n; v++) {
+        float point[3];
+        int pixel[2];
+        sat_shape_vertex(shape, &shape->object->verts[poly->idx[v]], point);
+        sat_project(queue, point, pixel);
+        x[v] = pixel[0] + side;
+        y[v] = pixel[1];
+    }
+    uint32_t *pixels = g_sat_ground.pixels;
+    if (shape->raster != SAT_DRAW_EDGE)
+        dos_raster_face(pixels, queue->width, queue->height, x, y, poly->n, g_sat_ground.palette[0]);
+    if (shape->raster == SAT_DRAW_SILHOUETTE) return;
+    const int ink = shape->raster == SAT_DRAW_EDGE ? (poly->color >> 4) & 255 : shape->colour;
+    const uint32_t colour = g_sat_ground.palette[ink];
+    for (int i = 0; i < poly->n; i++) {
+        const int j = (i + 1) % poly->n;
+        dos_raster_line(pixels, queue->width, queue->height, x[j], y[j], x[i], y[i], colour);
+    }
+}
+
+static int sat_ground_queue(sat_queue *queue, sat_shape *shapes, int count)
+{
+    /* Hulls enter the original sort before scenery. A nearer terrain face
+     * can cover all or part of an outline, including the player's own. */
+    for (int i = 0; g_sim.dos_hulls && i <= g_sim.actor_count; i++) {
+        const struct msim_dos_hull *hull = &g_sim.dos_hulls[i];
+        const mech3d *model = hull->repr;
+        if (!model) continue;
+        const combat_unit *unit = hull->unit < 0 ? &g_sim.player_unit : &g_sim.units[hull->unit];
+        const unsigned gone = mech3d_fly_mask(unit->loc_gone);
+        const int actor = hull->unit;
+        const int side = actor < 0 || g_actors[actor].friendly ? 0 : g_actors[actor].alliance == 2 ? 2 : 1;
+        const int unavailable = unit->destroyed || unit->shutdown ||
+                                (actor >= 0 && g_sim.powered_down && g_sim.powered_down[actor]);
+        const int raster = unavailable ? SAT_DRAW_NONE : SAT_DRAW_WIRE;
+        for (int j = model->part_count - 1; j >= 0; j--) {
+            const mech3d_part *part = &model->parts[j];
+            if (part->hidden || !part->model.object_count || !part->model.objects[0].vert_count ||
+                mech3d_fly_loc(model, j, gone)) continue;
+            const sat_shape shape = {part, &part->model.objects[0], 0, raster, SAT_COL[side]};
+            if (!sat_queue_shape(queue, &shape)) return 0;
+        }
+    }
+    qsort(shapes, (size_t)count, sizeof *shapes, sat_shape_order);
+    for (int i = 0; i < count; i++) if (!sat_queue_shape(queue, &shapes[i])) return 0;
+    if (!queue->count) return 1;
+    int *indices = malloc((size_t)queue->count * 2 * sizeof *indices);
+    if (!indices) return 0;
+    int *keys = indices + queue->count;
+    for (int i = 0; i < queue->count; i++) {
+        indices[i] = i;
+        keys[i] = queue->faces[i].key;
+    }
+    glr_dos_depth_sort(indices, keys, 0, queue->count - 1);
+    for (int i = 0; i < queue->count; i++) {
+        const sat_face *face = &queue->faces[indices[i]];
+        if (face->shape.raster == SAT_DRAW_NONE) continue;
+        if (face->shape.raster == SAT_DRAW_BITMAP) sat_ground_bitmap(queue, face);
+        else if (face->shape.raster == SAT_DRAW_SHADE)
+            sat_ground_face(queue, face->shape.part, face->shape.object, face->poly, 1);
+        else sat_ground_outline(queue, face);
+    }
+    free(indices);
+    return 1;
+}
+
 static int sat_dos_ground(const sat_item *items, int count, int ground_count, int range, const float centre[3],
-                          int width, int height, int pad, const float display[2], int now, int reuse)
+                          int width, int height, int pad, const float display[2], int now, int reuse,
+                          sat_shape *shapes, int shape_count)
 {
     const int x = (int)lroundf(centre[0]), z = (int)lroundf(centre[2]), side = (width - 640) / 2;
     /* DOS uses the overhead camera position for face culling at every zoom. */
@@ -2921,29 +3327,18 @@ static int sat_dos_ground(const sat_item *items, int count, int ground_count, in
             for (int c = 0; c < 3; c++) pixel |= (uint32_t)lroundf(HP(i)[c] * 255.0f) << (c * 8);
             g_sat_ground.palette[i] = pixel;
         }
-        for (int i = 0; i < count; i++) {
-            const sat_item *item = &items[i];
-            if (item->side_col != SAT_SHADED) continue;
-            const mech3d_part *part = &g_sim.world->parts[item->part];
-            const wtb_poly *poly = &item->object->polys[item->poly];
-            const int group = ((poly->color >> 12) & 7) == 3 ? SAT_COL[10] : ((poly->color >> 4) & 0xf0);
-            int vertices[WTB_MAX_POLY_VERTS][2], shade[WTB_MAX_POLY_VERTS];
-            float pv[WTB_MAX_POLY_VERTS][3];
-            for (int v = 0; v < poly->n; v++) sat_vertex(part, &item->object->verts[poly->idx[v]], pv[v]);
-            if (!dos_front_face(item->object, poly, pv, eye)) continue;
-            for (int v = 0; v < poly->n; v++) {
-                const int dx = (int)lroundf(pv[v][0]) - x;
-                const int dz = (int)lroundf(pv[v][2]) - z;
-                /* DOS 0x3dd5c rounds the horizontal offset and truncates
-                 * the north offset to two-centimetre view units. */
-                const int view_x = (dx + 1) >> 1;
-                const int view_z = dz / 2;
-                vertices[v][0] = 320 + ((8 * view_x / scale + 2) >> 2);
-                vertices[v][1] = 239 + pad - ((8 * view_z / scale + 2) >> 2);
-                shade[v] = (group | sat_dos_shade(pv[v][1])) * 65536;
+        sat_queue queue = {.eye = eye, .width = width, .height = height, .pad = pad, .scale = scale};
+        const int ranked = shapes && sat_ground_queue(&queue, shapes, shape_count);
+        if (!ranked) {
+            for (int i = 0; i < count; i++) {
+                const sat_item *item = &items[i];
+                if (item->side_col != SAT_SHADED) continue;
+                const mech3d_part *part = &g_sim.world->parts[item->part];
+                sat_ground_face(&queue, part, item->object, &item->object->polys[item->poly], 0);
             }
-            sat_dos_fill(vertices, shade, poly->n, -side, width, height);
         }
+        free(queue.faces);
+        free(queue.projected);
         if (g_sat_ground.sprite.tex) {
             rb_tex_image_abgr(g_sat_ground.sprite.tex, width, height, g_sat_ground.pixels, 0);
             g_sat_ground.sprite.w = width;
@@ -2957,18 +3352,26 @@ static int sat_dos_ground(const sat_item *items, int count, int ground_count, in
         g_sat_ground.range = range;
         g_sat_ground.count = ground_count;
         g_sat_ground.now = now;
+        g_sat_ground.ranked = ranked;
     }
     g_sat_ground.checked_at = g_sim.now;
+    g_sat_ground.sprite.smooth = pad != 0;
     hud_draw_rect_tex(g_hud, &g_sat_ground.sprite, -side + (centre[0] - display[0]) / scale,
                       -pad + (display[1] - centre[2]) / scale, (float)width, (float)height, NULL);
-    return 1;
+    return 1 + g_sat_ground.ranked;
 }
 
-static void sat_readouts(void)
+typedef struct {
+    float eye[3], heading, zoom;
+    int level, radar_layout, valid;
+} sat_view;
+static sat_view g_sat_history;
+
+static void sat_readouts(int level, float heading)
 {
     char label[32];
-    const double range = 500.0 / (1 << g_sat_i);
-    const double bearing = fmodf(g_pl.heading + g_pl.twist + 720.0f, 360.0f);
+    const double range = 500.0 / (1 << level);
+    const double bearing = fmodf(heading + 720.0f, 360.0f);
     HUD_SIDE(-1);
     snprintf(label, sizeof label, "Range: %3.1fm", range);
     hud_text(g_hud, 6.4f, 4.8f, label, HP(0xe));
@@ -2979,10 +3382,12 @@ static void sat_readouts(void)
 
 /* A high-refresh map samples the last two simulation positions. Keep the
  * actual overhead camera for collision LOD and for the cached terrain. */
-static void sat_draw(int w, int h, int radar_layout, float blend)
+static void sat_draw(int w, int h, int radar_layout, float blend, const sat_view *retained)
 {
     static sat_item *it;
     static int cap;
+    static sat_shape *shapes;
+    static int shape_capacity;
     static float *tri, *seg;
     static int tcap, scap;
     static struct {
@@ -2990,19 +3395,32 @@ static void sat_draw(int w, int h, int radar_layout, float blend)
         float previous[2], current[2];
         int valid;
     } camera;
-    const float range = 100000.0f / (float)(1 << g_sat_i), sc = 640.0f / range;
+    const int level = retained ? retained->level : g_sat_i;
+    const float heading = retained ? retained->heading : g_pl.heading + g_pl.twist;
+    const float zoom = retained ? retained->zoom : g_zoom;
+    const float range = 100000.0f / (float)(1 << level);
     const int dos = g_tex_kind == 3;
+    const int pad = dos && blend >= 0.0f ? 32 : 0;
+    const int scale = (int)range / 640;
+    const float sc = pad ? 1.0f / scale : 640.0f / range;
     if (w <= 0 || h <= 0) return;
     float centre[3] = {(float)g_pl.origin[0], 0.0f, (float)g_pl.origin[2]};
-    if (dos) {
+    if (retained) memcpy(centre, retained->eye, sizeof centre);
+    else if (dos) {
         player_render_eye(centre);   /* DOS 0x119e7 uses the placed eye's horizontal coordinates. */
         centre[1] = range;
         if (!mw2_development_env("MW2_HULL_FULL")) msim_dos_satellite_lods(&g_sim, centre);
+        g_sat_history = (sat_view){{centre[0], centre[1], centre[2]}, heading, zoom, level, radar_layout, pad != 0};
     }
     const float ex = centre[0], ez = centre[2];
     float display[2] = {ex, ez};
-    const int pad = dos && blend >= 0.0f ? 32 : 0;
+    float raster_centre[3] = {ex, centre[1], ez};
     if (pad) {
+        /* Scenery and dither stay on a fixed pixel grid as the eye moves.
+         * Redraw the padded texture only when it needs to cover a new area. */
+        const float block = 16.0f * scale;
+        raster_centre[0] = roundf(ex / block) * block;
+        raster_centre[2] = roundf(ez / block) * block;
         if (!camera.valid || g_sim.now < camera.time || g_sim.now - camera.time > 50) {
             camera.previous[0] = camera.current[0] = ex;
             camera.previous[1] = camera.current[1] = ez;
@@ -3013,8 +3431,9 @@ static void sat_draw(int w, int h, int radar_layout, float blend)
         }
         camera.valid = 1;
         camera.time = g_sim.now;
-        const float max_shift = (pad - 1) * ((int)range / 640);
-        if (fabsf(camera.previous[0] - ex) <= max_shift && fabsf(camera.previous[1] - ez) <= max_shift) {
+        const float max_shift = (pad - 1) * scale;
+        if (fabsf(camera.previous[0] - raster_centre[0]) <= max_shift &&
+            fabsf(camera.previous[1] - raster_centre[2]) <= max_shift) {
             display[0] = ex + (camera.previous[0] - ex) * (1.0f - blend);
             display[1] = ez + (camera.previous[1] - ez) * (1.0f - blend);
         }
@@ -3028,8 +3447,15 @@ static void sat_draw(int w, int h, int radar_layout, float blend)
     const int raster_h = 2 * pad + (g_frame_320 ? 480 : (int)ceilf(fmaxf(480.0f, 640.0f * h / w)));
     /* Several display frames can share the same world update. */
     const int reuse_ground = dos && g_sim.world && g_sat_ground.checked_at == g_sim.now &&
-                             sat_ground_matches((int)lroundf(ex), (int)lroundf(ez), (int)range, raster_w, raster_h);
-    int n = 0, src, i, k, ground_count = 0, ground_moves = 0;
+                             sat_ground_matches((int)lroundf(raster_centre[0]), (int)lroundf(raster_centre[2]),
+                                                (int)range, raster_w, raster_h);
+    int n = 0, src, i, k, ground_count = 0, ground_moves = 0, shape_count = 0;
+    const int world_parts = dos && g_sim.world ? g_sim.world->part_count : 0;
+    if (!reuse_ground && world_parts > shape_capacity) {
+        sat_shape *grown = realloc(shapes, (size_t)world_parts * sizeof *grown);
+        if (grown) { shapes = grown; shape_capacity = world_parts; }
+    }
+    sat_shape *ground_shapes = !reuse_ground && world_parts <= shape_capacity ? shapes : NULL;
     const int sky_root = sat_sky_root();
     const struct msim_building *generator = NULL;
     for (i = 0; i < g_sim.bld_count; i++)
@@ -3077,6 +3503,18 @@ static void sat_draw(int w, int h, int radar_layout, float blend)
                 else col = SAT_SHADED;
             }
             if (reuse_ground && col == SAT_SHADED) continue;
+            if (dos && src == -2 && col != SAT_BITMAP)
+                o = sat_dos_scenery(pp, (int)range);
+            if (src == -2 && ground_shapes) {
+                const int raster = col == SAT_SHADED ? SAT_DRAW_SHADE :
+                                   col == SAT_BITMAP && sat_bitmap_quad(pp, o) ? SAT_DRAW_BITMAP :
+                                   col == SAT_SILHOUETTE ? SAT_DRAW_SILHOUETTE :
+                                   col == SAT_OUTLINE ? SAT_DRAW_EDGE : col >= 0 ? SAT_DRAW_WIRE : SAT_DRAW_NONE;
+                ground_shapes[shape_count++] = (sat_shape){pp, o, pp->dos_scene_order, raster, col};
+                if (raster == SAT_DRAW_BITMAP || (raster != SAT_DRAW_NONE && pp->moving)) ground_moves = 1;
+            }
+            const float clip_x = col == SAT_SHADED ? raster_centre[0] : ex;
+            const float clip_z = col == SAT_SHADED ? raster_centre[2] : ez;
             /* Sort polygons from the ground up. DOS shades terrain back to
              * front by its farthest corner, the lowest point in this view. */
             if (col == SAT_BITMAP) {
@@ -3090,13 +3528,10 @@ static void sat_draw(int w, int h, int radar_layout, float blend)
                 it[n++] = (sat_item){o, top, src, k, col, -1};
                 continue;
             }
-            if (dos && src == -2) {
-                o = sat_dos_scenery(pp, (int)range);
-                if (col == SAT_SHADED && pp->moving) {
-                    const float pad = pp->bounds_radius;
-                    if (pp->bounds_radius == 0.0f || fabsf((float)pp->pos[0] - ex) > raster_x + pad ||
-                        fabsf((float)pp->pos[2] - ez) > raster_z + pad) continue;
-                }
+            if (dos && src == -2 && col == SAT_SHADED && pp->moving) {
+                const float radius = pp->bounds_radius;
+                if (radius == 0.0f || fabsf((float)pp->pos[0] - clip_x) > raster_x + radius ||
+                    fabsf((float)pp->pos[2] - clip_z) > raster_z + radius) continue;
             }
             for (v = 0; v < o->poly_count; v++) {
                 const wtb_poly *q = &o->polys[v];
@@ -3108,10 +3543,10 @@ static void sat_draw(int w, int h, int radar_layout, float blend)
                     float vertex[3];
                     sat_vertex(pp, &o->verts[q->idx[c3]], vertex);
                     height = sort_far ? fminf(height, vertex[1]) : height + vertex[1];
-                    outside &= (vertex[0] < ex - raster_x ? 1u : 0u) |
-                               (vertex[0] > ex + raster_x ? 2u : 0u) |
-                               (vertex[2] < ez - raster_z ? 4u : 0u) |
-                               (vertex[2] > ez + raster_z ? 8u : 0u);
+                    outside &= (vertex[0] < clip_x - raster_x ? 1u : 0u) |
+                               (vertex[0] > clip_x + raster_x ? 2u : 0u) |
+                               (vertex[2] < clip_z - raster_z ? 4u : 0u) |
+                               (vertex[2] > clip_z + raster_z ? 8u : 0u);
                 }
                 /* Large scenery meshes may straddle the view with only a
                  * handful of faces. Sort and rasterize only those faces. */
@@ -3122,9 +3557,7 @@ static void sat_draw(int w, int h, int radar_layout, float blend)
                     ground_count++;
                     ground_moves |= pp->moving;
                 }
-                /* units over the world: seen from straight above a unit is covered only by what stands over it, which
-                 * the maps have none of; a hill's polygon spans heights a mean (or top) cannot order against a mech on
-                 * its slope */
+                /* The HUD fallback and 3D editions put units above their scenery. */
                 it[n++] = (sat_item){o, height + (src != -2 ? 1e7f : 0.0f), src, k, col, v};
             }
         }
@@ -3138,9 +3571,12 @@ static void sat_draw(int w, int h, int radar_layout, float blend)
             printf("SATN %d\n", n);
         }
     }
-    const int ground_drawn = dos && g_sim.world &&
-        sat_dos_ground(it, n, ground_count, (int)range, centre, raster_w, raster_h, pad, display,
-                       ground_moves ? g_sim.now : -1, reuse_ground);
+    /* Rebuild once per simulation update while the map contains posed hulls.
+     * Display frames between updates keep scrolling the same terrain image. */
+    const int ground_time = ground_moves || !pad || g_sim.dos_hulls ? g_sim.now : -1;
+    const int ground_drawn = dos && g_sim.world ?
+        sat_dos_ground(it, n, ground_count, (int)range, raster_centre, raster_w, raster_h, pad, display,
+                       ground_time, reuse_ground, ground_shapes, shape_count) : 0;
     for (i = 0; i < n; i++) {
         const mech3d_part *pp = &sat_src(it[i].part_src)->parts[it[i].part];
         const wtb_object *o = it[i].object;
@@ -3148,7 +3584,11 @@ static void sat_draw(int w, int h, int radar_layout, float blend)
         const float map_z = it[i].part_src == -1 ? ez : display[1];
         int nt = 0, ns = 0, col = it[i].side_col, edge_col = col, j;
         if (ground_drawn && col == SAT_SHADED) continue;
+        const int queued_actor = g_sim.dos_hulls &&
+                                 (it[i].part_src == -1 || (it[i].part_src >= 0 && g_sim.armed[it[i].part_src]));
+        if (ground_drawn > 1 && col != SAT_BITMAP && (it[i].part_src == -2 || queued_actor)) continue;
         if (col == SAT_BITMAP) {   /* a card: its bitmap, upright on the map at its centre (the engine draws its polygon as it is) */
+            if (ground_drawn > 1 && sat_bitmap_quad(pp, o)) continue;
             float mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f}, wd, hg;
             const hud_sprite *spr = NULL;
             for (j = 0; j < o->vert_count; j++) { float q[3]; int c3; sat_vertex(pp, &o->verts[j], q); for (c3 = 0; c3 < 3; c3++) { if (q[c3] < mn[c3]) mn[c3] = q[c3]; if (q[c3] > mx[c3]) mx[c3] = q[c3]; } }
@@ -3237,15 +3677,15 @@ static void sat_draw(int w, int h, int radar_layout, float blend)
         /* DOS draws the map's field-of-view lines before the compass and readouts. */
         const hud_win viewport = hud_window(0, 0, 0, 0, 0, 0);
         const float x = 320.0f + viewport.ux * 0.5f, y = 240.0f + viewport.uy * 0.5f;
-        const float heading = (g_pl.heading + g_pl.twist) * 3.14159265f / 180.0f;
-        const float half_fov = atanf(1.0f / fmaxf(g_zoom, 1.0f));
+        const float radians = heading * 3.14159265f / 180.0f;
+        const float half_fov = atanf(1.0f / fmaxf(zoom, 1.0f));
         for (int side = -1; side <= 1; side += 2) {
-            const float angle = heading + half_fov * (float)side;
+            const float angle = radians + half_fov * (float)side;
             hud_line(g_hud, x, y, x + 420.0f * sinf(angle), y - 420.0f * cosf(angle), 1.0f, HP(1));
         }
         /* The DOS line includes its first pixel at the shared endpoint. */
         hud_rect(g_hud, 320.0f, 240.0f, viewport.ux, viewport.uy, HP(1));
-        sat_readouts();
+        sat_readouts(level, heading);
     }
 }
 static int32_t dos_orbit_step(int32_t value, int32_t target, int ticks, int duration)
@@ -3505,12 +3945,95 @@ static int vq_rec(int v, int field)
     while (lo <= hi) { int m = (lo + hi) / 2; if (VQ_TBL[m][0] == v) return VQ_TBL[m][field]; if (VQ_TBL[m][0] < v) lo = m + 1; else hi = m - 1; }
     return -1;
 }
-static struct { int v1, v2, pri; } g_vq[16];
-static int g_vq_n;          /* entries; g_vq[0] is the head once started */
-static int g_vq_phase;      /* the head: 0 not started, 1 its first line playing, 2 its second */
+static struct { int v1, v2, pri; uint32_t order; } g_vq[16];
+
+/* DOS 0x41d14 starts after the active entry and walks one list of mission
+ * lines and cockpit announcements. Existing file-backed lines are passed
+ * over regardless of priority. Each file load has its own buffer identity. */
+static int dos_radio_order(int sound_id, int suffix, int priority, uint32_t *order)
+{
+    int radio = 0, cockpit = g_vq_phase != 0, matches = 0;
+    uint32_t at = g_radio_post_order;
+    const int limit = sound_id > 0 ? vq_rec(sound_id, 2) : -1;
+    while (radio < g_radio_pending || cockpit < g_vq_n) {
+        int other_id, other_suffix, other_priority;
+        uint32_t other_order;
+        if (radio < g_radio_pending &&
+            (cockpit == g_vq_n || g_radio_queue[radio].order < g_vq[cockpit].order)) {
+            const struct radio_line *line = &g_radio_queue[radio++];
+            if (line->sound_id <= 0) continue;
+            other_id = line->sound_id;
+            other_suffix = 0;
+            other_priority = line->priority;
+            other_order = line->order;
+        } else {
+            other_id = g_vq[cockpit].v1;
+            other_suffix = g_vq[cockpit].v2;
+            other_priority = g_vq[cockpit].pri;
+            other_order = g_vq[cockpit++].order;
+        }
+        if (sound_id > 0 && other_id == sound_id && (!other_suffix || other_suffix == suffix) &&
+            (limit < 0 || ++matches >= limit)) {
+            /* The duplicate branch leaves the reserved slot occupied. */
+            g_dos_radio_rejected_slots++;
+            return 0;
+        }
+        if (priority > other_priority) {
+            at = other_order;
+            break;
+        }
+    }
+    for (int i = 0; i < g_radio_pending; i++) if (g_radio_queue[i].order >= at) g_radio_queue[i].order++;
+    for (int i = g_vq_phase != 0; i < g_vq_n; i++) if (g_vq[i].order >= at) g_vq[i].order++;
+    g_radio_post_order++;
+    *order = at;
+    return 1;
+}
 static int32_t g_vq_flush_done;   /* the end_flush_at the flush was done for */
-static int vq_flushed(void) { return g_sim.end_flush_at && g_sim.now >= g_sim.end_flush_at; }
+static int vq_flushed(void)
+{
+    if (msim_dos_int) return g_dos_radio_flushed;
+    return g_sim.end_flush_at && g_sim.now >= g_sim.end_flush_at;
+}
 static void vq_pop(void) { if (g_vq_n > 0) { memmove(g_vq, g_vq + 1, sizeof g_vq[0] * (size_t)(g_vq_n - 1)); g_vq_n--; } g_vq_phase = 0; }
+/* 0x16fd9 -> 0x42080 runs after the radio visit on the next update
+ * after the player star resolves. Only an active archive entry below
+ * priority 0x50 is interrupted. In the waiting list keep file-backed
+ * speech and archive-backed speech at priority 0x50 and above. */
+static void dos_radio_flush_after_result(void)
+{
+    if (g_dos_radio_flushed || g_sim.hang_around || !g_sim.outcome ||
+        g_sim.now <= g_sim.logic.result_time[0]) return;
+    const int active_caption = g_voice_off && g_dos_caption_at == g_sim.now;
+    const int active_radio = !g_vq_phase && sfx_voice_busy(g_sfx);
+    const int interrupted = g_vq_phase && g_vq[0].v1 > 0 && g_vq[0].pri < 0x50;
+    if (interrupted) {
+        sfx_stop_voice(g_sfx, g_vq_phase == 2 ? g_vq[0].v2 : g_vq[0].v1);
+        vq_pop();
+    }
+    if (!g_vq_n && !g_radio_pending && !active_caption && !active_radio) return;
+    g_dos_radio_flushed = 1;
+    if (interrupted) {
+        /* 0x420f9 promotes the next entry without starting it. When the
+         * stopped handle clears, 0x41dd0 retires that entry without playing it. */
+        if (g_radio_pending && (!g_vq_n || g_radio_queue[0].order < g_vq[0].order))
+            memmove(g_radio_queue, g_radio_queue + 1, (size_t)--g_radio_pending * sizeof g_radio_queue[0]);
+        else if (g_vq_n) vq_pop();
+    }
+    int keep = 0;
+    for (int i = 0; i < g_radio_pending; i++) {
+        const struct radio_line *line = &g_radio_queue[i];
+        if ((line->sound_id > 0 && line->priority >= 0x50) ||
+            (line->sound_id <= 0 && radio_has_file(line->name)))
+            g_radio_queue[keep++] = *line;
+    }
+    g_radio_pending = keep;
+    keep = 0;
+    for (int i = 0; i < g_vq_n; i++)
+        if ((i == 0 && g_vq_phase) || (g_vq[i].v1 > 0 && g_vq[i].pri >= 0x50)) g_vq[keep++] = g_vq[i];
+    g_vq_n = keep;
+}
+
 /* once a frame: 0x100313d0 - the head done (its lines said) -> the next one starts */
 static void vq_drain(void)
 {
@@ -3518,7 +4041,7 @@ static void vq_drain(void)
     if (g_sim.now < last_now) { g_vq_n = 0; g_vq_phase = 0; }   /* a new mission's clock: the old queue goes */
     last_now = g_sim.now;
     if (!g_sfx) return;
-    if (vq_flushed() && g_vq_flush_done != g_sim.end_flush_at) {   /* 0x10031640(1) */
+    if (!msim_dos_int && vq_flushed() && g_vq_flush_done != g_sim.end_flush_at) {   /* 0x10031640(1) */
         int a = 0, b;
         g_vq_flush_done = g_sim.end_flush_at;
         if (g_vq_n && g_vq_phase && g_vq[0].pri < 0x50) {
@@ -3531,7 +4054,10 @@ static void vq_drain(void)
     if (!g_vq_n || sfx_voice_busy(g_sfx)) return;
     if (g_vq_phase == 1 && g_vq[0].v2 > 0) { sfx_play_voice(g_sfx, g_vq[0].v2, 0.9f); g_vq_phase = 2; return; }   /* the second line (sample user data 3) */
     if (g_vq_phase) vq_pop();
-    if (!g_vq_n || (g_radio_waiting && g_vq[0].pri < 0x50)) return;   /* queued radio (0x50) goes first */
+    if (!g_vq_n) return;
+    if (msim_dos_int && !g_voice_off && g_radio_pending) {
+        if (g_vq[0].order > g_radio_queue[0].order) return;
+    } else if (g_radio_waiting && g_vq[0].pri < 0x50) return;
     if (g_vq[0].v1 > 0) { sfx_play_voice(g_sfx, g_vq[0].v1, 0.9f); g_vq_phase = 1; }
     else { sfx_play_voice(g_sfx, g_vq[0].v2, 0.9f); g_vq_phase = 2; }
 }
@@ -3540,7 +4066,7 @@ static void vq_drain(void)
 static void hud_message_v2(const char *m, int voice, int suffix)
 {
     char txt[96];
-    int pri, lim, k, n = 0, at, v1 = voice > 0 ? voice : 0, v2 = suffix > 0 ? suffix : 0;
+    int pri, lim, n = 0, at, v1 = voice > 0 ? voice : 0, v2 = suffix > 0 ? suffix : 0;
     size_t l = strlen(m);
     snprintf(txt, sizeof txt, "%s%s", m, l && m[l - 1] != '.' && (v1 || v2) ? "." : "");
     if (mw2_development_env("MW2_STATE_DUMP")) {   /* TEST hook (tests/sequences): the text as posted, " +N" the second voice */
@@ -3554,23 +4080,39 @@ static void hud_message_v2(const char *m, int voice, int suffix)
         return;
     }
     if (mw2_development_env("MW2_VOICE_TEXT")) hud_message_ex(txt, 0x712, 0x32);
-    if (v1 == 74 && !v2) {   /* Enemy power-up detected: play as the contact appears on radar. */
+    if (!msim_dos_int && v1 == 74 && !v2) {
+        /* The 3D cue plays as the contact appears on radar. DOS 0x2820f
+         * posts it through the normal cockpit queue (message 0x1a). */
         sfx_play_priority_voice(g_sfx, v1, 0.9f);
         g_sim.radio_busy = 1;
         return;
     }
     pri = v1 ? vq_rec(v1, 1) : -1;   /* +0x18 from the first voice's record (param -1) */
     lim = v1 ? vq_rec(v1, 2) : -1;
-    for (k = g_vq_phase ? 1 : 0, at = g_vq_n; k < g_vq_n; k++) {
-        if (v1 && g_vq[k].v1 == v1 && (g_vq[k].v2 == 0 || g_vq[k].v2 == v2) && (lim == -1 || lim <= ++n)) {
-            if (mw2_development_env("MW2_STATE_DUMP")) printf("VQDROP now=%d voice=%d suffix=%d\n", (int)g_sim.now, v1, v2);   /* TEST hook */
+    uint32_t order;
+    if (g_vq_n >= (int)(sizeof g_vq / sizeof g_vq[0])) return;
+    at = g_vq_phase ? 1 : 0;
+    if (msim_dos_int) {
+        if (dos_radio_full()) return;
+        if (!dos_radio_order(v1, v2, pri, &order)) {
+            if (mw2_development_env("MW2_STATE_DUMP")) printf("VQDROP now=%d voice=%d suffix=%d\n", (int)g_sim.now, v1, v2);
             return;
         }
-        if (g_vq[k].pri < pri) { at = k; break; }
+        while (at < g_vq_n && g_vq[at].order < order) at++;
+    } else {
+        for (; at < g_vq_n; at++) {
+            if (v1 && g_vq[at].v1 == v1 && (!g_vq[at].v2 || g_vq[at].v2 == v2) &&
+                (lim == -1 || lim <= ++n)) {
+                if (mw2_development_env("MW2_STATE_DUMP")) printf("VQDROP now=%d voice=%d suffix=%d\n", (int)g_sim.now, v1, v2);
+                return;
+            }
+            if (g_vq[at].pri < pri) break;
+        }
+        order = g_radio_post_order++;
     }
-    if (g_vq_n >= 16) return;
     memmove(g_vq + at + 1, g_vq + at, sizeof g_vq[0] * (size_t)(g_vq_n - at));
     g_vq[at].v1 = v1; g_vq[at].v2 = v2; g_vq[at].pri = pri;
+    g_vq[at].order = order;
     g_vq_n++;
     g_sim.radio_busy = 1;   /* posted inside a sim step (a kill): the mission's end waits for it this step too (0x1000a9b0) */
     vq_drain();   /* an empty queue starts it at once (0x10031150 -> 0x10031440) */
@@ -4335,7 +4877,7 @@ static void drop_screen_build(prj_archive *ma, const char *mission)
     rb_tex_filter(g_drop_tex, RB_LINEAR, RB_LINEAR);
     free(rgba);
 }
-static void screen_texture_quad(rb_tex tex, float x0, float y0, float x1, float y1, float level)
+static void screen_texture_quad(rb_tex tex, float x0, float y0, float x1, float y1, float level, rb_tex palette)
 {
     const float qv[4][4] = {{x0, y0, 0, 1}, {x1, y0, 1, 1}, {x0, y1, 0, 0}, {x1, y1, 1, 0}};
     static const int TRI[6] = {0, 1, 2, 2, 1, 3};
@@ -4348,6 +4890,8 @@ static void screen_texture_quad(rb_tex tex, float x0, float y0, float x1, float 
     u.u_textured = 1;
     rb_program(RB_PROG_HUD);
     rb_texture(0, tex);
+    rb_texture(1, palette);
+    u.u_indexed = palette != 0;
     rb_vertex(0, RB_STREAM, off);
     rb_uniforms(0, &u, sizeof u);
     rb_draw(0, 6);
@@ -4355,7 +4899,7 @@ static void screen_texture_quad(rb_tex tex, float x0, float y0, float x1, float 
 
 static void drop_screen_quad(rb_tex tex, float x0, float y0, float x1, float y1)
 {
-    screen_texture_quad(tex, x0, y0, x1, y1, g_drop_level);
+    screen_texture_quad(tex, x0, y0, x1, y1, g_drop_level, 0);
 }
 
 static void drop_screen_draw(SDL_Window *win, int state, unsigned elapsed)
@@ -4571,64 +5115,6 @@ static uint32_t wire_pixel(const float color[4])
     return pixel;
 }
 
-/* The DOS VFX line (0x53821), carrying a truncated 32-bit fraction from the original first endpoint. */
-static void wire_raster_line(int w, int h, int x0, int y0, int x1, int y1, uint32_t color)
-{
-    int dx = abs(x1 - x0), dy = abs(y1 - y0), steep = dy > dx;
-    int major = steep ? dy : dx, minor = steep ? dx : dy;
-    int start = steep ? y0 : x0, other = steep ? x0 : y0;
-    int limit = steep ? h : w, other_limit = steep ? w : h;
-    int direction = (steep ? y1 >= y0 : x1 >= x0) ? 1 : -1;
-    int other_direction = (steep ? x1 >= x0 : y1 >= y0) ? 1 : -1;
-    int first = direction > 0 ? -start : start - (limit - 1);
-    int last = direction > 0 ? (limit - 1) - start : start;
-    const uint64_t fraction = major ? ((uint64_t)minor << 32) / (uint64_t)major : 0;
-    if (first < 0) first = 0;
-    if (last > major) last = major;
-    for (int step = first; step <= last; step++) {
-        int a = start + direction * step;
-        int b = other + other_direction * (int)((0x80000000u + (uint64_t)step * fraction) >> 32);
-        if (b >= 0 && b < other_limit) {
-            int x = steep ? b : a, y = steep ? a : b;
-            g_wire_pixels[(size_t)y * (size_t)w + (size_t)x] = color;
-        }
-    }
-}
-
-/* The DOS flat fill steps each edge in 16.16 and covers both span endpoints. */
-static void wire_raster_face(int w, int h, const int *x, const int *y, int n, uint32_t color)
-{
-    int first = y[0], last = y[0];
-    for (int i = 1; i < n; i++) {
-        if (y[i] < first) first = y[i];
-        if (y[i] > last) last = y[i];
-    }
-    if (first < 0) first = 0;
-    if (last >= h) last = h - 1;
-    for (int row = first; row <= last; row++) {
-        int left = w, right = -1;
-        for (int i = 0; i < n; i++) {
-            int a = i, b = (i + 1) % n;
-            if (y[a] > y[b]) { int temp = a; a = b; b = temp; }
-            if (row < y[a] || row > y[b]) continue;
-            if (y[a] == y[b]) {
-                if (x[a] < left) left = x[a];
-                if (x[b] < left) left = x[b];
-                if (x[a] > right) right = x[a];
-                if (x[b] > right) right = x[b];
-            } else {
-                const int64_t step = ((int64_t)x[b] - x[a]) * 65536 / (y[b] - y[a]);
-                const int at = (int)(((int64_t)x[a] * 65536 + step * (row - y[a]) + 32768) >> 16);
-                if (at < left) left = at;
-                if (at > right) right = at;
-            }
-        }
-        if (left < 0) left = 0;
-        if (right >= w) right = w - 1;
-        for (int col = left; col <= right; col++) g_wire_pixels[(size_t)row * (size_t)w + (size_t)col] = color;
-    }
-}
-
 static int draw_dos_target_pixels(const wire_poly *polys, const int *order, int count,
                                   float bx, float by, float bw, float bh, const float col[4])
 {
@@ -4653,11 +5139,11 @@ static int draw_dos_target_pixels(const wire_poly *polys, const int *order, int 
             x[j] = (int)lrintf(fmaxf(-0x1p29f, fminf(0x1p29f, (p->xy[j * 2] - bx) / ux)));
             y[j] = (int)lrintf(fmaxf(-0x1p29f, fminf(0x1p29f, (p->xy[j * 2 + 1] - by) / uy)));
         }
-        if (p->n >= 3) wire_raster_face(w, h, x, y, p->n, bg);
+        if (p->n >= 3) dos_raster_face(g_wire_pixels, w, h, x, y, p->n, bg);
         if (p->lvl == 3) continue;
         for (int j = 0; j < p->n; j++) {
             int next = (j + 1) % p->n;
-            wire_raster_line(w, h, x[next], y[next], x[j], y[j], colors[p->lvl]);
+            dos_raster_line(g_wire_pixels, w, h, x[next], y[next], x[j], y[j], colors[p->lvl]);
         }
     }
     if (!g_wire_image.tex) {
@@ -4873,6 +5359,8 @@ static float g_dos_lite[6] = {0, 20000, 0, 72, 0, 0};
 static uint8_t g_dos_slotpal[20][768];
 static int     g_dos_slot_ok[20], g_dos_t0, g_dos_day, g_dos_group, g_dos_cycle_updates, g_dos_amp;
 static float   g_dos_band;
+static int     g_dos_fill_disabled, g_dos_history_valid;
+static uint8_t g_dos_display_palette[768];
 static uint8_t g_dos_from[768], g_dos_to[768], g_dos_cur[768];
 static int     g_dos_fade_steps, g_dos_fade_left, g_dos_flash_back_ticks;
 static uint8_t g_dos_flash_back_palette[768];
@@ -4883,7 +5371,7 @@ static struct {
     int32_t frame;
     int pending, steps, remaining;
 } g_dos_nuke_palette;
-static void dos_apply_palette(glr *r, const uint8_t *p6)
+static void dos_set_render_palette(glr *r, const uint8_t *p6)
 {
     r_target holder = {0};
     r_set_palette(&holder, p6, 768);
@@ -4906,6 +5394,24 @@ static void dos_exit_marker(uint8_t *rgb, unsigned index)
     rgb[2] = (uint8_t)(17 + (index * 97 % 32));
 }
 
+static void dos_apply_palette(glr *r, const uint8_t *p6)
+{
+    if (p6 != g_dos_display_palette) memcpy(g_dos_display_palette, p6, sizeof g_dos_display_palette);
+    if (!g_dos_indexed_frame) {
+        dos_set_render_palette(r, p6);
+        return;
+    }
+    uint8_t rgba[256][4];
+    for (unsigned i = 0; i < 256; ++i) {
+        for (unsigned channel = 0; channel < 3; ++channel) {
+            unsigned v = p6[i * 3 + channel] & 63u;
+            rgba[i][channel] = (uint8_t)((v << 2) | (v >> 4));
+        }
+        rgba[i][3] = 255;
+    }
+    rb_tex_image(g_dos_palette_texture, 256, 1, rgba, 0);
+}
+
 static void dos_exit_begin(glr *r)
 {
     /* One hidden frame identifies which VGA entries the viewport used, even
@@ -4913,7 +5419,8 @@ static void dos_exit_begin(glr *r)
     uint8_t markers[768];
     for (unsigned index = 0; index < 256; index++) {
         for (unsigned channel = 0; channel < 3; channel++)
-            g_exit_from[index * 3 + channel] = g_scene.palette[index][channel] >> 2;
+            g_exit_from[index * 3 + channel] = g_dos_indexed_frame ? g_dos_display_palette[index * 3 + channel]
+                                                                   : g_scene.palette[index][channel] >> 2;
         dos_exit_marker(markers + index * 3, index);
     }
     /* 0x28980 selects the red slot for a hostile-atmosphere ejection. */
@@ -4924,7 +5431,7 @@ static void dos_exit_begin(glr *r)
     g_exit_delta = g_exit_retraces = 0;
     g_exit_last_phase = -1;
     g_exit_state = DOS_EXIT_PROBE;
-    dos_apply_palette(r, markers);
+    if (!g_dos_indexed_frame) dos_set_render_palette(r, markers);
 }
 
 static void dos_exit_read_viewport(int w, int h)
@@ -4935,7 +5442,13 @@ static void dos_exit_read_viewport(int w, int h)
         rb_read_rgb(0, 0, w, h, pixels);
         for (size_t i = 0; i < count; i++) {
             const uint8_t *rgb = pixels + i * 3;
-            const unsigned index = (unsigned)(rgb[0] >> 4) | (rgb[1] & 0xf0u);
+            /* Decode the nearest nibble before checking the full marker.
+             * A sample rounded just below a multiple of 16 still belongs
+             * to the original index. */
+            const unsigned low = ((unsigned)rgb[0] + 6u) >> 4;
+            const unsigned high = ((unsigned)rgb[1] + 6u) >> 4;
+            if (low > 15 || high > 15) continue;
+            const unsigned index = low | (high << 4);
             uint8_t marker[3];
             dos_exit_marker(marker, index);
             /* Allow the rounding from 6-bit VGA expansion and RGB565 targets. */
@@ -5098,6 +5611,7 @@ static void dos_scene(glr *r, prj_archive *ma, const char *mission)
     int k, c, pal_id = -1, luma_id = 2;
     static uint8_t luma[4096];
     int have_luma = 0;
+    g_dos_fill_disabled = g_dos_history_valid = g_dos_indexed_frame = g_sat_history.valid = 0;
     g_sat_min_y = 0;
     g_sat_max_y = 20000;
     snprintf(name, sizeof name, "%.4sSCN1", mission);
@@ -5132,6 +5646,11 @@ static void dos_scene(glr *r, prj_archive *ma, const char *mission)
                     const int32_t min_y = (int32_t)(d[40] | d[41] << 8 | d[42] << 16 | (uint32_t)d[43] << 24);
                     if (max_y || min_y) { g_sat_min_y = min_y; g_sat_max_y = max_y; }
                     g_dos_day = (int32_t)(ch->data[12] | ch->data[13] << 8 | ch->data[14] << 16 | (uint32_t)ch->data[15] << 24);
+                    if (ch->size >= 68) {
+                        /* DOS 0x4e698 and 0x4e6aa test the PLNT sky and ground switches. */
+                        if (d[60] | d[61] | d[62] | d[63]) g_dos_fill_disabled |= 1;
+                        if (d[64] | d[65] | d[66] | d[67]) g_dos_fill_disabled |= 2;
+                    }
                     if (ch->size >= 72 && (ch->data[68] | ch->data[69] | ch->data[70] | ch->data[71])) band_off = 1;   /* the band switched off (BLON) */
                 }
                 else if (strcmp(ch->tag, "HRZM") == 0 && ch->size >= 8)
@@ -5178,6 +5697,7 @@ static void dos_scene(glr *r, prj_archive *ma, const char *mission)
     if (mw2_development_env("MW2_DEBUG_DOS")) fprintf(stderr, "dos: %d textures, band %.0f, day %d, t0 %d\n", g_scene.textures_loaded, (double)g_dos_band, g_dos_day, g_dos_t0);
     if (mw2_development_env("MW2_DEBUG_DOS")) { int s2, q; for (s2 = 0; s2 < 20; s2++) if (g_dos_slot_ok[s2]) { fprintf(stderr, "slot %d:", s2); for (q = 0; q < 256; q++) if (s2 != 17 || g_dos_slotpal[s2][q * 3] != 63 || g_dos_slotpal[s2][q * 3 + 1]) fprintf(stderr, " %02x=%d,%d,%d", q, g_dos_slotpal[s2][q * 3], g_dos_slotpal[s2][q * 3 + 1], g_dos_slotpal[s2][q * 3 + 2]); fprintf(stderr, "\n"); } }
     for (int i = 0; i < 768; i++) g_dos_cur[i] = g_scene.palette[i / 3][i % 3] >> 2;
+    memcpy(g_dos_display_palette, g_dos_cur, sizeof g_dos_display_palette);
     glr_set_dos(r, (const uint8_t (*)[3])g_scene.palette, have_luma ? luma : NULL);
 }
 
@@ -7469,6 +7989,63 @@ static void target_at_reticle(void)
     } else if (thing_targetable(b, NULL)) { g_tgt_sel = -1; g_tgt_thing = b; }
     g_tgt_any = 1;
 }
+typedef enum {
+    TARGET_NEXT, TARGET_PREVIOUS, TARGET_FRIEND, TARGET_NEAREST, TARGET_RETICLE, TARGET_RESET
+} target_action;
+
+static void select_target(target_action action)
+{
+    int old_unit = g_tgt_sel, old_thing = g_tgt_thing;
+    if (action != TARGET_RETICLE && action != TARGET_RESET) g_tgt_any = 0;
+    if (action == TARGET_RESET) {
+        g_tgt_sel = g_tgt_thing = g_nav_sel = -1;
+        return;
+    }
+    if (action == TARGET_RETICLE) {
+        target_at_reticle();
+        if (g_tgt_sel == old_unit && g_tgt_thing == old_thing) return;
+    } else if (action == TARGET_NEAREST) {
+        /* DOS 0x2acf0 starts at the first entry and retains the first exact tie.
+         * An empty search or a target beyond 1750 m leaves the selector alone. */
+        int candidates[512], count = target_walk(0, 1, candidates, 512);
+        int best = -1;
+        float closest = 1e30f;
+        for (int i = 0; i < count; i++) {
+            int index = candidates[i];
+            float distance = 1e30f;
+            if (index < g_actor_count) unit_targetable(index, 1, &distance);
+            else thing_targetable(index - g_actor_count, &distance);
+            if (distance < closest) {
+                closest = distance;
+                best = index;
+            }
+        }
+        if (best < 0 || closest > 175000.0f) return;
+        g_tgt_sel = best < g_actor_count ? best : -1;
+        g_tgt_thing = best < g_actor_count ? -1 : best - g_actor_count;
+    } else {
+        int index;
+        int found = target_walk(action == TARGET_PREVIOUS ? -1 : 1,
+                                action == TARGET_FRIEND ? 0 : -1, &index, 1);
+        g_tgt_sel = found && index < g_actor_count ? index : -1;
+        g_tgt_thing = found && index >= g_actor_count ? index - g_actor_count : -1;
+    }
+    g_nav_sel = -1;
+    /* A combat target disengages DOS autopilot (0x2a065, 0x2ab0f). */
+    if (msim_dos_int && g_autopilot && (g_tgt_sel >= 0 || g_tgt_thing >= 0)) {
+        g_autopilot = 0;
+        hud_message_v2("Autopilot disengaged.", 65, 84);
+    }
+}
+
+static void select_nav(int direction)
+{
+    if (g_sim.nav_count <= 0) return;
+    /* Even PREV selects the first waypoint when the selector is empty. */
+    g_nav_sel = nav_step(g_nav_sel, g_nav_sel >= 0 ? direction : 1);
+    g_tgt_sel = g_tgt_thing = -1;
+    g_tgt_any = 0;
+}
 /* ---- TEST ONLY (tests/sequences): held keys, a machine-readable state dump, timed screenshots, player hits ----
  * MW2_HOLD="t0-t1:key,..."  keys held between autopilot times t0 and t1 (names as MW2_KEYS, + shift+/ctrl+/alt+)
  * MW2_STATE_DUMP="1,2.5,..." or "/0.5"  print "STATE ..." lines at those autopilot times (or every 0.5 s), and at exit;
@@ -7692,6 +8269,12 @@ static void test_node_ok(const char *r)
     g_sim.logic.state[table][n] = MTBL_OK;
     g_sim.logic.ended[table][n] = g_sim.now;
 }
+static void test_radio(const char *r)
+{
+    char name[12], caption[52];
+    const int fields = sscanf(r, "%11[^|,]|%51[^,]", name, caption);
+    if (fields > 0) on_radio(NULL, name, fields == 2 ? caption : NULL);
+}
 static void test_place_player(const char *r)
 {
     int x, z;
@@ -7860,6 +8443,7 @@ static void test_frame(int w, int h)
     }
     test_timed("MW2_TEST_PHIT", &d_phit, test_phit);
     test_timed("MW2_TEST_NODE_OK", &d_node, test_node_ok);
+    { static int d_radio; test_timed("MW2_TEST_RADIO", &d_radio, test_radio); }
     { static int d_ahit; test_timed("MW2_TEST_AHIT", &d_ahit, test_ahit); }
     { static int d_shotseg; test_timed("MW2_TEST_SHOTSEG", &d_shotseg, test_shotseg); }
     { static int d_fireline; test_timed("MW2_TEST_FIRELINE", &d_fireline, test_fireline); }
@@ -8331,7 +8915,8 @@ static void classic_flight_cleanup(void)
     memset(&g_hs_navmk, 0, sizeof g_hs_navmk);
     memset(&g_hs_edge, 0, sizeof g_hs_edge);
 
-    g_drop_tex = g_frame_tgt = 0;
+    g_drop_tex = g_frame_tgt = g_dos_palette_texture = 0;
+    g_dos_indexed_frame = g_dos_history_valid = g_sat_history.valid = 0;
 #ifndef MW2_RB_GL12
     g_modern_scene = 0;
     g_modern_scene_w = g_modern_scene_h = 0;
@@ -8361,7 +8946,10 @@ static void classic_flight_reset(void)
     g_radar_ri[0] = g_radar_ri[1] = g_radar_ri[2] = 2;
     memset(g_nav_seen, 0, sizeof g_nav_seen);
     memset(g_msg_line, 0, sizeof g_msg_line);
-    g_radio_qn = g_radio_waiting = g_vq_n = g_vq_phase = 0;
+    g_radio_qn = g_radio_waiting = g_radio_pending = g_vq_n = g_vq_phase = 0;
+    g_radio_post_order = 0;
+    g_dos_radio_rejected_slots = g_dos_radio_flushed = 0;
+    g_dos_caption_at = -1;
     g_autopilot = g_ap_avoiding = g_reset_inputs = g_vision = g_dos_nav_stop = 0;
     g_ap_saved_thr = g_dos_pilot_throttle = 0;
     g_groups[0] = UINT32_MAX;
@@ -8935,67 +9523,17 @@ int main(int argc, char **argv)
                     set_weapon_group(g_sel_weapon, A("ADD_WEAPON_TO_GROUP_1") ? 0 : A("ADD_WEAPON_TO_GROUP_2") ? 1 : 2);
                 else if (g_world && g_sim_ok && (A("NEXT_TARGET") || A("PREV_TARGET") || A("RESET_TARGETTING") || A("TARGET_NEAREST_ENEMY") ||
                                                  A("TARGET_FRIENDLY") || A("TARGET_AT_RETICLE"))) {
-                    int best = -1, nxt = A("NEXT_TARGET");
-                    float bd = 1e30f;
-                    int had = g_tgt_sel * 65536 + g_tgt_thing;
-                    int reticle = A("TARGET_AT_RETICLE"), reset = A("RESET_TARGETTING");
                     if (!targeting_online()) continue;
-                    if (reticle) target_at_reticle();   /* keeps the target when nothing may be taken */
-                    else if (!reset) g_tgt_any = 0;   /* 0x1001cca0: the cycling keys clear DAT_1024c8b0 */
-                    if (reset) { g_tgt_sel = -1; g_tgt_thing = -1; }   /* 0x1001ce80: DAT_1024c8b0 left as it is */
-                    else if (reticle) {}
-                    else if (A("TARGET_NEAREST_ENEMY")) {
-                        /* 0x1001db60: walks 0x1001cca0 with 0x40008 (0x1001db40: units and things of alliance 1 -
-                         * 0x10019040 / 0x10019060 - by the 0x1001d050 / 0x1001d2d0 rules) one full round from the FIRST
-                         * entry (the first call with step 0, then +1; DOS 0x2acf0 the same), keeping the first nearest
-                         * (+0xc4, strict <); none, or the nearest beyond 1750 m (a 0x1000 thing): the old selector put
-                         * back - the target stays (DOSBox TNJ1SCN1: e with only the neutral Instructor and the resting
-                         * Timber Wolf: nothing; t, then e: still the Instructor). So e never cycles: every press takes
-                         * the nearest enemy, armed or not (DOSBox ORANSCN1 at Nav Alpha: e the Trainer Maddog / the
-                         * unarmed Training Firemoth, whichever is nearer at the press; t cycles Maddog, Kitfox,
-                         * Firemoth, Nova) */
-                        int wl[512], nw = target_walk(0, 1, wl, 512), k;
-                        int n2 = g_actor_count;
-                        for (k = 0; k < nw; k++) {
-                            float dd = 1e30f;
-                            if (wl[k] < n2) unit_targetable(wl[k], 1, &dd); else thing_targetable(wl[k] - n2, &dd);
-                            if (dd < bd) { bd = dd; best = wl[k]; }
-                        }
-                        if (best < 0 || bd > 175000.0f) had = -1;   /* the old selector stays: no change */
-                        else if (best < n2) { g_tgt_sel = best; g_tgt_thing = -1; }
-                        else { g_tgt_sel = -1; g_tgt_thing = best - n2; }
-                    } else {                                                          /* NEXT / PREV_TARGET, TARGET_FRIENDLY */
-                        /* 0x1001cca0 (t / r: +1 / -1 with flags 8; f: 0x1001db20(1), +1 with 0x20008 - the player's side
-                         * only, one step, not the nearest - DOSBox TNJ1SCN1: f with no friendly unit: nothing, the target
-                         * cleared): the first entry target_walk finds (units by unit_targetable, things by
-                         * thing_targetable); none may be taken: no target */
-                        int wl[1], fr = A("TARGET_FRIENDLY");
-                        int nw = target_walk(nxt || fr ? 1 : -1, fr ? 0 : -1, wl, 1), n2 = g_actor_count;
-                        g_tgt_sel = -1; g_tgt_thing = -1;
-                        if (nw > 0) { if (wl[0] < n2) g_tgt_sel = wl[0]; else g_tgt_thing = wl[0] - n2; }
-                    }
-                    /* one selector (+0xdc): a unit or thing taken - or none left by Ctrl+t / a cycle that found nothing -
-                     * replaces a selected nav point (q taking nothing and e finding nothing leave it) */
-                    int replace_nav = reticle ? g_tgt_sel * 65536 + g_tgt_thing != had : had != -1;
-                    if (reset || replace_nav) g_nav_sel = -1;
-                    /* DOS requests autopilot off when the combat selector takes a target
-                     * (0x2a065, 0x2ab0f). An empty cycle lets autopilot select a nav again. */
-                    if (msim_dos_int && g_autopilot && !reset && replace_nav &&
-                        (g_tgt_sel >= 0 || g_tgt_thing >= 0)) {
-                        g_autopilot = 0;
-                        hud_message_v2("Autopilot disengaged.", 65, 84);
-                    }
+                    target_action action = A("TARGET_AT_RETICLE") ? TARGET_RETICLE :
+                                           A("RESET_TARGETTING") ? TARGET_RESET :
+                                           A("TARGET_NEAREST_ENEMY") ? TARGET_NEAREST :
+                                           A("TARGET_FRIENDLY") ? TARGET_FRIEND :
+                                           A("NEXT_TARGET") ? TARGET_NEXT : TARGET_PREVIOUS;
+                    select_target(action);
                 }
-                else if (g_world && g_sim_ok && (A("NEXT_NAVPOINT") || A("PREV_NAVPOINT")) && g_sim.nav_count > 0) {
+                else if (g_world && g_sim_ok && (A("NEXT_NAVPOINT") || A("PREV_NAVPOINT"))) {
                     if (!targeting_online()) continue;
-                    /* nothing selected yet (the player's selector +0xdc = 0x1000 at the mission load, 0x100235e0
-                     * at 0x100237fe): 0x1001cca0 restarts at the first entry going forward whatever the key (step 1), so
-                     * NEXT and PREV both pick the first selectable nav point - Nav Alpha on TNJ1 (DOSBox: nothing in
-                     * the target viewer at the start, N -> "Nav Alpha 528m", N -> "Nav Beta"); the port had stepped on
-                     * from the nav the HUD shows (Alpha) to Beta */
-                    g_nav_sel = g_nav_sel >= 0 ? nav_step(g_nav_sel, A("PREV_NAVPOINT") ? -1 : 1) : nav_step(-1, 1);
-                    g_tgt_sel = -1; g_tgt_thing = -1;   /* the nav point shows in the target display (a selected target had hidden it) */
-                    g_tgt_any = 0;   /* 0x1001dac0 -> 0x1001cca0 */
+                    select_nav(A("PREV_NAVPOINT") ? -1 : 1);
                 }
                 else if (g_world && g_satmap && (A("RADAR_ZOOM_IN") || A("RADAR_ZOOM_OUT")))   /* 0x10004040 on mode 4: halve / double, wrapping */
                     g_sat_i = (g_sat_i + (A("RADAR_ZOOM_OUT") ? 4 : 1)) % 5;
@@ -9281,9 +9819,8 @@ int main(int argc, char **argv)
                 if (dt >= step) dt = dos_pending;
                 else dt = dos_pending + 1e-6f >= step ? step : 0.0f;
                 dos_pending -= dt;
-                if (g_satmap)
-                    sat_blend = view_dt < step && !test_frame_ticks ?
-                        fminf(1.0f, fmaxf(0.0f, dos_pending / step)) : -1.0f;
+                if (g_satmap && !test_frame_ticks && (!g_auto_on || g_auto_dt < step))
+                    sat_blend = view_dt < step ? fminf(1.0f, fmaxf(0.0f, dos_pending / step)) : 1.0f;
             }
             int32_t frame_ms = g_sim_ok && ((g_pl_ok && g_pilot) || g_patrol) ? sim_ms(dt) : 0;
             if (test_frame_ticks && g_sim_ok) {
@@ -9443,6 +9980,8 @@ int main(int argc, char **argv)
                      * of the mission; tests): the demand goes with it */
                     if (fabsf(g_pl.twist - g_twist_srv) > 1e-4f) g_twist_dem = g_pl.twist;
                     if (fabsf(g_pitch - g_pitch_srv) > 1e-4f) g_pitch_dem = g_pitch;
+                    const float previous_twist_demand = g_twist_dem;
+                    const float previous_pitch_demand = g_pitch_dem;
                     if (fabsf(g_twist_dem - pan_out) > 1e-4f) sp.val = g_twist_dem / 90.0f;   /* moved by something else */
                     if (fabsf(g_pitch_dem - tilt_out) > 1e-4f) st.val = -g_pitch_dem / 60.0f;
                     if (fabsf(fabsf(g_throttle) - thr_out) > 1e-6f) sth.val = 2.0f * fabsf(g_throttle) - 1.0f;
@@ -9510,8 +10049,10 @@ int main(int argc, char **argv)
                      * Keypad 5 eases it 13.8 -> 0 in ~0.7 s at 0.71 of the gap a 10.4-tick frame (1 - 10.4 / 36.2) */
                     {
                         if (msim_dos_int) {
-                            g_pl.twist = msim_dos_aim_servo(g_pl.twist, g_twist_dem, 36, dos_ticks);
-                            g_pitch = msim_dos_aim_servo(g_pitch, g_pitch_dem, 36, dos_ticks);
+                            /* DOS advances the servos in the movement pass. Its
+                             * controller stores this update's demands afterward. */
+                            g_pl.twist = msim_dos_aim_servo(g_pl.twist, offline ? 0.0f : previous_twist_demand, 36, dos_ticks);
+                            g_pitch = msim_dos_aim_servo(g_pitch, offline ? 0.0f : previous_pitch_demand, 36, dos_ticks);
                         } else {
                             g_pl.twist = msim_servo(g_pl.twist, g_twist_dem, 36.2f, dt * 182.0f);
                             g_pitch = msim_servo(g_pitch, g_pitch_dem, 36.2f, dt * 182.0f);
@@ -9531,7 +10072,7 @@ int main(int argc, char **argv)
                     static float still = 1.0f;
                     static unsigned char *loop_pcm;
                     static int loop_len, playing;
-                    int open = VIEW_IN_COCKPIT && fabsf(g_twist_dem - g_pl.twist) > 2.0f;
+                    int open = player_torso_motor_active();
                     if (!loop_pcm && g_ma) loop_len = sfx_decode(g_ma, 0x13c, &loop_pcm);
                     still = open ? 0 : still + dt;
                     if (g_sfx && loop_pcm && loop_len > 0) {
@@ -10145,7 +10686,7 @@ int main(int argc, char **argv)
                                                             "previous_target", "target_reticle", "target_friendly", "nearest_enemy",
                                                             "inspect_target", "advance_nav", "reset_target"};
                         static int was[16];
-                        int q, n2 = g_actor_count;
+                        int q;
                         for (q = 0; q < (int)(sizeof PRESS / sizeof PRESS[0]); q++) {
                             int now_on = H(PRESS[q]);
                             /* The DOS weapon controller ignores a new selection during power-up. */
@@ -10161,29 +10702,14 @@ int main(int argc, char **argv)
                                         break;
                                 case 1: group_next(); break;   /* weapon_cycle_group: as NEXT_WEAPON_GROUP */
                                 case 2: g_group_fire = !g_group_fire; hud_message_v2(g_group_fire ? "Group fire engaged." : "Chain fire engaged.", g_group_fire ? 19 : 18, 80); break;   /* as \ (0x100437d4) */
-                                case 3: case 4: {
-                                    int i2, qq, step = q == 3 ? 1 : n2 - 1;
-                                    for (i2 = 1; i2 <= n2; i2++) {
-                                        qq = ((g_tgt_sel < 0 ? (q == 3 ? -1 : 0) : g_tgt_sel) + step * i2 + n2 * 4) % n2;
-                                        if (g_sim.armed[qq] && !g_sim.units[qq].destroyed && !g_actors[qq].friendly) { g_tgt_sel = qq; break; }
-                                    }
-                                    break; }
-                                case 5: target_at_reticle(); break;   /* TARGET_AT_RETICLE (q) */
-                                case 6: case 7: {
-                                    int qq, best = -1;
-                                    float bd = 1e30f;
-                                    for (qq = 0; qq < n2; qq++) {
-                                        float ddx, ddz, dd;
-                                        if (!g_sim.armed[qq] || g_sim.units[qq].destroyed || g_actors[qq].friendly != (q == 6)) continue;
-                                        ddx = (float)g_actors[qq].mech.origin[0] - (float)g_pl.origin[0]; ddz = (float)g_actors[qq].mech.origin[2] - (float)g_pl.origin[2];
-                                        dd = ddx * ddx + ddz * ddz;
-                                        if (dd < bd) { bd = dd; best = qq; }
-                                    }
-                                    g_tgt_sel = best;
-                                    break; }
+                                case 3: select_target(TARGET_NEXT); break;
+                                case 4: select_target(TARGET_PREVIOUS); break;
+                                case 5: select_target(TARGET_RETICLE); break;
+                                case 6: select_target(TARGET_FRIEND); break;
+                                case 7: select_target(TARGET_NEAREST); break;
                                 case 8: inspect_now(); break;
-                                case 9: if (g_sim.nav_count > 0) g_nav_sel = nav_step(g_nav_sel, 1); break;   /* input +0x30, as N: from nothing the first (0x1001cca0) */
-                                case 10: g_tgt_sel = -1; break;
+                                case 9: select_nav(1); break;
+                                case 10: select_target(TARGET_RESET); break;
                                 }
                             }
                             was[q] = now_on;
@@ -10356,7 +10882,10 @@ int main(int argc, char **argv)
                 if (!msim_dos_int && !g_mm_depth && !g_paused) obj_sounds();    /* object sound tasks (TSK type 4) */
                 target_upkeep();   /* the sim drops destroyed targets (0x10016280 / 0x10046a90), HUD or not */
                 if (g_tex_kind == 3) dos_time_of_day(r, g_sim.now);   /* DOS: the time-of-day palette */
-                if (msim_dos_int && g_voice_off) on_radio(NULL, NULL, NULL);
+                if (msim_dos_int && !g_mm_depth && !g_paused && frame_ms > 0) {
+                    if (g_voice_off) on_radio(NULL, NULL, NULL);
+                    dos_radio_flush_after_result();
+                }
                 if (g_sim.ending && !g_end_announced) {
                     /* The 3D editions show the outcome text when speech is off.
                      * DOS takes its text directly from the radio queue. */
@@ -10371,6 +10900,8 @@ int main(int argc, char **argv)
                 g_sim.player_attacks = SDL_GetKeyboardState(NULL)[SDL_SCANCODE_F] != 0;
                 if (!g_mm_depth && !g_paused) msim_step(&g_sim, frame_ms);
             }
+            if (msim_dos_int && g_sim_ok && g_world && frame_ms > 0 && !g_mm_depth && !g_paused)
+                sfx_dos_update(g_sfx, msim_dos_frame_ticks(0, g_sim.now));
             if (g_pl_ok && g_pilot) {
                 /* camera: chase (behind and above the torso's facing) or cockpit */
                 float aim = (g_pl.heading + g_pl.twist) * 3.14159265f / 180.0f;
@@ -10738,6 +11269,7 @@ int main(int argc, char **argv)
                                 cp->moving = 0;
                                 if (msim_dos_int && g_tex_kind == 3) {
                                     const int detail = msim_dos_model_lod(cp, &camera);
+                                    g_mech.parts[q].dos_draw_object = detail;
                                     if (detail > 0) {
                                         cp->model.objects += detail;
                                         cp->model.object_count = 1;
@@ -10935,7 +11467,13 @@ int main(int argc, char **argv)
         g_win_lines = h; g_win_cols = w;
         music_poll();
         const int rgb565 = g_world && g_edition == PORTCFG_ED_RENDITION && w > 0 && h > 0 && rb_rgb565_available();
-        if (g_world && (g_render_w || rgb565 || cockpit_w != w || cockpit_samples > 1)) {
+        /* The live map scrolls by filtering its terrain texture. Filter real
+         * colours so an interpolated pixel cannot decode as a palette marker. */
+        int preserve_dos = g_tex_kind == 3 && g_dos_fill_disabled && !(g_satmap && sat_blend >= 0.0f);
+#ifdef MW2_RB_GL12
+        if (preserve_dos) preserve_dos = rb_gl12_indexed_available();
+#endif
+        if (g_world && (preserve_dos || g_render_w || rgb565 || cockpit_w != w || cockpit_samples > 1)) {
             /* DOS renders 320 x 200 directly. The 3D looks retain their point-sampled 640 x 480 picture.
              * The presenter stretches either 320 x 200 target to 4:3 for the VGA pixel aspect. */
             const int downsample_320 = g_render_w == 320 && g_tex_kind != 3;
@@ -10958,8 +11496,9 @@ int main(int argc, char **argv)
             }
             g_frame_320 = g_frame_320 && w >= 320 && h >= 200;
 #endif
-            if ((g_frame_320 || rgb565 || dw != w || dh != h || cockpit_samples > 1 ||
-                 (int64_t)w * 3 != (int64_t)h * 4) && lowres_target(dw, dh, rgb565, cockpit_samples) == 0) {
+            if (dw != g_lr_w || dh != g_lr_h) g_dos_history_valid = 0;
+            if ((preserve_dos || g_frame_320 || rgb565 || dw != w || dh != h || cockpit_samples > 1 ||
+                 (int64_t)w * 3 != (int64_t)h * 4) && lowres_target(dw, dh, rgb565, cockpit_samples, preserve_dos) == 0) {
                 g_frame_ultrawide_cockpit = cockpit_w != w;
                 w = dw; h = dh;
                 rb_target(g_lr_fbo[0]);
@@ -10972,6 +11511,37 @@ int main(int argc, char **argv)
             }
             g_frame_320 = g_frame_320 && g_frame_tgt && (!downsample_320 || g_lr_fbo[1]);
         }
+        const int use_dos_history = g_frame_tgt && g_lr_indexed;
+        if (use_dos_history != g_dos_indexed_frame) {
+            g_dos_indexed_frame = use_dos_history;
+            g_dos_history_valid = 0;
+            if (use_dos_history) {
+                if (!g_dos_palette_texture) g_dos_palette_texture = rb_tex_new();
+                rb_tex_filter(g_dos_palette_texture, RB_NEAREST, RB_NEAREST);
+                uint8_t markers[768];
+                for (unsigned i = 0; i < 256; ++i) dos_exit_marker(markers + 3 * i, i);
+                dos_set_render_palette(r, markers);
+            }
+            if (g_tex_kind == 3) dos_apply_palette(r, g_dos_display_palette);
+        }
+        if (use_dos_history && !g_dos_history_valid) {
+            rb_viewport(0, 0, w, h);
+            rb_scissor(0, 0, 0, 0, 0);
+            if (!g_satmap && g_sat_history.valid && g_hud && g_sim_ok) {
+                /* Seed the cockpit with the previous map's indexed raster.
+                 * The live map interpolates RGB for display between updates. */
+                rb_clear(HP(0xef), 1, 1);
+                HUD_BEGIN(g_hud, w, h);
+                sat_draw(w, h, g_sat_history.radar_layout, -1.0f, &g_sat_history);
+                hud_end(g_hud);
+            } else {
+                /* The loading fade leaves a black picture for the first viewport. */
+                static const float black[4] = {0, 0, 69.0f / 255.0f, 1}; /* palette marker 0 */
+                rb_clear(black, 1, 1);
+            }
+            g_dos_history_valid = 1;
+        }
+        if (!g_satmap) g_sat_history.valid = 0;
 #ifndef MW2_RB_GL12
         if (cockpit_samples > 1 && g_frame_tgt && !g_satmap) supersample = modern_scene_target(w, h);
 #endif
@@ -11430,6 +12000,7 @@ int main(int argc, char **argv)
         v.notex_world = g_notex_world; v.notex_actors = g_notex_actors;
         v.far_cull = g_world ? scene_far_clip() : 0.0f;
         v.extended_view = g_world && g_edition == PORTCFG_ED_MODERN;
+        v.dos_fill_disabled = g_dos_indexed_frame ? g_dos_fill_disabled : 0;
         v.dos_sky_smooth = g_exit_state == DOS_EXIT_PROBE ? 0 : g_dos_sky_smooth;
         /* the ATi look's affine polygons follow COMBAT VARIABLES DISPLAY DETAIL (ATi 0x10066570: high -> 0x1018a84c = 0,
          * types 5 / 9 / 11 perspective-correct; low -> 1, every textured polygon affine) */
@@ -11472,7 +12043,7 @@ int main(int argc, char **argv)
             rb_depth_test(0);
             rb_blend(RB_BLEND_OFF);
             rb_tex_filter(supersample, RB_LINEAR, RB_LINEAR);
-            screen_texture_quad(supersample, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f);
+            screen_texture_quad(supersample, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 0);
             rb_depth_test(1);
         } else glr_draw(r, &v, w, h);
         perf_mark(1);
@@ -11533,7 +12104,7 @@ int main(int argc, char **argv)
         if (draw_satellite) {
             /* The map is the main picture. Draw it before the camera insets. */
             HUD_BEGIN(g_hud, w, h);
-            sat_draw(w, h, g_layout_n > 0, sat_blend);
+            sat_draw(w, h, g_layout_n > 0, sat_blend, NULL);
             hud_end(g_hud);
         }
         int wcam = -1;   /* F9 weapon camera: the followed missile in flight */
@@ -12071,7 +12642,7 @@ int main(int argc, char **argv)
                 const int rcx = rw.x0 + ((rw.x1 - rw.x0 + 1) >> 1), rcy = rw.y0 + ((rw.y1 - rw.y0 + 1) >> 1), rr = (rw.x1 - rw.x0 + 1) / 2 - 1;
                 if (pxr) { cx = (float)rcx * rw.ux; cy = (float)rcy * rw.uy; rad = (float)rr * rw.ux; }
                 float px = cx, py = cy, cone = atanf(1.0f / (g_zoom > 1 ? g_zoom : 1.0f)), tw = (g_pl.twist + (g_satmap ? g_pl.heading : 0.0f)) * 3.14159265f / 180.0f;   /* +-45 deg, narrowed by the zoom (DOS); north-up map: heading + twist */
-                if (g_satmap && g_tex_kind != 3) sat_readouts();
+                if (g_satmap && g_tex_kind != 3) sat_readouts(g_sat_i, g_pl.heading + g_pl.twist);
                 if (!pxr && !g_satmap) hud_circle(g_hud, cx, cy, rad, 1.5f, HP(2));   /* colour 2 while powering up too: it had a
                                                                     * brighter yellow of its own until the mech came up
                                                                     * (user report, 1.1.37; DOSBox YELLSCN1: 190,146,0 all through) */   /* (pxr: the circle and label after the blips) */

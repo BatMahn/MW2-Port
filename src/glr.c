@@ -726,9 +726,14 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
             const int iron_piston_dome = r->dos && li == GLR_SKY &&
                                         strcmp(part->rec, "BLONARE1") == 0 &&
                                         strcmp(part->model_name, "TL1MARDM") == 0;
-            const int training_window = li != GLR_ACTORS &&
+            /* Keep the authored window geometry when using DOS face sorting. */
+            const int training_window = !dos_faces && li != GLR_ACTORS &&
                                         (strcmp(part->rec, "TRNJAREA") == 0 || strcmp(part->rec, "TRNWAREA") == 0) &&
                                         (strcmp(part->model_name, "S_BWINDC") == 0 || strcmp(part->model_name, "S_BWINDD") == 0);
+            const int training_outer_window = !dos_faces && li != GLR_ACTORS &&
+                                              (strcmp(part->model_name, "S_BWINDA") == 0 || strcmp(part->model_name, "S_BWINDB") == 0) &&
+                                              (strncmp(part->rec, "TRNJARE", 7) == 0 || strncmp(part->rec, "TRNWARE", 7) == 0) &&
+                                              part->rec[7] >= '6' && part->rec[7] <= '9';
             /* image enhancement, mode 0 (engine 0x1002a4b0, enhancement branch): by the object's type word (OBJ +44 ->
              * object +2) - 0x200 colour 7 (blue), 0x400 0xb (red), 0x100 by its class nibble (0 blue, 1-11 3 yellow, 12+
              * red), others the layer's (world 8, dark red); an active building blue (DOS capture) */
@@ -743,7 +748,16 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
             if (li != GLR_ACTORS && li != scene_layer(r, part, sky)) continue;
             if (part->hidden || part->moving || part->facing || !o) continue;   /* moving: a path-carried world part, facing: a fire /
                                                                                  * smoke card - both drawn on the actor layer */
-            dos_matrix cockpit_pose;
+            dos_matrix cockpit_pose, scenery_yaw;
+            const int fixed_scenery_yaw = pass == 1 && r->dos && !part->has_rot && part->node < 0 &&
+                                          !model->extended && part->yaw != 0.0f;
+            if (fixed_scenery_yaw) {
+                const int32_t yaw = (int32_t)llround((double)part->yaw * 65536.0);
+                scenery_yaw = dos_matrix_rotation(0, yaw, 0);
+                scenery_yaw.p[0] = part->pos[0];
+                scenery_yaw.p[1] = world_y;
+                scenery_yaw.p[2] = part->pos[2];
+            }
             const int fixed_cockpit = r->dos && part->dos_pit && part->has_dos_rot && !model->extended;
             if (pass == 1 && fixed_cockpit) {
                 memcpy(cockpit_pose.r, part->dos_rot, sizeof cockpit_pose.r);
@@ -1040,9 +1054,10 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                 face[0] = e1[1] * e2[2] - e1[2] * e2[1];
                 face[1] = e1[2] * e2[0] - e1[0] * e2[2];
                 face[2] = e1[0] * e2[1] - e1[1] * e2[0];
-                if (training_window || (batch < GLR_SLOTS && (q->color & 0xff) == GLR_SLOT_INSIGNIA)) {
+                if (training_window || training_outer_window || (batch < GLR_SLOTS && (q->color & 0xff) == GLR_SLOT_INSIGNIA)) {
                     /* Lift decals with recessed geometry clear of their surfaces for depth-buffered draws. */
-                    float offset = training_window ? 4.0f : 0.0f;
+                    /* One outer facade is about 46 cm in front of its window. */
+                    float offset = training_outer_window ? 60.0f : training_window ? 4.0f : 0.0f;
                     if (strcmp(part->model_name, "V_BDROPX") == 0) offset = 325.0f;
                     else if (strcmp(part->model_name, "DW1DECLR") == 0) offset = 12.0f;
                     if (offset > 0.0f) {
@@ -1054,6 +1069,8 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                         }
                     }
                 }
+                /* Rotating collinear edges in float can create a spurious normal. */
+                const int degenerate = face[0] == 0.0f && face[1] == 0.0f && face[2] == 0.0f;
                 const float cockpit_cross[3] = {face[0], face[1], -face[2]};
                 int wface = 0;   /* face[] already in world (game) coordinates */
                 if (r->dos && !model->extended && part->has_rot) {
@@ -1254,6 +1271,16 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                             f[0] = rx + (float)part->pos[0];
                             f[1] = vy + (float)world_y + ground_lift;
                             f[2] = -(rz + (float)part->pos[2]);
+                            if (fixed_scenery_yaw && decal_offset[0] == 0.0f &&
+                                decal_offset[1] == 0.0f && decal_offset[2] == 0.0f) {
+                                /* Match DOS's rounded model-to-world transform before projection. */
+                                const int32_t local[3] = {(int32_t)vx, (int32_t)vy, (int32_t)vz};
+                                int32_t placed[3];
+                                dos_matrix_point(&scenery_yaw, local, placed);
+                                f[0] = (float)placed[0];
+                                f[1] = (float)placed[1];
+                                f[2] = (float)-placed[2];
+                            }
                             f[3] = cy * nx + sy * nz;
                             f[4] = ny;
                             f[5] = -(-sy * nx + cy * nz);
@@ -1327,8 +1354,8 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                              * clipped polygon coverage on both backends. */
                             f[11] = monorail ? 0.0f :
                                     (float)(pfirst + 1) * (interpolate_dos ? -1.0f : 1.0f);
-                            /* The dome's first three faces are its roof.
-                             * Tag the boundary's selector for screen-aligned dither. */
+                            /* The dome's first three faces are its roof. Preserve fractional shade at
+                             * the boundaries and use screen-aligned dither in the interpolation fallback. */
                             if (iron_piston_dome && k >= 3)
                                 f[11] += interpolate_dos ? -0.25f : 0.25f;
                         }
@@ -1375,7 +1402,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                     dos_record_face(entry, part, pi, k, q->n, (int)pfirst,
                                     (part->dos_draw_flags & 1u) | dos_depth_mode);
                     memcpy(entry->normal, first + 3, sizeof entry->normal);
-                    if (!model->extended && face[0] == 0.0f && face[1] == 0.0f && face[2] == 0.0f)
+                    if (!model->extended && degenerate)
                         dos_fallback_normal(part, entry->normal);
                     memcpy(entry->sphere, psph, sizeof entry->sphere);
                     for (j = 0; j < q->n; j++) {
@@ -2850,7 +2877,7 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
     if (v->clip[2] > 0 && v->clip[3] > 0) rb_scissor(1, v->clip[0], v->clip[1], v->clip[2], v->clip[3]);
     {
         const float black[4] = {0, 0, 0, 1}, sky[4] = {v->sky_color[0], v->sky_color[1], v->sky_color[2], 1};
-        rb_clear(v->wire || v->solo ? black : sky, 1, 1);
+        rb_clear(v->wire || v->solo ? black : sky, !r->dos || v->wire || v->solo || !v->dos_fill_disabled, 1);
     }
     rb_depth_test(1);
     rb_depth_write(1);
@@ -3009,6 +3036,7 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
                 r->F.u_hz_band = bands > 0 ? (float)((14 << 16) / bands) : 0.0f;
                 r->D.u_horizon = 2;
             }
+            r->D.u_horizon |= v->dos_fill_disabled << 2;
             rb_depth_test(0); rb_depth_write(0);
             glr_draw_arrays(r, 42, 6);
             rb_depth_write(1); rb_depth_test(1);

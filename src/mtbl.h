@@ -90,7 +90,7 @@ const char *mtbl_kind_name(uint32_t kind);
 /* ---- interpreter (runs the tables the way the engine's runtime does) ---- */
 
 #define MTBL_MAX_TABLES 64
-enum { MTBL_WAITING = 0, MTBL_ACTIVE = 3, MTBL_OK = 5, MTBL_FAILED = 6 };
+enum { MTBL_WAITING = 0, MTBL_ACTIVE = 3, MTBL_OK = 5, MTBL_FAILED = 6, MTBL_PARTIAL_LOSS = 8 };
 
 typedef struct {
     void *user;

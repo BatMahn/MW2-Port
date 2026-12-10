@@ -46,6 +46,27 @@ static GLuint g_fogtab, g_fogramp, g_ramp;   /* 1D textures: the PowerVR fog tab
 static float g_fogrgb[3] = {-1, -1, -1};
 static int g_fogn = 2048;
 static int g_bigwarn;
+#ifndef MW2_CLASSIC_MAC
+static PFNGLGENFRAMEBUFFERSEXTPROC fbo_gen;
+static PFNGLBINDFRAMEBUFFEREXTPROC fbo_bind;
+static PFNGLDELETEFRAMEBUFFERSEXTPROC fbo_delete;
+static PFNGLCHECKFRAMEBUFFERSTATUSEXTPROC fbo_check;
+static PFNGLFRAMEBUFFERTEXTURE2DEXTPROC fbo_attach_tex;
+static PFNGLGENRENDERBUFFERSEXTPROC fbo_gen_rb;
+static PFNGLBINDRENDERBUFFEREXTPROC fbo_bind_rb;
+static PFNGLRENDERBUFFERSTORAGEEXTPROC fbo_storage;
+static PFNGLFRAMEBUFFERRENDERBUFFEREXTPROC fbo_attach_rb;
+static PFNGLDELETERENDERBUFFERSEXTPROC fbo_delete_rb;
+static int fbo_active;
+static GLuint bound_fbo;
+
+
+static GLuint indexed_program;
+static int indexed_program_attempted;
+static PFNGLUSEPROGRAMPROC use_indexed_program;
+static PFNGLDELETEPROGRAMPROC delete_indexed_program;
+static int init_indexed_program(void);
+#endif
 
 static void *grow(void *p, int *cap, int need, size_t elem)
 {
@@ -258,6 +279,22 @@ int rb_init(SDL_Window *win, int pref, int samples, char *err, size_t errn)
         }
 #endif
     }
+#ifndef MW2_CLASSIC_MAC
+    if (has_ext(ext, "GL_EXT_framebuffer_object")) {
+        fbo_gen = (PFNGLGENFRAMEBUFFERSEXTPROC)SDL_GL_GetProcAddress("glGenFramebuffersEXT");
+        fbo_bind = (PFNGLBINDFRAMEBUFFEREXTPROC)SDL_GL_GetProcAddress("glBindFramebufferEXT");
+        fbo_delete = (PFNGLDELETEFRAMEBUFFERSEXTPROC)SDL_GL_GetProcAddress("glDeleteFramebuffersEXT");
+        fbo_check = (PFNGLCHECKFRAMEBUFFERSTATUSEXTPROC)SDL_GL_GetProcAddress("glCheckFramebufferStatusEXT");
+        fbo_attach_tex = (PFNGLFRAMEBUFFERTEXTURE2DEXTPROC)SDL_GL_GetProcAddress("glFramebufferTexture2DEXT");
+        fbo_gen_rb = (PFNGLGENRENDERBUFFERSEXTPROC)SDL_GL_GetProcAddress("glGenRenderbuffersEXT");
+        fbo_bind_rb = (PFNGLBINDRENDERBUFFEREXTPROC)SDL_GL_GetProcAddress("glBindRenderbufferEXT");
+        fbo_storage = (PFNGLRENDERBUFFERSTORAGEEXTPROC)SDL_GL_GetProcAddress("glRenderbufferStorageEXT");
+        fbo_attach_rb = (PFNGLFRAMEBUFFERRENDERBUFFEREXTPROC)SDL_GL_GetProcAddress("glFramebufferRenderbufferEXT");
+        fbo_delete_rb = (PFNGLDELETERENDERBUFFERSEXTPROC)SDL_GL_GetProcAddress("glDeleteRenderbuffersEXT");
+        fbo_active = fbo_gen && fbo_bind && fbo_delete && fbo_check && fbo_attach_tex &&
+                     fbo_gen_rb && fbo_bind_rb && fbo_storage && fbo_attach_rb && fbo_delete_rb;
+    }
+#endif
     g12_trace = mw2_development_env("MW2_GL12_TRACE") != NULL;
     g12_nofog = mw2_development_env("MW2_GL12_NOFOG") != NULL;
 #ifdef MW2_CLASSIC_MAC
@@ -329,6 +366,12 @@ void rb_quit(void)
     if (g_fogramp) glDeleteTextures(1, &g_fogramp);
     if (g_ramp) glDeleteTextures(1, &g_ramp);
     g_fogtab = g_fogramp = g_ramp = 0;
+#ifndef MW2_CLASSIC_MAC
+    if (indexed_program) delete_indexed_program(indexed_program);
+    indexed_program = bound_fbo = 0;
+    indexed_program_attempted = 0;
+    fbo_active = 0;
+#endif
     SDL_GL_DestroyContext(g_ctx);
     g_ctx = NULL;
     if (g_own_win) SDL_DestroyWindow(g_own_win);
@@ -358,6 +401,16 @@ void rb_tex_delete(rb_tex h)
     gl12_tex *t = gl12_T(h);
     if (!t) return;
     gl12_flush();
+#ifndef MW2_CLASSIC_MAC
+    if (t->framebuffer) {
+        if (bound_fbo == t->framebuffer) {
+            fbo_bind(GL_FRAMEBUFFER_EXT, 0);
+            bound_fbo = 0;
+        }
+        fbo_delete(1, &t->framebuffer);
+        if (t->depth_buffer) fbo_delete_rb(1, &t->depth_buffer);
+    }
+#endif
     var_free(t->vars); var_free(t->store);
     free(t->rgba);
     if (g_res == h) g_res = 0;
@@ -885,6 +938,50 @@ static void store_make(gl12_tex *t)
     if (MW2_DEVELOPMENT_LOGS && g12_trace) fprintf(stderr, "gl12: target %d x %d kept in %d x %d tile(s) of %d x %d\n", t->w, t->h, cnt[0], cnt[1], P[0], P[1]);
 }
 
+#ifndef MW2_CLASSIC_MAC
+static int make_fbo(gl12_tex *t)
+{
+    if (!fbo_active || !g12_npot || t->w > g12_maxtex || t->h > g12_maxtex) return 0;
+    gl12_var *store = calloc(1, sizeof *store);
+    if (!store) return 0;
+    gl12_tile *tile = calloc(1, sizeof *tile);
+    if (!tile) { free(store); return 0; }
+    store->ntx = store->nty = 1;
+    store->tiled = 1;
+    store->t = tile;
+    tile->w = tile->pw = t->w;
+    tile->h = tile->ph = t->h;
+    tile->levels = 1;
+    tile->min = tile->mag = tile->ws = tile->wt = tile->base = -1;
+    glGenTextures(1, &tile->id);
+    bind2d(0, tile->id);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, t->w, t->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    tile_params(tile, RB_NEAREST, RB_NEAREST, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE, -1);
+    fbo_gen(1, &t->framebuffer);
+    fbo_bind(GL_FRAMEBUFFER_EXT, t->framebuffer);
+    fbo_attach_tex(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, GL_TEXTURE_2D, tile->id, 0);
+    if (t->depth) {
+        fbo_gen_rb(1, &t->depth_buffer);
+        fbo_bind_rb(GL_RENDERBUFFER_EXT, t->depth_buffer);
+        fbo_storage(GL_RENDERBUFFER_EXT, GL_DEPTH_COMPONENT24, t->w, t->h);
+        fbo_attach_rb(GL_FRAMEBUFFER_EXT, GL_DEPTH_ATTACHMENT_EXT, GL_RENDERBUFFER_EXT, t->depth_buffer);
+    }
+    const int ok = fbo_check(GL_FRAMEBUFFER_EXT) == GL_FRAMEBUFFER_COMPLETE_EXT;
+    fbo_bind(GL_FRAMEBUFFER_EXT, bound_fbo);
+    if (!ok) {
+        fbo_delete(1, &t->framebuffer);
+        if (t->depth_buffer) fbo_delete_rb(1, &t->depth_buffer);
+        t->framebuffer = t->depth_buffer = 0;
+        var_free(store);
+        return 0;
+    }
+    t->store = store;
+    t->valid = 1;
+    return 1;
+}
+
+#endif
+
 /* copy the back buffer's picture of t (its 0,0 .. w,h) into its store; the borders take the edge pixels (clamp) */
 static void store_save(gl12_tex *t)
 {
@@ -940,7 +1037,16 @@ static void store_load(gl12_tex *t)
 static void resident(rb_tex h)
 {
     gl12_tex *t = gl12_T(h);
-    if (g_res == h || !t) return;
+    if (!t) return;
+#ifndef MW2_CLASSIC_MAC
+    if (t->framebuffer != bound_fbo) {
+        gl12_flush();
+        fbo_bind(GL_FRAMEBUFFER_EXT, t->framebuffer);
+        bound_fbo = t->framebuffer;
+    }
+    if (bound_fbo) return;
+#endif
+    if (g_res == h) return;
     gl12_flush();
     if (g_res && g_dirty && gl12_T(g_res)) store_save(&g12_tex[g_res]);
     g_res = h;
@@ -959,6 +1065,28 @@ rb_tex rb_target_new(int w, int h, int depth)
     t->w = w; t->h = h; t->target = 1; t->depth = depth;
     t->min = t->mag = RB_NEAREST; t->ws = t->wt = RB_CLAMP_TO_EDGE;
     return k;
+}
+
+int rb_gl12_indexed_available(void)
+{
+#ifndef MW2_CLASSIC_MAC
+    return fbo_active && g12_npot && g12_units >= 2 && init_indexed_program();
+#else
+    return 0;
+#endif
+}
+
+rb_tex rb_gl12_indexed_target(int w, int h)
+{
+#ifndef MW2_CLASSIC_MAC
+    if (!rb_gl12_indexed_available()) return 0;
+    const rb_tex handle = rb_target_new(w, h, 1);
+    if (make_fbo(gl12_T(handle))) return handle;
+    rb_tex_delete(handle);
+#else
+    (void)w; (void)h;
+#endif
+    return 0;
 }
 
 /* Compatibility targets share the drawable's colour precision. */
@@ -997,6 +1125,9 @@ static gl12_tex *draw_target(void)
 {
     gl12_tex *t = cur_target();
     resident(G.target);
+#ifndef MW2_CLASSIC_MAC
+    if (bound_fbo) return t;
+#endif
     g_dirty = 1;
     return t;
 }
@@ -1372,7 +1503,11 @@ void rb_blit(rb_tex src, int sx0, int sy0, int sx1, int sy1, rb_tex dst, int dx0
     d = gl12_T(dst);
     if (!s || !d || sx1 <= sx0 || sy1 <= sy0 || dx1 <= dx0 || dy1 <= dy0) return;
     gl12_flush();
-    if (g_res == src && g_dirty) { store_save(s); g_dirty = 0; }
+    if (g_res == src && g_dirty) {
+        resident(src);
+        store_save(s);
+        g_dirty = 0;
+    }
     if (!s->store || !s->valid) return;
     rt = G.target;
     G.target = dst;
@@ -1397,6 +1532,18 @@ void rb_blit(rb_tex src, int sx0, int sy0, int sx1, int sy1, rb_tex dst, int dx0
      * 480 -> 200: every fifth row) takes the texel left of / below it, as the SDL_GPU backend's blit does (measured on
      * Mesa's lavapipe, scratch test: columns 0 2 4 ..., rows from the bottom 1 3 5 8 10 ...) - a small bias keeps the
      * interpolated coordinate there */
+#ifndef MW2_CLASSIC_MAC
+    if (s->framebuffer) {
+        gl12_tile *tile = s->store->t;
+        k.tile_tex = tile->id;
+        k.tile_min = k.tile_mag = linear ? RB_LINEAR : RB_NEAREST;
+        for (i = 0; i < 6; ++i) {
+            q[i].t0[0] /= (float)s->w;
+            q[i].t0[1] /= (float)s->h;
+        }
+        gl12_batch(&k, q, 6);
+    } else
+#endif
     tiled_draw(&k, s->store, s->w, s->h, 0, 0, q, 6, linear ? 0.0f : -1.0f / 1024.0f, linear ? 0.0f : -1.0f / 1024.0f);
     gl12_flush();
     G.target = rt;
@@ -1433,4 +1580,103 @@ void rb_draw(int first, int count)
     draw_target();
     if (G.prog == RB_PROG_HUD) gl12_hud_draw(first, count);
     else gl12_world_draw(first, count);
+}
+
+
+#ifndef MW2_CLASSIC_MAC
+/* The optional GL 2 presentation pass never reads the indexed viewport back. */
+static int init_indexed_program(void)
+{
+    if (indexed_program_attempted) return indexed_program != 0;
+    indexed_program_attempted = 1;
+    PFNGLCREATESHADERPROC create_shader = (PFNGLCREATESHADERPROC)SDL_GL_GetProcAddress("glCreateShader");
+    PFNGLSHADERSOURCEPROC shader_source = (PFNGLSHADERSOURCEPROC)SDL_GL_GetProcAddress("glShaderSource");
+    PFNGLCOMPILESHADERPROC compile_shader = (PFNGLCOMPILESHADERPROC)SDL_GL_GetProcAddress("glCompileShader");
+    PFNGLGETSHADERIVPROC shader_status = (PFNGLGETSHADERIVPROC)SDL_GL_GetProcAddress("glGetShaderiv");
+    PFNGLDELETESHADERPROC delete_shader = (PFNGLDELETESHADERPROC)SDL_GL_GetProcAddress("glDeleteShader");
+    PFNGLCREATEPROGRAMPROC create_program = (PFNGLCREATEPROGRAMPROC)SDL_GL_GetProcAddress("glCreateProgram");
+    PFNGLATTACHSHADERPROC attach_shader = (PFNGLATTACHSHADERPROC)SDL_GL_GetProcAddress("glAttachShader");
+    PFNGLLINKPROGRAMPROC link_program = (PFNGLLINKPROGRAMPROC)SDL_GL_GetProcAddress("glLinkProgram");
+    PFNGLGETPROGRAMIVPROC program_status = (PFNGLGETPROGRAMIVPROC)SDL_GL_GetProcAddress("glGetProgramiv");
+    delete_indexed_program = (PFNGLDELETEPROGRAMPROC)SDL_GL_GetProcAddress("glDeleteProgram");
+    PFNGLGETUNIFORMLOCATIONPROC uniform_location = (PFNGLGETUNIFORMLOCATIONPROC)SDL_GL_GetProcAddress("glGetUniformLocation");
+    PFNGLUNIFORM1IPROC uniform_int = (PFNGLUNIFORM1IPROC)SDL_GL_GetProcAddress("glUniform1i");
+    use_indexed_program = (PFNGLUSEPROGRAMPROC)SDL_GL_GetProcAddress("glUseProgram");
+    if (!create_shader || !shader_source || !compile_shader || !shader_status || !delete_shader ||
+        !create_program || !attach_shader || !link_program || !program_status || !delete_indexed_program ||
+        !uniform_location || !uniform_int || !use_indexed_program) return 0;
+    const char *vs =
+        "#version 120\n"
+        "void main() { gl_Position = gl_Vertex; gl_TexCoord[0] = gl_MultiTexCoord0; }";
+    const char *fs =
+        "#version 120\n"
+        "uniform sampler2D frame; uniform sampler2D palette;"
+        "void main() {"
+        "  vec3 src = texture2D(frame, gl_TexCoord[0].xy).rgb;"
+        "  vec3 code = floor(src * 255.0 + 0.5);"
+        "  float hi = floor((code.g + 6.0) / 16.0), lo = floor((code.r + 6.0) / 16.0);"
+        "  float idx = hi * 16.0 + lo;"
+        "  float r = lo * 16.0 + floor(lo / 4.0);"
+        "  float g = hi * 16.0 + floor(hi / 4.0);"
+        "  float b = 17.0 + mod(idx * 97.0, 32.0);"
+        "  vec3 marker = vec3(r, g, 4.0 * b + floor(b / 16.0));"
+        "  if (hi < 16.0 && lo < 16.0 && all(lessThanEqual(abs(code - marker), vec3(4.0)))) src = texture2D(palette, vec2((idx + 0.5) / 256.0, 0.5)).rgb;"
+        "  gl_FragColor = vec4(src, 1.0);"
+        "}";
+    const GLuint v = create_shader(GL_VERTEX_SHADER), f = create_shader(GL_FRAGMENT_SHADER);
+    GLint vok, fok, linked = GL_FALSE;
+    shader_source(v, 1, &vs, NULL); compile_shader(v); shader_status(v, GL_COMPILE_STATUS, &vok);
+    shader_source(f, 1, &fs, NULL); compile_shader(f); shader_status(f, GL_COMPILE_STATUS, &fok);
+    if (vok && fok) {
+        indexed_program = create_program();
+        attach_shader(indexed_program, v); attach_shader(indexed_program, f);
+        link_program(indexed_program); program_status(indexed_program, GL_LINK_STATUS, &linked);
+    }
+    delete_shader(v); delete_shader(f);
+    if (!linked) {
+        if (indexed_program) delete_indexed_program(indexed_program);
+        indexed_program = 0;
+        return 0;
+    }
+    use_indexed_program(indexed_program);
+    uniform_int(uniform_location(indexed_program, "frame"), 0);
+    uniform_int(uniform_location(indexed_program, "palette"), 1);
+    use_indexed_program(0);
+    return 1;
+}
+#endif
+
+void rb_gl12_indexed_present(rb_tex frame, rb_tex palette, float x0, float y0, float x1, float y1)
+{
+#ifndef MW2_CLASSIC_MAC
+    const gl12_tex *source = gl12_T(frame);
+    gl12_var *colours = var_get(palette, GV_PLAIN, 0, 0);
+    if (!source || !source->framebuffer || !colours || !indexed_program) return;
+    const float q[6][4] = {{x0,y0,0,0},{x1,y0,1,0},{x0,y1,0,1},
+                           {x0,y1,0,1},{x1,y0,1,0},{x1,y1,1,1}};
+    gl12_vtx verts[6] = {0};
+    for (int i = 0; i < 6; ++i) {
+        verts[i].p[0] = q[i][0]; verts[i].p[1] = q[i][1]; verts[i].p[3] = 1;
+        verts[i].t0[0] = q[i][2]; verts[i].t0[1] = q[i][3]; verts[i].t0[3] = 1;
+        verts[i].c[0] = verts[i].c[1] = verts[i].c[2] = verts[i].c[3] = 1;
+    }
+    gl12_flush();
+    draw_target();
+    set_viewport(G.vp[0], G.vp[1], G.vp[2], G.vp[3]);
+    set_depth(0, 0, GL_LESS);
+    set_blend(RB_BLEND_OFF);
+    set_alpha(0, 0);
+    set_stipple(0);
+    gl12_tile *table = colours->t;
+    gl12_tile *pixels = source->store->t;
+    bind2d(1, table->id);
+    tile_params(table, RB_NEAREST, RB_NEAREST, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE, -1);
+    bind2d(0, pixels->id);
+    tile_params(pixels, RB_NEAREST, RB_NEAREST, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE, -1);
+    use_indexed_program(indexed_program);
+    draw_arrays(verts, 6, GL_TRIANGLES, 1);
+    use_indexed_program(0);
+#else
+    (void)frame; (void)palette; (void)x0; (void)y0; (void)x1; (void)y1;
+#endif
 }

@@ -86,8 +86,9 @@ typedef struct {
     int32_t u_textured;
     int32_t u_smooth;
     float u_sharp;
-} rb_hud_draw;   /* 44 bytes */
-typedef char rb_hud_draw_size_check[sizeof(rb_hud_draw) == 44 ? 1 : -1];
+    int32_t u_indexed;
+} rb_hud_draw;   /* 48 bytes */
+typedef char rb_hud_draw_size_check[sizeof(rb_hud_draw) == 48 ? 1 : -1];
 
 typedef struct {
     float u_color[4];

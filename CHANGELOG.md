@@ -1,5 +1,17 @@
 # Changelog
 
+## v2.56 (2026-12-10)
+
+- Smooth DOS Satellite View scrolling between simulation updates. Terrain, buildings and ’Mechs now follow the same camera at high refresh rates, including on Iron Piston and Velvet Hammer.
+- Draw DOS Satellite View terrain, hull outlines, fire and smoke in their original depth order. Roofs can cover ’Mech outlines and effects, and the overhead map uses the original fire and smoke sprites.
+- Restore DOS cockpit and scenery rendering details, including sky and ground switches, fixed-point texture and dither sampling, live model palette changes, and the map-to-cockpit transition.
+- Stabilize the large windows on the Cadet Training complex's outer buildings. The windows remain visible in front of the facades during turns in both factions' lessons.
+- Match DOS mission evaluation for hidden protection objectives, partial convoy losses, early kills in Cadet Training and objectives completed on the deadline. Queue the mission result when the player star resolves.
+- Match DOS radio capacity, duplicate handling, priority, muted captions and end-of-mission cleanup. Queue the enemy power-up announcement behind active speech, and restore DOS timing for positional and ’Mech motor sounds.
+- Make configurable combat and nav targeting use the same selection rules as the stock DOS bindings, including the nearest-enemy range limit.
+- Add the macOS Game Mode keys to the game bundle.
+- Disable development diagnostics in release builds. Check both Windows ZIPs' executables and SDL libraries for debug metadata and symbol tables.
+
 ## v2.55 (2026-12-08)
 
 - Add the Modern renderer for Vulkan, Direct3D 12 and Metal. It combines the original ATi textures with higher-resolution Matrox copies where available, PowerVR mission fog and Enhanced lighting. Perspective-correct texture mapping, trilinear filtering with up to 8× anisotropy and up to twice the original scenery draw distance improve visibility and reduce texture shimmer.

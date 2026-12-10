@@ -438,16 +438,19 @@ void hud_draw_f(hud *h, const hud_sprite *s, float x, float y, float k)
     }
 }
 
-/* a sprite drawn into the virtual rectangle (x, y, w, hgt), tinted (NULL: white) - point-sampled */
+/* a sprite drawn into the virtual rectangle (x, y, w, hgt), tinted (NULL: white) */
 void hud_draw_rect_tex(hud *h, const hud_sprite *s, float x, float y, float w, float hgt, const float tint[4])
 {
     static const float one[4] = {1, 1, 1, 1};
     if (!s->tex) return;
-    bind_sprite_tex(h, s, RB_NEAREST);
+    bind_sprite_tex(h, s, s->smooth ? RB_LINEAR : RB_NEAREST);
     h->U.u_textured = 1;
-    h->U.u_smooth = 0;
+    h->U.u_smooth = s->smooth;
     memcpy(h->U.u_tint, tint ? tint : one, sizeof h->U.u_tint);
-    quad_px(h, sx_(h, x), sy_(h, y), sx_(h, x + w), sy_(h, y + hgt), 0, 0, 1, 1);
+    if (s->smooth)
+        quad_px(h, h->ox + x * h->k, y * h->ky, h->ox + (x + w) * h->k, (y + hgt) * h->ky, 0, 0, 1, 1);
+    else
+        quad_px(h, sx_(h, x), sy_(h, y), sx_(h, x + w), sy_(h, y + hgt), 0, 0, 1, 1);
 }
 /* a sprite from an RGBA image (w x hgt, rows top down), not redrawn by palette changes */
 static int sprite_image(hud_sprite *out, const void *rgba, int w, int hgt, int words)

@@ -258,7 +258,8 @@ vec3 dos_palette_spans(float lev, float flat_index) {
     float e = clamp(cc - 0.25, cmin, cmax), e0 = floor(e);
     return mix(dos_colour(e0), dos_colour(e0 + 1.0), e - e0);
   }
-  bool bright = (v_dos_extra.w & 2) != 0 ? ((int(px) + int(py)) & 1) != 0 : ((k + r) & 1) == 0;
+  // Exact spans use DOS's face-relative phase. Keep the fallback aligned to the screen.
+  bool bright = !exact && (v_dos_extra.w & 2) != 0 ? ((int(px) + int(py)) & 1) != 0 : ((k + r) & 1) == 0;
   if (exact) return dos_colour(float(((val + (bright ? 0x7fffu : 0u)) >> 16) & 0xffu));
   return dos_colour(floor(cc + (bright ? 32767.0 / 65536.0 : 0.0)));
 }
@@ -282,13 +283,15 @@ void main() {
   if (u_shadow != 0) { o_color = vec4(0.0, 0.0, 0.0, 0.45); return; }
   if (u_horizon != 0) {
     float sx = glFragCoord.x, sy = glFragCoord.y;   // GL y up: sy grows upward
-    if (u_horizon == 2) {
+    if ((u_horizon & 3) == 2) {
       // 0x3c000 submits the full band to 0x59e77 with a dither of 0x8000.
       int row = int(u_hz_c.y) - int(floor(sy));
       int line = int(u_hz_c.z), band = int(u_hz_c.w);
-      int idx = row > line ? 0xef : 0xe0;
+      bool ground = (u_horizon & 4) != 0 ? row >= line : row > line;
+      if ((u_horizon & (ground ? 8 : 4)) != 0) discard;
+      int idx = ground ? 0xef : 0xe0;
       int dy = row - (line - band);
-      if (band > 0 && dy >= 0 && dy <= band) {
+      if ((u_horizon & 4) == 0 && band > 0 && dy >= 0 && dy <= band) {
         int col = int(floor(sx)) - int(u_hz_c.x);
         int shade = (0xe0 << 16) + 0x8000 + dy * int(u_hz_band);
         if (((col + dy) & 1) == 0) shade += 0x8000;
@@ -298,7 +301,9 @@ void main() {
       return;
     }
     vec3 ray = u_hz_r * (sx - u_hz_c.x) / u_hz_c.z + u_hz_u * (sy - u_hz_c.y) / u_hz_c.w + u_hz_f;
-    if (ray.y < 0.0) { o_color = vec4(dos_colour(239.0), 1.0); return; }   // 0xEF ground
+    bool ground = ray.y < 0.0;
+    if ((u_horizon & (ground ? 8 : 4)) != 0) discard;
+    if (ground) { o_color = vec4(dos_colour(239.0), 1.0); return; }   // 0xEF ground
     float idx = 224.0;   // 0xE0 sky
     // the band (0x3c000 -> 0x59e77, only with Gouraud on, DAT_00097024): a quad from the line (corners 0xEE << 16,
     // DAT_00096eac - 1) up u_hz_band rows (corners 0xE0 << 16, DAT_00096ea8), its colour c = 238 - 14 d / band (d: the

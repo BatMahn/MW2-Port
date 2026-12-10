@@ -98,6 +98,9 @@ typedef struct {
     gl12_var *vars;
     /* off-screen targets (and the window's picture): its content kept in tiles while another target is drawn */
     int target, depth, valid;
+#ifndef MW2_CLASSIC_MAC
+    GLuint framebuffer, depth_buffer;
+#endif
     gl12_var *store;       /* rows bottom first (glCopyTexSubImage2D) */
 } gl12_tex;
 

@@ -1709,6 +1709,7 @@ typedef struct {
                                    * circling angle, on; last = the previous run (ticks) */
     uint16_t frames[16];          /* type 1: the colour words (index << 4) */
     int      nframes, *cparts, ncparts;   /* type 1: the frame count; the world parts of the node's model */
+    int      dos_colour_count;    /* type 1: polygon count on the first run (0x1b3a6) */
     int      range;               /* type 4: audible range, cm */
     char     snd[24];             /* type 4: the sound's SNDTABLE name */
     int      runs;                /* type 4: runs so far (the caller acts once per run, 0x1000ec90 case 1) */
@@ -2038,11 +2039,21 @@ static int wp_run_other(world3d_paths *P, mech3d *world, wp_task *t, float now, 
     if (t->type == 1) {   /* colour frames (0x1000e6e0): polygon i takes frame (i + now / period) mod n */
         int per = t->period ? (int)t->period : 1, ph = ((int)now / per) % t->nframes, j, o, i;
         for (j = 0; j < t->ncparts; j++) {
-            mech3d_part *pp;
             if (t->cparts[j] >= world->part_count) continue;
-            pp = &world->parts[t->cparts[j]];
-            for (o = 0; o < pp->model.object_count; o++)
-                for (i = 0; i < pp->model.objects[o].poly_count; i++) pp->model.objects[o].polys[i].color = t->frames[(i + ph) % t->nframes];
+            mech3d_part *pp = &world->parts[t->cparts[j]];
+            int first = 0, end = pp->model.object_count;
+            const int dos = mech3d_dos_hips && !pp->model.extended;
+            if (dos && end > 0) {
+                /* 0x38950 writes only the current model, up to its own polygon count. */
+                first = pp->dos_draw_object;
+                end = first + 1;
+            }
+            for (o = first; o < end; o++) {
+                wtb_object *obj = &pp->model.objects[o];
+                const int count = dos && t->dos_colour_count < obj->poly_count ?
+                                  t->dos_colour_count : obj->poly_count;
+                for (i = 0; i < count; i++) obj->polys[i].color = t->frames[(i + ph) % t->nframes];
+            }
         }
         return 1;
     }
@@ -2331,6 +2342,12 @@ world3d_paths *world3d_paths_load(prj_archive *a, const char *scene, mech3d *wor
             if (pp->obj_index != t->node || strcmp(pp->rec, P->recs[t->rec].rec) != 0) continue;
             if (!(g = realloc(t->cparts, (size_t)(t->ncparts + 1) * sizeof *g))) break;
             t->cparts = g;
+            if (mech3d_dos_hips && !pp->model.extended && pp->model.object_count > 0) {
+                /* 0x383bb leaves the last loaded model active until the first draw. */
+                pp->dos_draw_object = pp->model.object_count - 1;
+                if (t->ncparts == 0)
+                    t->dos_colour_count = pp->model.objects[pp->dos_draw_object].poly_count;
+            }
             t->cparts[t->ncparts++] = q;
             pp->moving = 1;   /* redrawn every frame (the actor layer); its collision follows the moving parts' rules */
         }

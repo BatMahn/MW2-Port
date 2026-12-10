@@ -599,7 +599,9 @@ static int horizon_row(int row, int line, int height, int step)
 
 static void horizon_banded(const gl12_key *key)
 {
-    const int line = (int)G.F.u_hz_c[2], height = (int)G.F.u_hz_c[3];
+    const int sky_disabled = G.D.u_horizon & 4, ground_disabled = G.D.u_horizon & 8;
+    const int line = (int)G.F.u_hz_c[2] - (sky_disabled != 0);
+    const int height = sky_disabled ? 0 : (int)G.F.u_hz_c[3];
     const int step = (int)G.F.u_hz_band;
     const int phase = ((int)G.F.u_hz_c[1] + 1 - (int)G.F.u_hz_c[0] - (line - height)) & 1;
     gl12_key paired = *key;
@@ -609,6 +611,7 @@ static void horizon_banded(const gl12_key *key)
         const int shade = horizon_row(start, line, height, step);
         const int lo = shade & 255, checker = shade >> 8;
         for (end = start + 1; end < G.vp[3] && horizon_row(end, line, height, step) == shade; end++) {}
+        if (start > line ? ground_disabled : sky_disabled) continue;
         const float top = 1.0f - 2.0f * (float)start / (float)G.vp[3];
         const float bottom = 1.0f - 2.0f * (float)end / (float)G.vp[3];
         const sv q[4] = {{.x = -1, .y = bottom}, {.x = 1, .y = bottom},
@@ -639,13 +642,14 @@ static void horizon(void)
     key_init(&k);
     k.no_depth_write = 1;
     k.depth_func = GL_ALWAYS;
-    if (G.D.u_horizon == 2) { horizon_banded(&k); return; }
+    if ((G.D.u_horizon & 3) == 2) { horizon_banded(&k); return; }
     for (i = 0; i < 4; i++) {
         q[i].x = (X[i] - vx) / vw * 2.0f - 1.0f; q[i].y = (Y[i] - vy) / vh * 2.0f - 1.0f; q[i].z = 0.999f;
         q[i].s = F->u_hz_r[1] * (X[i] - F->u_hz_c[0]) / F->u_hz_c[2] + F->u_hz_u[1] * (Y[i] - F->u_hz_c[1]) / F->u_hz_c[3] + F->u_hz_f[1];
     }
     ng = clip_s(q, 4, g, 0.0f, 0);   /* ray.y < 0: the ground (0xEF) */
-    if (ng >= 3) { dos_colour(239.0f, col); emit_poly(&k, g, ng, col, 0); }
+    if (ng >= 3 && !(G.D.u_horizon & 8)) { dos_colour(239.0f, col); emit_poly(&k, g, ng, col, 0); }
+    if (G.D.u_horizon & 4) return;
     ns = clip_s(q, 4, s, 0.0f, 1);   /* the sky (0xE0) and its band */
     if (ns < 3) return;
     if (F->u_hz_band > 0.0f && fabsf(F->u_hz_u[1]) > 1e-6f) {
@@ -961,7 +965,7 @@ static int dos_palette_spans(const wv *v0, int lev, int flat)
         {   /* pixel pair j (pixels 2j, 2j + 1) shares val = cL + j s: lo = val >> 16 and hi = (val + 0x7fff) >> 16 (lo or lo +
              * 1), hi on the pixels with k + r even = (px + py + B) even: column 1 where x + y + phase is odd, phase = B + 1 */
             const int span_x = vpo_x + x0;
-            const int phase = v0->screen_dither ? 0 : (ybase - V[top][1] - span_x + 1) & 1;
+            const int phase = (ybase - V[top][1] - span_x + 1) & 1;
             int n2 = w / 2 + 1;
             int j = 0, j1;
             if (span_x + w < xmin || span_x >= xmax) continue;
@@ -1321,6 +1325,43 @@ static void dos_tex_line(const gl12_key *key, const dos_tex_sampler *sampler, in
     }
 }
 
+static void dos_affine_tex_line(const gl12_key *key, const dos_tex_sampler *sampler, int x, int y, int width,
+                                const int64_t uv[2], const int64_t delta[2], double depth, double d_depth)
+{
+    /* A constant axis, such as a billboard row's V, can use the same
+     * texel centre for the entire span. */
+    const int64_t origin[2] = {delta[0] ? uv[0] : uv[0] - ((unsigned)uv[0] & 0xffffu) + 32768,
+                               delta[1] ? uv[1] : uv[1] - ((unsigned)uv[1] & 0xffffu) + 32768};
+    if (!delta[0] && !delta[1]) {
+        dos_tex_line(key, sampler, x, y, width, origin, delta, depth, d_depth);
+        return;
+    }
+    int start = 0;
+    for (int i = 0; i < width; ++i) {
+        const int64_t u = origin[0] + i * delta[0], v = origin[1] + i * delta[1];
+        const unsigned uf = (unsigned)u & 0xffffu, vf = (unsigned)v & 0xffffu;
+        if ((uf >= 16 && uf < 65520) && (vf >= 16 && vf < 65520)) continue;
+
+        if (i > start) {
+            const int64_t first[2] = {origin[0] + start * delta[0], origin[1] + start * delta[1]};
+            dos_tex_line(key, sampler, x + start, y, i - start, first, delta,
+                         depth + start * d_depth, d_depth);
+        }
+
+        /* The affine mapper samples the texel's integer part. Use its centre
+         * where GL's interpolator could round the fixed-point fraction across
+         * the boundary, including exact integer samples. */
+        const int64_t centre[2] = {u - uf + 32768, v - vf + 32768}, zero[2] = {0, 0};
+        dos_tex_line(key, sampler, x + i, y, 1, centre, zero, depth + i * d_depth, d_depth);
+        start = i + 1;
+    }
+    if (start < width) {
+        const int64_t first[2] = {origin[0] + start * delta[0], origin[1] + start * delta[1]};
+        dos_tex_line(key, sampler, x + start, y, width - start, first, delta,
+                     depth + start * d_depth, d_depth);
+    }
+}
+
 static int g_tex_span_begin, g_tex_span_end;
 
 static int dos_billboard_points(int i, dos_tex_point *out, const wv *vertices)
@@ -1503,7 +1544,8 @@ static int dos_textured_spans(const wv *v0, gl12_key key, int material)
                 delta[k] = (r.attr[k] - l.attr[k]) / divisor;
                 uv[k] = l.attr[k] + 0x8000 + skip * delta[k];
             }
-            dos_tex_line(&key, &sampler, x0 + skip, y, end - skip, uv, delta, l.depth + skip * d_depth, d_depth);
+            dos_affine_tex_line(&key, &sampler, x0 + skip, y, end - skip, uv, delta,
+                                l.depth + skip * d_depth, d_depth);
             continue;
         }
         int64_t d_attr[3], uv[2] = {dos_tex_project(&l, 0), dos_tex_project(&l, 1)};
@@ -1796,7 +1838,7 @@ void gl12_world_draw(int first, int count)
     g_nsb = b ? bytes / 4 : 0;
     {   /* the DOS palette-pair texture (the DOS table on unit 1) */
         int tw = 0, th = 0;
-        g_pal_ok = (G.D.u_horizon == 2 || (!g12_exact_spans && G.D.u_horizon) ||
+        g_pal_ok = ((G.D.u_horizon & 3) == 2 || (!g12_exact_spans && G.D.u_horizon) ||
                     (G.prog == RB_PROG_WORLD_DOS && (G.F.u_dos != 0 || G.D.u_horizon)))
             && gl12_tex_texels(G.tex[1], &tw, &th) && tw == 256 && th >= 17;
     }

@@ -3,11 +3,14 @@
 image of the LE executable, NOT in the repo: MW2_ELF=/path/mw2dos.elf, made by le2elf.py) against the port's C in its
 DOS edition mode (tools/audit/build.sh builds the shims into SIMDIFF_BUILD, default /tmp/simdiff_build).
 
-  tools/audit/build.sh && MW2_ELF=mw2dos.elf python3 tools/audit/simdiff.py [-n cases] [-s seed] [test ...]
+  tools/audit/build.sh && MW2_ELF=mw2dos.elf python3 tools/audit/simdiff.py [-n cases] [-s seed] [-j workers] [test ...]
 
 Each test drives both sides with the same random / edge inputs and prints PASS / FAIL with the first differences.
 Modelled on the GBL port's tools/audit/simdiff.py; MW2.EXE's controller offsets are mostly GBL's minus 4."""
 import ctypes, os, random, sys, math, struct
+from concurrent.futures import ProcessPoolExecutor
+from functools import partial
+from multiprocessing import get_context
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mw2emu
@@ -1264,6 +1267,238 @@ def projectile_frame(rep, rnd, n):
         rep.check(alive == (life > ticks) and list(out[:3]) == end and
                   (not alive or list(out[3:]) == [e.rs32(slot + 8 + i * 4) for i in range(3)]),
                   'ticks %d life %d: DOS end %s, port end %s alive %d' % (ticks, life, end, out[:3], alive))
+
+@test
+def dos_protection_losses(rep, rnd, n):
+    """A partial NPC loss fails its star without satisfying a failure dependency."""
+    fn = lib('msim').shim_dos_protection
+    ip = ctypes.POINTER(ctypes.c_int)
+    fn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ip, ctypes.c_int, ip]
+    for table in (0, 1):
+        for total, delay, losses in ((3, -1, [0, 1, 1, 2, 3, 3]), (3, 2, [0, 1, 1, 1, 1]),
+                                     (3, 1, [0, 0, 0, 1]), (3, -1, [0, 3, 3]), (0, -1, [0, 0])):
+            e = emu()
+            base, stride, node_offset, node_size = 0xa5750, 0x2e8a, 0x3a, 0xf7
+            e.write(base, bytes((table + 1) * stride))
+            e.w32(0xd4034, table + 1)
+            e.w32(0x96294, 0)
+            for entry in (0x16400, 0x164f0, 0x23a90, 0x42080):
+                e.stub(entry)
+            for t in range(table + 1):
+                star = base + t * stride
+                e.w32(star, 1)
+                node = star + node_offset
+                e.w8(node + 6, 1)
+                e.w32(node + 0x5d, 1)
+                for field in (0x4f, 0x53, 0x57):
+                    e.w32(node + field, -1)
+            e.w32(star, 2)
+            e.w32(node + 2, 4)
+            e.w32(node + 0x57, delay)
+            e.w8(node + 0xd6, total)
+            targets = []
+            for index in range(total):
+                unit = e.alloc(0x20)
+                targets.append(unit)
+                e.w32(0xf8a40 + index * 4, unit)
+                e.w16(node + 0xd7 + index * 2, 0x200 | index)
+            dependent = node + node_size
+            e.w8(dependent + 6, 1)
+            e.w8(dependent + 7, 3)  # failure dependency on this table's node zero
+            e.w32(dependent + 0xc, table)
+            e.w32(dependent + 0x4f, -1)
+            out = (ctypes.c_int * (5 * len(losses)))()
+            if fn(table, total, delay, (ctypes.c_int * len(losses))(*losses), len(losses), out) != 0:
+                raise RuntimeError('allocating the port mission table failed')
+            for frame, lost in enumerate(losses):
+                for index, unit in enumerate(targets):
+                    e.w16(unit + 0x14, 4 if index < lost else 0)
+                e.w32(NOW, (frame + 1) * 182)
+                e.call(0x16e80)
+                native = [e.r8(node), e.rs32(node + 0x4f), e.rs32(node + 0x53), e.r8(dependent), e.r8(star + 0x38)]
+                port = out[5 * frame:5 * (frame + 1)]
+                rep.check(port == native, f'table {table} delay {delay} frame {frame} lost {lost}/{total}: DOS {native}, port {port}')
+
+
+@test
+def dos_star_deadline(rep, rnd, n):
+    """Compare objective completion, failure and star timeout on the same update."""
+    compare = lib('msim').shim_dos_star_deadline
+    int_ptr = ctypes.POINTER(ctypes.c_int)
+    compare.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, int_ptr, ctypes.c_int, int_ptr]
+    star, node = 0xa5750, 0xa578a
+    for limit in (2, 12, 275):
+        deadline = limit * 182
+        samples = (182, deadline - 1, deadline, deadline + 1, deadline + 181, deadline + 182)
+        times = (ctypes.c_int * len(samples))(*samples)
+        for delay in (-1, limit - 2, limit - 1):
+            for destroyed in (deadline - 1, deadline, deadline + 1, deadline + 183):
+                e = emu()
+                e.write(star, bytes(0x2e8a))
+                e.w32(0xd4034, 1)
+                e.w32(0x96294, 0)
+                for entry in (0x16400, 0x164f0, 0x23a90, 0x42080):
+                    e.stub(entry)
+                e.w32(star, 1)
+                e.w32(star + 0xc, limit)
+                e.w32(node + 2, 1)
+                e.w8(node + 6, 1)
+                e.w32(node + 0x4f, -1)
+                e.w32(node + 0x53, -1)
+                e.w32(node + 0x57, delay)
+                e.w32(node + 0x5d, 1)
+                target = e.alloc(0x20)
+                e.w32(0xf8a40, target)
+                e.w8(node + 0xd6, 1)
+                e.w16(node + 0xd7, 0x200)
+                out = (ctypes.c_int * (3 * len(samples)))()
+                if compare(limit, delay, destroyed, times, len(samples), out) != 0:
+                    raise RuntimeError('allocating the port mission table failed')
+                for i, tick in enumerate(samples):
+                    e.w16(target + 0x14, 4 if tick >= destroyed else 0)
+                    e.w32(NOW, tick)
+                    e.call(0x16e80)
+                    expected = [e.r8(node), e.r8(star + 0x38), e.rs32(star + 8)]
+                    actual = out[i * 3:i * 3 + 3]
+                    rep.check(actual == expected, f'limit {limit}, delay {delay}, kill {destroyed}, '
+                                                  f'tick {tick}: DOS {expected}, port {actual}')
+
+
+@test
+def dos_star_order(rep, rnd, n):
+    """DOS selects each star's order and result before the next star updates."""
+    fn = lib('msim').shim_dos_star_order
+    fn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
+    base, stride, node_offset, node_size = 0xa5750, 0x2e8a, 0x3a, 0xf7
+    current = 0xd3ff0
+    for target in (0, 1):
+        for force_fail in (False, True):
+            source = 1 - target
+            e = emu()
+            e.write(base, bytes(2 * stride))
+            e.w32(0xd4034, 2)
+            e.w32(0x96294, 0)
+            for entry in (0x16400, 0x164f0, 0x23a90, 0x42080):
+                e.stub(entry)
+            for table in range(2):
+                star = base + table * stride
+                count = 2 if table == source and force_fail else 1
+                e.w32(star, count)
+                e.w32(current + table * 4, -1)
+                for i in range(count):
+                    node = star + node_offset + i * node_size
+                    e.w32(node + 0x4f, -1)
+                    e.w32(node + 0x53, -1)
+                    e.w8(node + 6, 1)
+            standing = base + target * stride + node_offset
+            timer = base + source * stride + node_offset
+            e.w32(standing + 2, 0x200)
+            e.w32(standing + 0x57, -1)
+            e.w32(standing + 0x5d, 1)
+            e.w32(timer + 0x5d, 1)
+            dependent = timer + node_size if force_fail else standing
+            e.w8(dependent + 7, 2)
+            e.w32(dependent + 0xc, source)
+            if force_fail:
+                e.w32(dependent + 2, 0x80000)
+                e.w16(dependent + 0x91, target)
+            out = (ctypes.c_int * 9)()
+            if fn(target, force_fail, out) != 0:
+                raise RuntimeError('allocating the port mission table failed')
+            for frame in range(3):
+                e.w32(NOW, (frame + 1) * 182)
+                e.call(0x16e80)
+                native = [e.r8(standing), e.r8(base + target * stride + 0x38), e.rs32(current + target * 4)]
+                port = out[3 * frame:3 * (frame + 1)]
+                rep.check(port == native, f'target star {target}, forced failure {force_fail}, second {frame + 1}: DOS {native}, port {port}')
+
+
+@test
+def dos_forced_objective(rep, rnd, n):
+    """Compare forced success and failure of another star's objective."""
+    compare = lib('msim').shim_dos_forced_objective
+    compare.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
+    star, first, stride = 0xa5750, 0xa578a, 0x2e8a
+    for target in (0, 1):
+        source = 1 - target
+        for initial in (0, 3, 5, 6, 8):
+            for succeed in (False, True):
+                e = emu()
+                e.write(star, bytes(2 * stride))
+                e.w32(0xd4034, 2)
+                e.w32(0x96294, 0)
+                for entry in (0x16400, 0x164f0, 0x23a90, 0x42080):
+                    e.stub(entry)
+                for t in (0, 1):
+                    node = first + t * stride
+                    e.w32(star + t * stride, 1)
+                    e.w32(node + 0x4f, -1)
+                    e.w32(node + 0x53, -1)
+                    e.w32(node + 0x5d, 1)
+                e.w8(first + target * stride, initial)
+                control = first + source * stride
+                e.w32(control + 2, 0x100000 if succeed else 0x80000)
+                e.w8(control + 6, 1)
+                e.w16(control + 0x91, target)
+                out = (ctypes.c_int * 12)()
+                if compare(target, initial, succeed, out) != 0:
+                    raise RuntimeError('allocating the port mission table failed')
+                for i in range(3):
+                    e.w32(NOW, (i + 1) * 182)
+                    e.call(0x16e80)
+                    expected = [e.r8(first + target * stride), e.r8(control),
+                                e.r8(star + target * stride + 0x38), e.r8(star + source * stride + 0x38)]
+                    actual = out[4 * i:4 * i + 4]
+                    rep.check(actual == expected, f'target {target}, state {initial}, success {succeed}, '
+                                                  f'update {i + 1}: DOS {expected}, port {actual}')
+
+
+@test
+def dos_star_orders_after_result(rep, rnd, n):
+    """Compare DOS star results and order selection when other orders remain pending."""
+    compare = lib('msim').shim_dos_star_orders_after_result
+    compare.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
+    star, first, stride = 0xa5750, 0xa578a, 0xf7
+    for label, kind, main_state, deadline, initial_result in (
+            ('success', 0x200, 5, 0, 0), ('failure', 0x200, 6, 0, 0),
+            ('timeout', 0x200, 0, 2, 0), ('external success', 0x200, 5, 0, 2),
+            ('external failure', 0x200, 6, 0, 3), ('hidden protection', 4, 0, 0, 0)):
+        e = emu()
+        e.write(star, bytes(0x2e8a))
+        e.w32(0xd4034, 1)
+        e.w32(0x96294, 0)
+        e.w32(0xd3ff0, 1)
+        for entry in (0x16400, 0x164f0, 0x23a90, 0x42080):
+            e.stub(entry)
+        e.w32(star, 3)
+        e.w32(star + 0xc, deadline)
+        e.w8(star + 0x38, initial_result)
+        for i in range(3):
+            node = first + i * stride
+            e.w32(node + 2, kind if i == 0 else 0x200)
+            e.w8(node + 6, 1)
+            e.w32(node + 0x4f, -1)
+            e.w32(node + 0x53, -1)
+            e.w32(node + 0x57, -1)
+        e.w8(first + 2 * stride, 5)
+        e.w32(first + 2 * stride + 0x5d, 1)
+        e.w8(first, main_state)
+        if kind == 4:
+            target = e.alloc(0x20)
+            e.w32(0xf8a40, target)
+            e.w8(first + 0xd6, 1)
+            e.w16(first + 0xd7, 0x200)
+        e.w32(first + 0x5d, 1)
+        out = (ctypes.c_int * 6)()
+        if compare(kind, main_state, deadline, initial_result, out) != 0:
+            raise RuntimeError('allocating the port mission table failed')
+        for i in range(3):
+            e.w32(NOW, (i + 1) * 182)
+            e.call(0x16e80)
+            expected = [e.r8(star + 0x38), e.rs32(0xd3ff0)]
+            actual = out[2 * i:2 * i + 2]
+            rep.check(actual == expected, f'{label} update {i + 1}: DOS {expected}, port {actual}')
+
 
 @test
 def servo_step(rep, rnd, n):
@@ -3161,20 +3396,35 @@ def seg_poly(rep, rnd, n):
         rep.check(dh == ph, 'edge case %d (%s, axis %d): dos %s port %s, face %s, hit at %s' % (case, pick, axis, dh, ph, verts, h))
 
 
+def run_test(name, n, seed):
+    rep = Report(name)
+    try:
+        TESTS[name](rep, random.Random(seed), n)
+    except Exception as ex:
+        rep.check(False, 'error: %s' % ex)
+    return rep
+
+
 def main():
     args = sys.argv[1:]
-    n, seed = 30, 1
+    n, seed, jobs = 30, 1, 1
     while args and args[0].startswith('-'):
         o = args.pop(0)
         if o == '-n': n = int(args.pop(0))
         elif o == '-s': seed = int(args.pop(0))
+        elif o == '-j':
+            jobs = int(args.pop(0))
+            if jobs < 1:
+                sys.exit('-j requires a positive worker count')
     names = args or list(TESTS)
-    ok = True
-    for nm in names:
-        rep = Report(nm)
-        try: TESTS[nm](rep, random.Random(seed), n)
-        except Exception as ex: rep.check(False, 'error: %s' % ex)
-        ok &= rep.done()
+    run = partial(run_test, n=n, seed=seed)
+    if jobs == 1 or len(names) == 1:
+        results = [rep.done() for rep in map(run, names)]
+    else:
+        # The emulator and C shims keep mutable process globals.
+        with ProcessPoolExecutor(max_workers=min(jobs, len(names)), mp_context=get_context("spawn")) as pool:
+            results = [rep.done() for rep in pool.map(run, names)]
+    ok = all(results)
     sys.exit(0 if ok else 1)
 
 if __name__ == '__main__':

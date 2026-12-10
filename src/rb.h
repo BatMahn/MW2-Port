@@ -103,6 +103,11 @@ void rb_tex_image(rb_tex t, int w, int h, const void *rgba, int mipmaps);
 /* Keep the texels of a clamped, point-sampled world sprite when uploading to
  * a power-of-two texture. Call after rb_tex_image and before the first draw. */
 void rb_gl12_tex_exact(rb_tex t, int exact);
+/* Indexed DOS presentation on contexts with framebuffer objects and shaders.
+ * Presentation draws into the current target. The rectangle is in clip coordinates. */
+int rb_gl12_indexed_available(void);
+rb_tex rb_gl12_indexed_target(int w, int h);
+void rb_gl12_indexed_present(rb_tex frame, rb_tex palette, float x0, float y0, float x1, float y1);
 #endif
 
 /* The texture decoders and some CPU drawings store numeric 0xAABBGGRR

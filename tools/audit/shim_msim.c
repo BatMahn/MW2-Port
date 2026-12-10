@@ -16,6 +16,162 @@ int shim_objective_nav_reach(int x, int y, int z, int radius)
     return reached;
 }
 
+struct protection_targets { int total, lost; };
+
+static int protection_target_count(void *user, int table, int node, uint32_t kind, const char *target, int *n_ok)
+{
+    const struct protection_targets *targets = user;
+    (void)table; (void)node; (void)kind; (void)target;
+    *n_ok = targets->lost;
+    return targets->total;
+}
+
+int shim_dos_protection(int table, int total, int delay, const int *losses, int count, int *out)
+{
+    mtbl_logic *logic = calloc(1, sizeof *logic);
+    if (!logic) return -1;
+    logic->table_count = table + 1;
+    for (int t = 0; t <= table; t++) {
+        logic->tables[t].node_count = 1;
+        logic->tables[t].nodes[0] = (mtbl_node){.kind = MTBL_K_TIMER, .objective = 'M', .require_all = 1, .delay = UINT32_MAX};
+        logic->started[t][0] = logic->ended[t][0] = -1;
+        logic->current[t] = -1;
+    }
+    logic->tables[table].node_count = 2;
+    logic->tables[table].nodes[0].kind = MTBL_K_PROTECT;
+    logic->tables[table].nodes[0].delay = (uint32_t)delay;
+    logic->shown[table][0] = 1;
+    logic->tables[table].nodes[1] = (mtbl_node){.kind = MTBL_K_TIMER, .require_all = 1,
+        .item_count = 1, .items = {{.type = 'F', .table = table, .node = 0}}};
+    logic->started[table][1] = -1;
+    struct protection_targets targets = {.total = total};
+    mtbl_world world = {.user = &targets, .targets = protection_target_count};
+    for (int frame = 0; frame < count; frame++) {
+        targets.lost = losses[frame];
+        mtbl_logic_step(logic, (frame + 1) * 1000, &world, 1);
+        out[frame * 5] = logic->state[table][0];
+        out[frame * 5 + 1] = logic->started[table][0] / 1000;
+        out[frame * 5 + 2] = logic->ended[table][0] < 0 ? -1 : logic->ended[table][0] / 1000;
+        out[frame * 5 + 3] = logic->state[table][1];
+        out[frame * 5 + 4] = logic->result[table];
+    }
+    free(logic);
+    return 0;
+}
+
+int shim_dos_star_order(int target, int force_fail, int *out)
+{
+    mtbl_logic *logic = calloc(1, sizeof *logic);
+    if (!logic) return -1;
+    const int source = 1 - target;
+    logic->table_count = 2;
+    for (int t = 0; t < 2; t++) {
+        logic->tables[t].node_count = t == source && force_fail ? 2 : 1;
+        logic->current[t] = -1;
+        for (int i = 0; i < logic->tables[t].node_count; i++) {
+            logic->tables[t].nodes[i].require_all = 1;
+            logic->started[t][i] = logic->ended[t][i] = -1;
+        }
+        logic->tables[t].nodes[0].objective = 'M';
+    }
+    mtbl_node *standing = &logic->tables[target].nodes[0];
+    standing->kind = MTBL_K_ORDER;
+    standing->delay = UINT32_MAX;
+    mtbl_node *dependent = force_fail ? &logic->tables[source].nodes[1] : standing;
+    dependent->item_count = 1;
+    dependent->items[0] = (mtbl_item){.type = 'S', .table = source, .node = 0};
+    if (force_fail) {
+        dependent->kind = MTBL_K_FAIL;
+        dependent->other_table = target;
+    }
+    for (int frame = 0; frame < 3; frame++) {
+        mtbl_logic_step(logic, (frame + 1) * 1000, NULL, 1);
+        out[frame * 3] = logic->state[target][0];
+        out[frame * 3 + 1] = logic->result[target];
+        out[frame * 3 + 2] = logic->current[target];
+    }
+    free(logic);
+    return 0;
+}
+
+int shim_dos_forced_objective(int target, int target_state, int succeed, int *out)
+{
+    mtbl_logic *logic = calloc(1, sizeof *logic);
+    if (!logic) return -1;
+    const int source = 1 - target;
+    logic->table_count = 2;
+    for (int t = 0; t < 2; t++) {
+        logic->tables[t].node_count = 1;
+        logic->current[t] = logic->started[t][0] = logic->ended[t][0] = -1;
+    }
+    logic->state[target][0] = target_state;
+    logic->tables[target].nodes[0].objective = 'M';
+    logic->tables[source].nodes[0] = (mtbl_node){
+        .kind = succeed ? MTBL_K_SUCCEED : MTBL_K_FAIL, .objective = 'M', .require_all = 1,
+        .other_table = target
+    };
+    for (int frame = 0; frame < 3; frame++) {
+        mtbl_logic_step(logic, (frame + 1) * 1000, NULL, 1);
+        out[4 * frame] = logic->state[target][0];
+        out[4 * frame + 1] = logic->state[source][0];
+        out[4 * frame + 2] = logic->result[target];
+        out[4 * frame + 3] = logic->result[source];
+    }
+    free(logic);
+    return 0;
+}
+
+int shim_dos_star_orders_after_result(int main_kind, int main_state, int time_limit, int initial_result, int *out)
+{
+    mtbl_logic *logic = calloc(1, sizeof *logic);
+    if (!logic) return -1;
+    logic->table_count = 1;
+    mtbl_table *star = &logic->tables[0];
+    star->node_count = 3;
+    star->time_limit = (uint32_t)time_limit;
+    star->nodes[0] = (mtbl_node){.kind = (uint32_t)main_kind, .objective = 'M', .require_all = 1, .delay = UINT32_MAX};
+    star->nodes[1] = (mtbl_node){.kind = MTBL_K_ORDER, .objective = 'O', .require_all = 1, .delay = UINT32_MAX};
+    star->nodes[2] = (mtbl_node){.kind = MTBL_K_ORDER, .objective = 'M', .require_all = 1};
+    logic->state[0][2] = MTBL_OK;
+    logic->started[0][0] = logic->started[0][1] = -1;
+    logic->ended[0][0] = logic->ended[0][1] = -1;
+    logic->state[0][0] = main_state;
+    logic->current[0] = 1;
+    logic->result[0] = initial_result;
+    struct protection_targets targets = {.total = 1};
+    const mtbl_world world = {.user = &targets, .targets = protection_target_count};
+    for (int frame = 0; frame < 3; frame++) {
+        mtbl_logic_step(logic, (frame + 1) * 1000, &world, 1);
+        out[2 * frame] = logic->result[0];
+        out[2 * frame + 1] = logic->current[0];
+    }
+    free(logic);
+    return 0;
+}
+
+int shim_dos_star_deadline(int limit, int delay, int destroyed_at, const int *ticks, int count, int *out)
+{
+    mtbl_logic *logic = calloc(1, sizeof *logic);
+    if (!logic) return -1;
+    logic->table_count = 1;
+    logic->tables[0].node_count = 1;
+    logic->tables[0].time_limit = (uint32_t)limit;
+    logic->tables[0].nodes[0] = (mtbl_node){.kind = MTBL_K_DESTROY1, .objective = 'M',
+        .require_all = 1, .delay = (uint32_t)delay};
+    logic->current[0] = logic->started[0][0] = logic->ended[0][0] = -1;
+    struct protection_targets targets = {.total = 1};
+    mtbl_world world = {.user = &targets, .targets = protection_target_count};
+    for (int i = 0; i < count; i++) {
+        targets.lost = ticks[i] >= destroyed_at;
+        mtbl_logic_step(logic, (ticks[i] * 1000 + 181) / 182, &world, 1);
+        out[3 * i] = logic->state[0][0];
+        out[3 * i + 1] = logic->result[0];
+        out[3 * i + 2] = logic->result_time[0] / 1000;
+    }
+    free(logic);
+    return 0;
+}
+
 int shim_projected_face(const float *vertices, int count, int a, int b, float x, float y)
 {
     cpoly_t face = {.n = count};

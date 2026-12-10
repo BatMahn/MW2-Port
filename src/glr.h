@@ -59,6 +59,7 @@ typedef struct {
      * (0-127 scale), the distance per darker shade level (0 = none) */
     float dos_lpos[3], dos_amb, dos_fogdist;
     int   dos_dir;
+    int   dos_fill_disabled; /* PLNT switches for the persistent DOS viewport (sky 1, ground 2). */
     float dos_band;          /* DOS haze band above the horizon (HRZM +4: pixels at 320 wide), 0 = none */
     int   dos_screen_width;  /* full DOS raster width when drawing the sky into an inset */
     int   dos_near;          /* weapon camera's fixed-point near plane, in quarter centimetres */

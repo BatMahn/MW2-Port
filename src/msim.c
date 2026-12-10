@@ -1282,8 +1282,10 @@ static void unit_startup(msim *s, int i)
     }
     if (s->player_unit.destroyed || (s->now < s->player_online_at && !mw2_development_env("MW2_NO_STARTUP"))) return;
     unit_sound(s, 0x104, p3);
-    /* The radar contact appears as the sequence begins. Artillery and doors have no voice cue. */
-    if (s->on_message && ac->unit_class != 3 && ac->unit_class != 7)
+    /* The radar contact appears as the sequence begins. DOS 0x281e1
+     * requires the player's initial startup to have completed. */
+    if (s->on_message && ac->unit_class != 3 && ac->unit_class != 7 &&
+        (!msim_dos_int || s->now >= s->player_online_at))
         s->on_message(s->message_user, "Enemy power-up detected", 74);
 }
 static void ai_wake(msim *s, int i)
@@ -2817,6 +2819,7 @@ static void mission_status_step(msim *s, const mtbl_world *w)
     mtbl_logic_step(&s->logic, s->now, w, msim_dos_int);
     /* mission end (engine 0x10009f50 for the player's star; 0x100374e0 end sequence: 0x71c ticks) */
     if (!s->ending) {
+        const int old_outcome = s->outcome;
         if (s->logic.result[0]) s->outcome = s->logic.result[0];
         if (MW2_DEVELOPMENT_LOGS && s->debug_invulnerable && s->player_unit.destroyed) s->player_unit.destroyed = 0;
         if (s->player_unit.destroyed && !s->player_counted) {   /* 0x10016280: the player's group, the player included */
@@ -2853,20 +2856,22 @@ static void mission_status_step(msim *s, const mtbl_world *w)
             s->end_at = s->now + 0x71c * 1000 / 182;         /* mission over 1820 ticks in */
             snprintf(line, sizeof line, "%6.1fs %s", s->now / 1000.0, s->outcome ? msim_outcome_text(s) : "player destroyed: mission over");
             if (s->log) s->log(s->log_user, line);
-            /* the star's outcome line (0x10009f50): MTBL header +0x12 on success, +0x1d on failure, BET68 for time
-             * exceeded - queued at priority 0x50, so it survives the flush */
-            if (s->outcome && s->on_radio) {
-                const char *o = s->outcome == 2 ? s->logic.tables[0].win_sound : s->outcome == 3 ? s->logic.tables[0].lose_sound : "BET68";
-                if (msim_dos_int) {
-                    char text[52];
-                    snprintf(text, sizeof text, "%s.", msim_outcome_text(s));
-                    s->on_radio(s->shot_user, o, text);
-                } else if (o[0]) s->on_radio(s->shot_user, o, NULL);
-            }
             /* "Press CTRL-Q to exit..." on the message bar: 0x1536 ticks at priority 100 (0x10002f20) */
             if (s->dos_end) s->dos_resolved_s = (s->logic.result_time[0] > 0 ? s->logic.result_time[0] : s->now) / 1000;   /* star +8 */
-            else if (s->on_message) s->on_message(s->message_user, "Press CTRL-Q to exit...", -0x1536);
         }
+        /* DOS 0x164f0 queues the result as soon as the star resolves. The
+         * announcement waits in the radio queue with the other mission lines. */
+        if (s->outcome && s->on_radio && (msim_dos_int ? s->outcome != old_outcome : s->ending)) {
+            const char *sound = s->outcome == 2 ? s->logic.tables[0].win_sound :
+                                s->outcome == 3 ? s->logic.tables[0].lose_sound : "BET68";
+            if (msim_dos_int) {
+                char text[52];
+                snprintf(text, sizeof text, "%s.", msim_outcome_text(s));
+                s->on_radio(s->shot_user, sound, text);
+            } else if (sound[0]) s->on_radio(s->shot_user, sound, NULL);
+        }
+        if (s->ending && !s->dos_end && s->on_message)
+            s->on_message(s->message_user, "Press CTRL-Q to exit...", -0x1536);
     } else if (!s->over && s->dos_end) {
         /* DOS 0x16fbe..0x1703b: with no radio line playing (DAT_00097ddc), past 3 s the prompt (0x11020: 0x1554 ticks,
          * priority 100) once; past 0x14 s the loop's end (DAT_00095864 += 2) */
@@ -4963,6 +4968,9 @@ static msim_shot *spawn_shot_h(msim *s, int weapon, int owner, const float from[
     sh->ay = -(float)combat_weapon_drop(weapon) *
              (msim_dos_int ? (float)dos_gravity(s->planet.gravity_g) / 65536.0f : 0.0296f * s->planet.gravity_g);
     sh->homing = msim_weapon_guided(weapon) ? homing : -2;   /* 0x100437a0: the mech's target when guided and locked */
+    if (msim_dos_int && owner >= 0 && msim_weapon_guided(weapon) && mw2_development_env("MW2_MISSILE_TRACE"))
+        fprintf(stderr, "mshot ai %d unit %d weapon %d target %d\n",
+                msim_dos_frame_ticks(0, s->now), owner, weapon, sh->homing);
     sh->age = 0;
     sh->prox = 0;
     sh->first = 0;
@@ -5803,7 +5811,11 @@ static void dos_ai_weapon_step(msim *s, int i, float dt, int ticks, int starting
         int who = s->minds[i].dos_warning_unit;
         int level = s->actors[i].ai_level;
         if (level < 1 || level > 4) level = 1;
-        if (dos_warning_roll(s, started, level) && who >= 0)
+        int warn = dos_warning_roll(s, started, level);
+        if (warn && who >= -1 && mw2_development_env("MW2_MISSILE_TRACE"))
+            fprintf(stderr, "mwarn ai %d unit %d weapon %d target %d\n",
+                    msim_dos_frame_ticks(0, s->now), i, started, who);
+        if (warn && who >= 0)
             missile_warning(s, who, level, (float)s->actors[i].mech.origin[0],
                             (float)s->actors[i].mech.origin[2], 1);
     }
