@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.58 (2026-12-10)
+
+- Match DOS Satellite View terrain depth clipping. Low ground in Armor Veil and nearby mountains in Silent Thunder now appear and disappear at the original camera boundaries.
+- Restore the DOS map's field-of-view lines and fixed-point north projection. Waypoint and target markers use the same projection and smooth scrolling as the terrain, and waypoints stay visible when the instruments are hidden.
+- Correct depth ties and outline fills on the overhead map. Small roof edges and overlapping scenery in Cadet Training and Armor Veil draw in the original order.
+- Expand Satellite View regression coverage for zooming, instrument visibility, clipped terrain, and widescreen markers. All 36 paired Cadet Training captures match DOS pixel for pixel at 640 × 480.
+
 ## v2.57 (2026-12-10)
 
 - Smooth DOS Satellite View scrolling between simulation updates. Terrain, buildings and ’Mechs now follow the same camera at high refresh rates, including on Iron Piston and Velvet Hammer.

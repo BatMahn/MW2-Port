@@ -4851,6 +4851,98 @@ def dos_satellite_city_fire_and_smoke(c):
 
 
 @sequence
+def dos_satellite_armor_veil_depth_and_waypoints(c):
+    """Reject terrain below the planet and place the waypoint on its DOS map pixel."""
+    from PIL import Image
+
+    frames = ' '.join(map(str, range(168, 1624, 14)))
+    run = c.run(secs=8.75, throttle=0, twist=0, mission='PUCESCN1', dos_look=True,
+                size='640x480', mech='maddog/mdg00std',
+                keys=[(1393 / 182, 'f3'), (1463 / 182, 'x'), (1533 / 182, 'f11')],
+                shots=[(1435 / 182, 'map'), (1505 / 182, 'zoom'), (1561 / 182, 'hidden')],
+                env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_CLAN': '1', 'SDL_AUDIODRIVER': 'none'})
+    with Image.open(run.shots['map']) as image:
+        for point in ((273, 46), (595, 469)):
+            color = image.getpixel(point)
+            c(color == (0, 81, 121), 'ground remains visible at %s' % (point,), str(color))
+        c(all(image.getpixel((x, 310)) == (0, 0, 0) for x in range(190, 194)),
+          'the outline fill includes the four bottom span pixels')
+    with Image.open(run.shots['zoom']) as image:
+        c(image.getpixel((410, 428)) == (255, 207, 0), 'the waypoint appears at its native 500 m position')
+        c(image.getpixel((410, 433)) == (0, 81, 121), 'the previous waypoint pixel shows ground')
+    c(run.last.get('hud_off') == 1, 'the instruments are hidden')
+    with Image.open(run.shots['hidden']) as image:
+        c(image.getpixel((410, 428)) == (255, 207, 0), 'the waypoint remains visible with the instruments hidden')
+
+
+@sequence
+def dos_satellite_silent_thunder_near_clip(c):
+    """Clip terrain at the DOS map's near plane in fixed and scrolling views."""
+    from PIL import Image
+
+    frames = ' '.join(map(str, range(168, 1555, 14)))
+    exact = c.run('_native_ticks', secs=8.45, throttle=0, twist=0, mission='PINKSCN1', dos_look=True,
+                  size='640x480', mech='maddog/mdg00std', keys=[(1393 / 182, 'f3'), (1463 / 182, 'x')],
+                  shots=[(1505 / 182, 'map')], env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_CLAN': '1',
+                                                     'SDL_AUDIODRIVER': 'none'})
+    with Image.open(exact.shots['map']) as photo:
+        c(photo.getpixel((64, 469)) == (48, 8, 12), 'the map excludes terrain above its near plane')
+        c(photo.getpixel((195, 447)) == (113, 28, 24), 'the visible part of the slope remains shaded')
+    shots = [((frame + .2) / 144, str(frame)) for frame in range(288, 312)]
+    moving = c.run('_scrolling', secs=2.21, throttle=1, twist=0, mission='PINKSCN1', dos_look=True,
+                   size='640x480', mech='maddog/mdg00std', nostart=True, keys=[(.5, 'f3')],
+                   shots=shots, dump='/0.00694', env={'MW2_TEST_FPS': '144', 'MW2_SAT_ZOOM': '1',
+                                                       'MW2_CLAN': '1', 'MW2_TEST_PASSIVE': '1',
+                                                       'SDL_AUDIODRIVER': 'none'})
+    crops = []
+    for _, label in shots:
+        with Image.open(moving.shots[label]) as photo:
+            crops.append(photo.crop((0, 380, 240, 480)).tobytes())
+    with Image.open(moving.shots[shots[0][1]]) as photo:
+        c(photo.getpixel((64, 469)) == (48, 8, 12), 'the scrolling map clips the same slope')
+    updates = {state['now'] for state in moving.states if shots[0][0] <= state['t'] <= shots[-1][0]}
+    changes = sum(first != second for first, second in zip(crops, crops[1:]))
+    c(len(updates) <= 8 and changes >= 13, 'the clipped terrain scrolls between DOS updates',
+      f'{len(updates)} updates, {changes} display changes')
+
+
+@sequence
+def dos_satellite_training_roof_edges(c):
+    """Match roof edges at the DOS projection and at equal depth."""
+    from PIL import Image
+
+    frames = ' '.join(map(str, range(168, 1624, 14)))
+    cases = (('TNJ1SCN1', '1', (56, 44, 32), (85, 85, 85)), ('TNW1SCN1', '0', (52, 36, 20), (0, 0, 0)))
+    for mission, clan, ground, edge in cases:
+        run = c.run('_' + mission, secs=8.75, throttle=0, twist=0, mission=mission, dos_look=True,
+                    size='640x480', mech='maddog/mdg00std',
+                    keys=[(1393 / 182, 'f3'), (1463 / 182, 'x'), (1533 / 182, 'f11')],
+                    shots=[(1561 / 182, 'map')], env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_CLAN': clan,
+                                                       'SDL_AUDIODRIVER': 'none'})
+        with Image.open(run.shots['map']) as image:
+            c(image.getpixel((115, 350)) == ground, mission + ' shows ground below the platform')
+            c(image.getpixel((110, 48)) == (85, 85, 85), mission + ' shows the training complex roof edge')
+            c(image.getpixel((124, 69)) == edge, mission + ' draws the tied roof faces in DOS order')
+
+
+@sequence
+def dos_satellite_sight_lines(c):
+    """Temper Edge draws both sight lines at the native fixed-point slope."""
+    from PIL import Image
+
+    frames = ' '.join(map(str, range(168, 1555, 14)))
+    run = c.run(secs=8.45, throttle=0, twist=0, mission='TAUPSCN1', dos_look=True,
+                size='640x480', mech='maddog/mdg00std', keys=[(1393 / 182, 'f3'), (1463 / 182, 'x')],
+                shots=[(1505 / 182, 'map')], env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_CLAN': '0',
+                                                   'SDL_AUDIODRIVER': 'none'})
+    points = ((266, 255), (143, 288), (31, 318), (347, 343), (365, 410), (381, 470))
+    with Image.open(run.shots['map']) as image:
+        for point in points:
+            color = image.getpixel(point)
+            c(color == (121, 97, 0), 'the sight line crosses %s' % (point,), str(color))
+
+
+@sequence
 def cadet_outer_windows_stay_in_front(c):
     """The upper glass on the outer buildings stays visible while panning."""
     for mission in ('TNJ1SCN1', 'TNW1SCN1'):
@@ -4887,16 +4979,19 @@ def dos_satellite_widescreen_edges(c):
 
     for label, x, edge in (('left', 438000, (0, 220, 20, 260)),
                            ('right', 200000, (940, 220, 960, 260))):
-        r = c.run('_' + label, secs=2.8, throttle=0, mission='YELLSCN1', dos_look=True, nostart=True,
-                  size='960x480', keys=[(0.6, 'f3'), (1.7, 'n')], shots=[(1.3, 'clear'), (2.5, 'target')],
+        r = c.run('_' + label, secs=3.2, throttle=0, mission='YELLSCN1', dos_look=True, nostart=True,
+                  size='960x480', keys=[(0.6, 'f3'), (1.7, 'n'), (2.7, 'f11')],
+                  shots=[(1.3, 'clear'), (2.5, 'target'), (3.0, 'hidden')],
                   env={'MW2_START': f'{x},247736', 'MW2_HUD_LAYOUT': 'wide'}, files=voice_off_cfg())
         c(r.at(2.5).get('nav') >= 0, 'a navpoint is selected')
-        with Image.open(r.shots['target']) as target:
-            crop = target.crop(edge)
-            columns = [u for u in range(crop.width) if any(
-                crop.getpixel((u, v)) == (0, 211, 0) for v in range(crop.height))]
-            inset = (min(columns) if label == 'left' else crop.width - 1 - max(columns)) if columns else None
-            c(inset == 2, f'the target marker is inset from the {label} edge', str(inset))
+        c(r.at(3.0).get('hud_off') == 1, 'the instruments are hidden')
+        for shot in ('target', 'hidden'):
+            with Image.open(r.shots[shot]) as target:
+                crop = target.crop(edge)
+                columns = [u for u in range(crop.width) if any(
+                    crop.getpixel((u, v)) == (0, 211, 0) for v in range(crop.height))]
+                inset = (min(columns) if label == 'left' else crop.width - 1 - max(columns)) if columns else None
+                c(inset == 2, f'{shot} has the target marker inset from the {label} edge', str(inset))
         green = lambda red, green, blue: (green > 100) & (red < 30) & (blue < 30)
         labels = count_px(r.shots['clear'], green, (0, 0, 115 / 960, 45 / 480))
         c(labels > 50, 'Range and Bearing are drawn at the left edge', str(labels))

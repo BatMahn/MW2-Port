@@ -2990,27 +2990,89 @@ typedef struct {
 typedef struct {
     const float *eye;
     int width, height, pad, scale;
+    int64_t far_depth;
     sat_face *faces;
     int count, capacity;
     unsigned char *projected;
     int vertex_capacity;
 } sat_queue;
 
-static void sat_project(const sat_queue *queue, const float point[3], int pixel[2])
+enum { SAT_NEAR_DEPTH = 644, SAT_CLIPPED_VERTICES = 2 * WTB_MAX_POLY_VERTS };
+
+typedef struct { int x, z, depth, index; } sat_camera_point;
+
+typedef struct {
+    sat_camera_point corners[SAT_CLIPPED_VERTICES];
+    int count;
+} sat_polygon;
+
+static sat_camera_point sat_camera_vertex(const sat_queue *queue, const float point[3], int index)
 {
     const int dx = (int)lroundf(point[0]) - (int)lroundf(queue->eye[0]);
     const int dz = (int)lroundf(point[2]) - (int)lroundf(queue->eye[2]);
+    const int depth = 4 * ((int)queue->eye[1] - (int)lroundf(point[1]));
+    /* The native 640 × 480 map uses a 0xffff aspect ratio. Its north
+     * coefficient is (0xffff >> 3) * 8192, rounded at 0x3de15. */
+    return (sat_camera_point){
+        queue->pad ? dx : (dx + 1) >> 1,
+        queue->pad ? dz : (int)(((int64_t)dz * (8191 * 8192) + (1 << 26)) >> 27),
+        depth, index
+    };
+}
+
+static void sat_project_camera(const sat_queue *queue, sat_camera_point point, int pixel[2])
+{
     const int scale = queue->scale;
     if (queue->pad) {
         /* Use the same world pixel grid on every repaint. */
-        pixel[0] = 320 + (int)floorf((float)dx / scale + 0.5f);
-        pixel[1] = 239 + queue->pad - (int)floorf((float)dz / scale + 0.5f);
+        pixel[0] = 320 + (int)floorf((float)point.x / scale + 0.5f);
+        pixel[1] = 239 + queue->pad - (int)floorf((float)point.z / scale + 0.5f);
     } else {
-        /* 0x3dd5c rounds east and truncates north to two-centimetre units. */
-        const int view_x = (dx + 1) >> 1;
-        const int view_z = dz / 2;
-        pixel[0] = 320 + ((8 * view_x / scale + 2) >> 2);
-        pixel[1] = 239 - ((8 * view_z / scale + 2) >> 2);
+        pixel[0] = 320 + ((8 * point.x / scale + 2) >> 2);
+        pixel[1] = 239 - ((8 * point.z / scale + 2) >> 2);
+    }
+}
+
+static void sat_project(const sat_queue *queue, const float point[3], int pixel[2])
+{
+    sat_project_camera(queue, sat_camera_vertex(queue, point, -1), pixel);
+}
+
+/* DOS 0x3de4e intersects the edge in camera space, rounding each
+ * displacement towards the nearer endpoint. Final corners enter the sort. */
+static sat_camera_point sat_near_intersection(sat_camera_point a, sat_camera_point b)
+{
+    const sat_camera_point near = a.depth < b.depth ? a : b;
+    const sat_camera_point far = a.depth < b.depth ? b : a;
+    const int64_t distance = (int64_t)far.depth - near.depth;
+    const int64_t step = SAT_NEAR_DEPTH - (int64_t)near.depth;
+    return (sat_camera_point){
+        near.x + (int)(((int64_t)far.x - near.x) * step / distance),
+        near.z + (int)(((int64_t)far.z - near.z) * step / distance),
+        SAT_NEAR_DEPTH, -1
+    };
+}
+
+static void sat_clip_polygon(const sat_queue *queue, const wtb_poly *poly,
+                             float points[][3], sat_polygon *polygon)
+{
+    sat_camera_point camera[WTB_MAX_POLY_VERTS];
+    polygon->count = 0;
+    if (poly->n < 3) return;
+    int beyond = 1;
+    for (int i = 0; i < poly->n; i++) {
+        camera[i] = sat_camera_vertex(queue, points[i], poly->idx[i]);
+        if (camera[i].depth <= queue->far_depth) beyond = 0;
+    }
+    /* DOS rejects whole faces beyond the far plane. Only the near plane
+     * intersects faces that have some corners inside (0x3e31d). */
+    if (beyond) return;
+    if (camera[0].depth >= SAT_NEAR_DEPTH) polygon->corners[polygon->count++] = camera[0];
+    for (int i = 1; i <= poly->n; i++) {
+        const sat_camera_point a = camera[i - 1], b = camera[i % poly->n];
+        if ((a.depth < SAT_NEAR_DEPTH) != (b.depth < SAT_NEAR_DEPTH))
+            polygon->corners[polygon->count++] = sat_near_intersection(a, b);
+        if (i < poly->n && b.depth >= SAT_NEAR_DEPTH) polygon->corners[polygon->count++] = b;
     }
 }
 
@@ -3045,19 +3107,31 @@ static void sat_ground_bitmap(const sat_queue *queue, const sat_face *face)
     const texture *tex = sat_poly_texture(face->poly);
     if (!tex || !tex->rgba || !tex->indexed || tex->w < 1 || tex->h < 1) return;
     int low[2] = {INT_MAX, INT_MAX}, high[2] = {INT_MIN, INT_MIN};
+    float corners[WTB_MAX_POLY_VERTS][3];
     for (int v = 0; v < face->poly->n; v++) {
-        float point[3];
         int pixel[2];
-        sat_shape_vertex(&face->shape, &face->shape.object->verts[face->poly->idx[v]], point);
-        sat_project(queue, point, pixel);
+        sat_shape_vertex(&face->shape, &face->shape.object->verts[face->poly->idx[v]], corners[v]);
+        sat_project(queue, corners[v], pixel);
         for (int axis = 0; axis < 2; axis++) {
             if (pixel[axis] < low[axis]) low[axis] = pixel[axis];
             if (pixel[axis] > high[axis]) high[axis] = pixel[axis];
         }
     }
+    sat_polygon visible;
+    sat_clip_polygon(queue, face->poly, corners, &visible);
+    if (visible.count < 3) return;
+    int min_x = INT_MAX, max_x = INT_MIN, min_y = INT_MAX, max_y = INT_MIN;
+    for (int i = 0; i < visible.count; i++) {
+        int pixel[2];
+        sat_project_camera(queue, visible.corners[i], pixel);
+        if (pixel[0] < min_x) min_x = pixel[0];
+        if (pixel[0] > max_x) max_x = pixel[0];
+        if (pixel[1] < min_y) min_y = pixel[1];
+        if (pixel[1] > max_y) max_y = pixel[1];
+    }
     const int side = (queue->width - 640) / 2;
-    const int x0 = low[0] < -side ? -side : low[0], x1 = high[0] < queue->width - side ? high[0] : queue->width - side - 1;
-    const int y0 = low[1] < 0 ? 0 : low[1], y1 = high[1] < queue->height ? high[1] : queue->height - 1;
+    const int x0 = min_x < -side ? -side : min_x, x1 = max_x < queue->width - side ? max_x : queue->width - side - 1;
+    const int y0 = min_y < 0 ? 0 : min_y, y1 = max_y < queue->height ? max_y : queue->height - 1;
     /* The DOS type-7 span includes both ends and samples the nearest
      * texel. The card's right edge starts at texture column zero. */
     const int64_t last_u = (int64_t)(tex->w - 1) * 65536;
@@ -3122,23 +3196,29 @@ static int sat_queue_shape(sat_queue *queue, const sat_shape *shape)
         float corners[WTB_MAX_POLY_VERTS][3];
         for (int v = 0; v < poly->n; v++) sat_shape_vertex(shape, &object->verts[poly->idx[v]], corners[v]);
         if (!dos_front_face(object, poly, corners, queue->eye)) continue;
-        int outside = 15, farthest = INT_MIN, nearest = INT_MAX;
+        sat_polygon polygon;
+        sat_clip_polygon(queue, poly, corners, &polygon);
+        if (polygon.count < 3) continue;
+        int outside = 15;
         int64_t total = 0;
-        for (int v = 0; v < poly->n; v++) {
-            const int index = poly->idx[v];
-            const int depth = 4 * ((int)queue->eye[1] - (int)lroundf(corners[v][1]));
-            if (depth > farthest) farthest = depth;
+        int nearest = INT_MAX, farthest = INT_MIN;
+        for (int v = 0; v < polygon.count; v++) {
+            const sat_camera_point point = polygon.corners[v];
+            const int index = point.index;
+            const int depth = point.depth;
             if (depth < nearest) nearest = depth;
+            if (depth > farthest) farthest = depth;
             total += depth;
-            /* At 0x130d8 a vertex already projected for this shape contributes
-             * a zero outcode, even when its cached projection lies offscreen. */
-            if (queue->projected[index]) outside = 0;
+            /* At 0x130d8 a cached vertex contributes a zero outcode.
+             * The intersected points are new for each face. */
+            if (index >= 0 && queue->projected[index]) outside = 0;
             else {
                 int pixel[2];
-                sat_project(queue, corners[v], pixel);
-                outside &= (pixel[0] < -side ? 1 : pixel[0] >= queue->width - side ? 2 : 0) |
-                           (pixel[1] < 0 ? 4 : pixel[1] >= queue->height ? 8 : 0);
-                queue->projected[index] = 1;
+                sat_project_camera(queue, point, pixel);
+                const int x = pixel[0], y = pixel[1];
+                outside &= (x < -side ? 1 : x >= queue->width - side ? 2 : 0) |
+                           (y < 0 ? 4 : y >= queue->height ? 8 : 0);
+                if (index >= 0) queue->projected[index] = 1;
             }
         }
         if (outside) continue;
@@ -3149,7 +3229,7 @@ static int sat_queue_shape(sat_queue *queue, const sat_shape *shape)
             queue->faces = faces;
             queue->capacity = capacity;
         }
-        const int key = flags & DOS_DEPTH_AVERAGE ? (int)(total / poly->n) :
+        const int key = flags & DOS_DEPTH_AVERAGE ? (int)(total / polygon.count) :
                         flags & DOS_DEPTH_NEAREST ? nearest : farthest;
         queue->faces[queue->count++] = (sat_face){poly, *shape, key};
     }
@@ -3160,72 +3240,80 @@ static void sat_ground_face(const sat_queue *queue, const mech3d_part *part,
                             const wtb_object *object, const wtb_poly *poly, int queued)
 {
     const int group = ((poly->color >> 12) & 7) == 3 ? SAT_COL[10] : ((poly->color >> 4) & 0xf0);
-    int vertices[WTB_MAX_POLY_VERTS][2], shade[WTB_MAX_POLY_VERTS];
+    int vertices[SAT_CLIPPED_VERTICES][2], shade[SAT_CLIPPED_VERTICES];
     float points[WTB_MAX_POLY_VERTS][3];
     for (int v = 0; v < poly->n; v++) sat_vertex(part, &object->verts[poly->idx[v]], points[v]);
     if (!queued && !dos_front_face(object, poly, points, queue->eye)) return;
-    for (int v = 0; v < poly->n; v++) {
-        sat_project(queue, points[v], vertices[v]);
-        shade[v] = (group | sat_dos_shade(points[v][1])) * 65536;
+    sat_polygon polygon;
+    sat_clip_polygon(queue, poly, points, &polygon);
+    if (polygon.count < 3) return;
+    for (int v = 0; v < polygon.count; v++) {
+        const float height = queue->eye[1] - polygon.corners[v].depth * 0.25f;
+        sat_project_camera(queue, polygon.corners[v], vertices[v]);
+        shade[v] = (group | sat_dos_shade(height)) * 65536;
     }
-    sat_dos_fill(vertices, shade, poly->n, -(queue->width - 640) / 2, queue->width, queue->height);
+    sat_dos_fill(vertices, shade, polygon.count, -(queue->width - 640) / 2, queue->width, queue->height);
 }
 
-/* The DOS VFX line (0x53821), carrying a truncated 32-bit fraction from the original first endpoint. */
+typedef struct {
+    int start, other, direction, other_direction, major, steep;
+    uint64_t fraction;
+} dos_line;
+
+/* The DOS VFX line (0x53821) starts at the first endpoint and carries
+ * a truncated 32-bit fraction along its major axis. */
+static dos_line dos_line_setup(int x0, int y0, int x1, int y1)
+{
+    const int dx = abs(x1 - x0), dy = abs(y1 - y0);
+    const int steep = dy > dx;
+    const int major = steep ? dy : dx, minor = steep ? dx : dy;
+    const int direction = (steep ? y1 >= y0 : x1 >= x0) ? 1 : -1;
+    const int other_direction = (steep ? x1 >= x0 : y1 >= y0) ? 1 : -1;
+    const uint64_t fraction = major ? ((uint64_t)minor << 32) / (uint64_t)major : 0;
+    return (dos_line){steep ? y0 : x0, steep ? x0 : y0, direction, other_direction, major, steep, fraction};
+}
+
+static int dos_line_other(const dos_line *line, int step)
+{
+    return line->other + line->other_direction * (int)((0x80000000u + (uint64_t)step * line->fraction) >> 32);
+}
+
 static void dos_raster_line(uint32_t *pixels, int w, int h, int x0, int y0, int x1, int y1, uint32_t color)
 {
-    int dx = abs(x1 - x0), dy = abs(y1 - y0), steep = dy > dx;
-    int major = steep ? dy : dx, minor = steep ? dx : dy;
-    int start = steep ? y0 : x0, other = steep ? x0 : y0;
-    int limit = steep ? h : w, other_limit = steep ? w : h;
-    int direction = (steep ? y1 >= y0 : x1 >= x0) ? 1 : -1;
-    int other_direction = (steep ? x1 >= x0 : y1 >= y0) ? 1 : -1;
-    int first = direction > 0 ? -start : start - (limit - 1);
-    int last = direction > 0 ? (limit - 1) - start : start;
-    const uint64_t fraction = major ? ((uint64_t)minor << 32) / (uint64_t)major : 0;
+    const dos_line line = dos_line_setup(x0, y0, x1, y1);
+    const int limit = line.steep ? h : w, other_limit = line.steep ? w : h;
+    int first = line.direction > 0 ? -line.start : line.start - (limit - 1);
+    int last = line.direction > 0 ? (limit - 1) - line.start : line.start;
     if (first < 0) first = 0;
-    if (last > major) last = major;
+    if (last > line.major) last = line.major;
     for (int step = first; step <= last; step++) {
-        int a = start + direction * step;
-        int b = other + other_direction * (int)((0x80000000u + (uint64_t)step * fraction) >> 32);
+        const int a = line.start + line.direction * step, b = dos_line_other(&line, step);
         if (b >= 0 && b < other_limit) {
-            int x = steep ? b : a, y = steep ? a : b;
+            const int x = line.steep ? b : a, y = line.steep ? a : b;
             pixels[(size_t)y * (size_t)w + (size_t)x] = color;
         }
     }
 }
 
-/* The DOS flat fill steps each edge in 16.16 and covers both span endpoints. */
+/* DOS 0x59180 follows the polygon's edge chains through coincident
+ * vertices and draws both ends of each span. */
 static void dos_raster_face(uint32_t *pixels, int w, int h, const int *x, const int *y, int n, uint32_t color)
 {
-    int first = y[0], last = y[0];
-    for (int i = 1; i < n; i++) {
-        if (y[i] < first) first = y[i];
-        if (y[i] > last) last = y[i];
+    int vertices[SAT_CLIPPED_VERTICES][2], zero[SAT_CLIPPED_VERTICES] = {0};
+    int top = 0, bottom = y[0];
+    for (int i = 0; i < n; i++) {
+        vertices[i][0] = x[i];
+        vertices[i][1] = y[i];
+        if (y[i] <= y[top]) top = i;
+        if (y[i] > bottom) bottom = y[i];
     }
-    if (first < 0) first = 0;
-    if (last >= h) last = h - 1;
-    for (int row = first; row <= last; row++) {
-        int left = w, right = -1;
-        for (int i = 0; i < n; i++) {
-            int a = i, b = (i + 1) % n;
-            if (y[a] > y[b]) { int temp = a; a = b; b = temp; }
-            if (row < y[a] || row > y[b]) continue;
-            if (y[a] == y[b]) {
-                if (x[a] < left) left = x[a];
-                if (x[b] < left) left = x[b];
-                if (x[a] > right) right = x[a];
-                if (x[b] > right) right = x[b];
-            } else {
-                const int64_t step = ((int64_t)x[b] - x[a]) * 65536 / (y[b] - y[a]);
-                const int at = (int)(((int64_t)x[a] * 65536 + step * (row - y[a]) + 32768) >> 16);
-                if (at < left) left = at;
-                if (at > right) right = at;
-            }
-        }
-        if (left < 0) left = 0;
-        if (right >= w) right = w - 1;
-        for (int col = left; col <= right; col++) pixels[(size_t)row * (size_t)w + (size_t)col] = color;
+    const int first = y[top];
+    if (first == bottom) return;
+    for (int row = first < 0 ? 0 : first; row <= bottom && row < h; row++) {
+        const dos_gouraud_span span = dos_gouraud_row(vertices, zero, n, top, bottom, row);
+        const int start = span.x < 0 ? 0 : span.x;
+        const int end = span.x + span.width < w ? span.x + span.width : w - 1;
+        for (int col = start; col <= end; col++) pixels[(size_t)row * (size_t)w + (size_t)col] = color;
     }
 }
 
@@ -3233,24 +3321,28 @@ static void sat_ground_outline(const sat_queue *queue, const sat_face *face)
 {
     const sat_shape *shape = &face->shape;
     const wtb_poly *poly = face->poly;
-    int x[WTB_MAX_POLY_VERTS], y[WTB_MAX_POLY_VERTS];
+    int x[SAT_CLIPPED_VERTICES], y[SAT_CLIPPED_VERTICES];
+    float points[WTB_MAX_POLY_VERTS][3];
     const int side = (queue->width - 640) / 2;
-    for (int v = 0; v < poly->n; v++) {
-        float point[3];
+    for (int v = 0; v < poly->n; v++)
+        sat_shape_vertex(shape, &shape->object->verts[poly->idx[v]], points[v]);
+    sat_polygon polygon;
+    sat_clip_polygon(queue, poly, points, &polygon);
+    if (polygon.count < 3) return;
+    for (int v = 0; v < polygon.count; v++) {
         int pixel[2];
-        sat_shape_vertex(shape, &shape->object->verts[poly->idx[v]], point);
-        sat_project(queue, point, pixel);
+        sat_project_camera(queue, polygon.corners[v], pixel);
         x[v] = pixel[0] + side;
         y[v] = pixel[1];
     }
     uint32_t *pixels = g_sat_ground.pixels;
     if (shape->raster != SAT_DRAW_EDGE)
-        dos_raster_face(pixels, queue->width, queue->height, x, y, poly->n, g_sat_ground.palette[0]);
+        dos_raster_face(pixels, queue->width, queue->height, x, y, polygon.count, g_sat_ground.palette[0]);
     if (shape->raster == SAT_DRAW_SILHOUETTE) return;
     const int ink = shape->raster == SAT_DRAW_EDGE ? (poly->color >> 4) & 255 : shape->colour;
     const uint32_t colour = g_sat_ground.palette[ink];
-    for (int i = 0; i < poly->n; i++) {
-        const int j = (i + 1) % poly->n;
+    for (int i = 0; i < polygon.count; i++) {
+        const int j = (i + 1) % polygon.count;
         dos_raster_line(pixels, queue->width, queue->height, x[j], y[j], x[i], y[i], colour);
     }
 }
@@ -3264,17 +3356,18 @@ static int sat_ground_queue(sat_queue *queue, sat_shape *shapes, int count)
         const mech3d *model = hull->repr;
         if (!model) continue;
         const combat_unit *unit = hull->unit < 0 ? &g_sim.player_unit : &g_sim.units[hull->unit];
-        const unsigned gone = mech3d_fly_mask(unit->loc_gone);
         const int actor = hull->unit;
+        /* DOS leaves unavailable hulls out of the queue entirely. An invisible
+         * entry would still change the order of equal-depth scenery. */
+        if (unit->destroyed || unit->shutdown ||
+            (actor >= 0 && g_sim.powered_down && g_sim.powered_down[actor])) continue;
+        const unsigned gone = mech3d_fly_mask(unit->loc_gone);
         const int side = actor < 0 || g_actors[actor].friendly ? 0 : g_actors[actor].alliance == 2 ? 2 : 1;
-        const int unavailable = unit->destroyed || unit->shutdown ||
-                                (actor >= 0 && g_sim.powered_down && g_sim.powered_down[actor]);
-        const int raster = unavailable ? SAT_DRAW_NONE : SAT_DRAW_WIRE;
         for (int j = model->part_count - 1; j >= 0; j--) {
             const mech3d_part *part = &model->parts[j];
             if (part->hidden || !part->model.object_count || !part->model.objects[0].vert_count ||
                 mech3d_fly_loc(model, j, gone)) continue;
-            const sat_shape shape = {part, &part->model.objects[0], 0, raster, SAT_COL[side]};
+            const sat_shape shape = {part, &part->model.objects[0], 0, SAT_DRAW_WIRE, SAT_COL[side]};
             if (!sat_queue_shape(queue, &shape)) return 0;
         }
     }
@@ -3327,7 +3420,10 @@ static int sat_dos_ground(const sat_item *items, int count, int ground_count, in
             for (int c = 0; c < 3; c++) pixel |= (uint32_t)lroundf(HP(i)[c] * 255.0f) << (c * 8);
             g_sat_ground.palette[i] = pixel;
         }
-        sat_queue queue = {.eye = eye, .width = width, .height = height, .pad = pad, .scale = scale};
+        /* DOS 0x11a0e extends the far plane to a negative planet altitude. */
+        const int64_t far_depth = 4 * ((int64_t)range - (g_sat_min_y < 0 ? g_sat_min_y : 0));
+        sat_queue queue = {.eye = eye, .width = width, .height = height, .pad = pad, .scale = scale,
+                           .far_depth = far_depth};
         const int ranked = shapes && sat_ground_queue(&queue, shapes, shape_count);
         if (!ranked) {
             for (int i = 0; i < count; i++) {
@@ -3362,10 +3458,105 @@ static int sat_dos_ground(const sat_item *items, int count, int ground_count, in
 }
 
 typedef struct {
-    float eye[3], heading, zoom;
-    int level, radar_layout, valid;
+    float eye[3], raster_eye[3], scroll[2], heading, zoom;
+    int level, radar_layout, pad;
 } sat_view;
 static sat_view g_sat_history;
+
+static int32_t dos_radar_aspect(int width, int height);
+static void dos_edge_point(int w, int h, int x, int y, int *ox, int *oy);
+
+static void sat_sight_line(const hud_win *viewport, int x0, int y0, int x1, int y1)
+{
+    const dos_line line = dos_line_setup(x0, y0, x1, y1);
+    float triangles[128 * 12];
+    int count = 0;
+    for (int step = 0; step <= line.major; step++) {
+        const int a = line.start + line.direction * step, b = dos_line_other(&line, step);
+        const int px = line.steep ? b : a, py = line.steep ? a : b;
+        const float x = (float)px * viewport->ux, right = (float)(px + 1) * viewport->ux;
+        const float y = (float)py * viewport->uy, bottom = (float)(py + 1) * viewport->uy;
+        const float pixel[12] = {x, y, right, y, right, bottom, x, y, right, bottom, x, bottom};
+        memcpy(triangles + count * 12, pixel, sizeof pixel);
+        if (++count == 128) {
+            hud_tris(g_hud, triangles, count * 2, HP(1));
+            count = 0;
+        }
+    }
+    if (count) hud_tris(g_hud, triangles, count * 2, HP(1));
+}
+
+/* 0x120c0 and 0x140f0 use the cockpit field of view and intersect each
+ * fixed-point ray with the map edges. Keep its angles on wide viewports. */
+static void sat_sight_lines(int w, int h, float heading, float zoom)
+{
+    const hud_win viewport = hud_window(0, 0, 319, 199, 0, 0);
+    const int cols = viewport.x1 + 1, height = viewport.y1 + 1;
+    if (cols <= 0 || height <= 0) return;
+    const int width = !g_frame_320 && (float)w > (float)h * 4.0f / 3.0f ?
+                      (int)lrintf((float)height * (float)w / (float)h) : cols;
+    const int offset = (width - cols) / 2;
+    const int centre_x = width / 2, centre_y = height / 2;
+    const int32_t aspect = dos_radar_aspect(cols, height);
+    const int32_t half = glr_dos_atan2(65536, (int32_t)lrintf(fmaxf(zoom, 1.0f) * 65536.0f));
+    const int32_t angle = 0x5a0000 - (int32_t)lrintf(heading * 65536.0f);
+    for (int side = -1; side <= 1; side += 2) {
+        const int32_t ray = angle + side * half;
+        const int x = glr_dos_cos(ray) >> 13;
+        const int y = fx16_round((int64_t)(glr_dos_sin(ray) >> 13) * aspect);
+        int end_x, end_y;
+        dos_edge_point(width, height, centre_x + x, centre_y - y, &end_x, &end_y);
+        sat_sight_line(&viewport, centre_x - offset, centre_y, end_x - offset, end_y);
+    }
+}
+
+static int current_nav(const char **label);
+
+static void sat_marker_xy(float wx, float wz, float *x, float *y)
+{
+    const sat_queue view = {.eye = g_sat_history.raster_eye, .pad = g_sat_history.pad,
+                            .scale = (int)g_sat_history.eye[1] / 640};
+    const float point[3] = {wx, 0.0f, wz};
+    int xy[2];
+    sat_project(&view, point, xy);
+    *x = (float)xy[0] + g_sat_history.scroll[0];
+    *y = (float)(xy[1] - view.pad) + g_sat_history.scroll[1];
+}
+
+static void sat_marker_edge(const hud_sprite *sprite, float left, float right, float bottom, float *x, float *y)
+{
+    /* Preserve the two-pixel margin, accounting for the sprite's hotspot. */
+    const float dx = *x - 320.0f, dy = *y - 240.0f;
+    const float edge_x = dx < 0 ? left + hud_px_x(g_hud, 2 - sprite->left)
+                               : right - hud_px_x(g_hud, 2 + sprite->left + sprite->w);
+    const float edge_y = dy < 0 ? hud_px_y(g_hud, 2 - sprite->top)
+                               : bottom - hud_px_y(g_hud, 2 + sprite->top + sprite->h);
+    const float tx = fabsf(dx) > 1e-3f ? (edge_x - 320.0f) / dx : 1.0f;
+    const float ty = fabsf(dy) > 1e-3f ? (edge_y - 240.0f) / dy : 1.0f;
+    const float scale = fminf(1.0f, fminf(tx, ty));
+    *x = 320.0f + dx * scale;
+    *y = 240.0f + dy * scale;
+}
+
+/* DOS 0x11f60 draws the map's waypoints independently of the instruments. */
+static void sat_waypoints(int h, int selected)
+{
+    const float left = hud_left_x(g_hud), right = 640.0f - left;
+    const float bottom = 480.0f * h / hud_screen_y(g_hud, 480.0f);
+    for (int i = g_sim.nav_count - 1; i >= 0; i--) {
+        if (!g_sim.navs[i].selectable) continue;
+        float x, y;
+        sat_marker_xy(g_sim.navs[i].x, g_sim.navs[i].z, &x, &y);
+        const int visited = i < 256 && g_nav_seen[i];
+        const hud_sprite *sprite = i == selected ? &g_hs_rtnp[visited] : &g_hs_rnp[visited];
+        if (x < left || x > right || y < 0 || y > bottom) {
+            if (i != selected) continue;
+            sprite = &g_hs_rtof[0];
+            sat_marker_edge(sprite, left, right, bottom, &x, &y);
+        }
+        if (sprite->tex) hud_draw(g_hud, sprite, x, y, NULL);
+    }
+}
 
 static void sat_readouts(int level, float heading)
 {
@@ -3410,7 +3601,6 @@ static void sat_draw(int w, int h, int radar_layout, float blend, const sat_view
         player_render_eye(centre);   /* DOS 0x119e7 uses the placed eye's horizontal coordinates. */
         centre[1] = range;
         if (!mw2_development_env("MW2_HULL_FULL")) msim_dos_satellite_lods(&g_sim, centre);
-        g_sat_history = (sat_view){{centre[0], centre[1], centre[2]}, heading, zoom, level, radar_layout, pad != 0};
     }
     const float ex = centre[0], ez = centre[2];
     float display[2] = {ex, ez};
@@ -3438,6 +3628,14 @@ static void sat_draw(int w, int h, int radar_layout, float blend, const sat_view
             display[1] = ez + (camera.previous[1] - ez) * (1.0f - blend);
         }
     } else camera.valid = 0;
+    if (dos && !retained) {
+        g_sat_history = (sat_view){
+            .eye = {ex, centre[1], ez},
+            .raster_eye = {raster_centre[0], centre[1], raster_centre[2]},
+            .scroll = {(raster_centre[0] - display[0]) / scale, (display[1] - raster_centre[2]) / scale},
+            .heading = heading, .zoom = zoom, .level = level, .radar_layout = radar_layout, .pad = pad
+        };
+    }
     /* the view's half extents in world units (the window can be wider than 4:3) */
     const float margin = 2000.0f + pad / sc;
     const float hx = (float)w / ((float)h * 4.0f / 3.0f) * range * 0.5f + margin, hz = range * 0.375f + margin;
@@ -3674,17 +3872,8 @@ static void sat_draw(int w, int h, int radar_layout, float blend, const sat_view
         }
     }
     if (dos && radar_layout) {
-        /* DOS draws the map's field-of-view lines before the compass and readouts. */
-        const hud_win viewport = hud_window(0, 0, 0, 0, 0, 0);
-        const float x = 320.0f + viewport.ux * 0.5f, y = 240.0f + viewport.uy * 0.5f;
-        const float radians = heading * 3.14159265f / 180.0f;
-        const float half_fov = atanf(1.0f / fmaxf(zoom, 1.0f));
-        for (int side = -1; side <= 1; side += 2) {
-            const float angle = radians + half_fov * (float)side;
-            hud_line(g_hud, x, y, x + 420.0f * sinf(angle), y - 420.0f * cosf(angle), 1.0f, HP(1));
-        }
-        /* The DOS line includes its first pixel at the shared endpoint. */
-        hud_rect(g_hud, 320.0f, 240.0f, viewport.ux, viewport.uy, HP(1));
+        sat_sight_lines(w, h, heading, zoom);
+        if (g_hud_off && !retained) sat_waypoints(h, g_tgt_sel < 0 ? current_nav(NULL) : -1);
         sat_readouts(level, heading);
     }
 }
@@ -5611,7 +5800,7 @@ static void dos_scene(glr *r, prj_archive *ma, const char *mission)
     int k, c, pal_id = -1, luma_id = 2;
     static uint8_t luma[4096];
     int have_luma = 0;
-    g_dos_fill_disabled = g_dos_history_valid = g_dos_indexed_frame = g_sat_history.valid = 0;
+    g_dos_fill_disabled = g_dos_history_valid = g_dos_indexed_frame = g_sat_history.pad = 0;
     g_sat_min_y = 0;
     g_sat_max_y = 20000;
     snprintf(name, sizeof name, "%.4sSCN1", mission);
@@ -8916,7 +9105,7 @@ static void classic_flight_cleanup(void)
     memset(&g_hs_edge, 0, sizeof g_hs_edge);
 
     g_drop_tex = g_frame_tgt = g_dos_palette_texture = 0;
-    g_dos_indexed_frame = g_dos_history_valid = g_sat_history.valid = 0;
+    g_dos_indexed_frame = g_dos_history_valid = g_sat_history.pad = 0;
 #ifndef MW2_RB_GL12
     g_modern_scene = 0;
     g_modern_scene_w = g_modern_scene_h = 0;
@@ -11527,7 +11716,7 @@ int main(int argc, char **argv)
         if (use_dos_history && !g_dos_history_valid) {
             rb_viewport(0, 0, w, h);
             rb_scissor(0, 0, 0, 0, 0);
-            if (!g_satmap && g_sat_history.valid && g_hud && g_sim_ok) {
+            if (!g_satmap && g_sat_history.pad && g_hud && g_sim_ok) {
                 /* Seed the cockpit with the previous map's indexed raster.
                  * The live map interpolates RGB for display between updates. */
                 rb_clear(HP(0xef), 1, 1);
@@ -11541,7 +11730,7 @@ int main(int argc, char **argv)
             }
             g_dos_history_valid = 1;
         }
-        if (!g_satmap) g_sat_history.valid = 0;
+        if (!g_satmap) g_sat_history.pad = 0;
 #ifndef MW2_RB_GL12
         if (cockpit_samples > 1 && g_frame_tgt && !g_satmap) supersample = modern_scene_target(w, h);
 #endif
@@ -12691,7 +12880,9 @@ int main(int argc, char **argv)
                     const float sat_right = 640.0f - sat_left;
                     const float sat_bottom = g_satmap ? 480.0f * h / hud_screen_y(g_hud, 480.0f) : 480.0f;
                     int nvt = tgt < 0 ? current_nav(NULL) : -1;
-                    for (q = -1 - g_sim.nav_count; q < g_actor_count + g_sim.bld_count; q++) {
+                    const int dos_map = g_satmap && g_tex_kind == 3;
+                    if (dos_map) sat_waypoints(h, nvt);
+                    for (q = dos_map ? 0 : -1 - g_sim.nav_count; q < g_actor_count + g_sim.bld_count; q++) {
                         float wx, wz, ddx, ddz, ax, ay, bx, by, dd2;
                         int sd = 1, istgt, nvq = -1, set3 = 0;
                         const hud_sprite *sp;
@@ -12725,6 +12916,7 @@ int main(int argc, char **argv)
                         ddz = (wz - (float)g_pl.origin[2]) / rcm;
                         ax = ddx * cosf(ly) - ddz * sinf(ly); ay = ddx * sinf(ly) + ddz * cosf(ly);   /* aligned with the legs (north on the map) */
                         bx = px + ax * rr2; by = py - ay * rr2;
+                        if (dos_map) sat_marker_xy(wx, wz, &bx, &by);
                         dd2 = (bx - cx) * (bx - cx) + (by - cy) * (by - cy);
                         if (g_satmap)
                             dd2 = (bx < sat_left || bx > sat_right || by < 0 || by > sat_bottom) ? 1e12f : 0.0f;
@@ -12749,17 +12941,7 @@ int main(int argc, char **argv)
                                 float ang = atan2f(bx - cx, cy - by), rim = (float)(rr - 1);
                                 bx = (float)(rcx + (int)-floorf(-rim * sinf(ang))) * rw.ux; by = (float)(rcy - (int)floorf(rim * cosf(ang))) * rw.uy;
                             } else if (g_satmap) {
-                                /* Clip the bearing ray to the drawable, allowing for the sprite's hotspot. */
-                                const float dx = bx - cx, dy = by - cy;
-                                const float edge_x = dx < 0 ? sat_left + hud_px_x(g_hud, 2 - sp->left)
-                                                           : sat_right - hud_px_x(g_hud, 2 + sp->left + sp->w);
-                                const float edge_y = dy < 0 ? hud_px_y(g_hud, 2 - sp->top)
-                                                           : sat_bottom - hud_px_y(g_hud, 2 + sp->top + sp->h);
-                                const float tx = fabsf(dx) > 1e-3f ? (edge_x - cx) / dx : 1.0f;
-                                const float ty = fabsf(dy) > 1e-3f ? (edge_y - cy) / dy : 1.0f;
-                                const float scale = fminf(1.0f, fminf(tx, ty));
-                                bx = cx + dx * scale;
-                                by = cy + dy * scale;
+                                sat_marker_edge(sp, sat_left, sat_right, sat_bottom, &bx, &by);
                             } else {   float l = sqrtf(dd2); bx = cx + (bx - cx) * rad / l; by = cy + (by - cy) * rad / l; }
                         } else if (nvq >= 0) {
                             int rch = nvq < 256 && g_nav_seen[nvq];

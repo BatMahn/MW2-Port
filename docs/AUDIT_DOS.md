@@ -611,6 +611,80 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   All three Wolf Trial captures remain exact. The 22 focused OpenGL
   sequences pass, including city scrolling, target displays and all
   five Bone Machine checks.
+- The overhead camera extends its far plane below sea level only for
+  planets with a negative lower altitude bound (0x11a0e). DOS rejects
+  faces with every corner beyond that plane before caching screen
+  coordinates (0x3e327). The port now does the same. Armor Veil's two
+  low faces disappear at the default range, reducing the paired
+  640 × 480 frame from 3,909 differing pixels to 15. At 500 m only
+  eight differ. The three paired frames from each city map retain
+  their previous results.
+- The overhead field-of-view lines intersect the window edges using
+  the integer slope calculation at 0x140f0 and 0x14240 and the VFX
+  pixel steps at 0x53821. At 640 × 480 in Temper Edge, the native
+  segments start at (320, 240) and end at (0, 326) and (384, 480).
+  The port draws those inclusive pixel lines in batches. At 500 m,
+  Temper Edge improves from 157 to six differing pixels. The three
+  paired frames from each of the other five maps keep their
+  previous results.
+- At native 640 × 480, the overhead view projects north using the
+  fixed-point coefficient 67,100,672 and rounds at 0x3de15. At the
+  training platform, the native offset of −8,640 cm becomes −4,319
+  view units, placing the rear edge on row 349. The old halving
+  put it on row 350. Matching the transform reduces the first Wolf
+  lesson's 500 m frame from 86 differing pixels to eight. The
+  equivalent Jade Falcon capture drops from 226 to 148. Three
+  paired Wolf Trial frames still match every pixel.
+- At 500 m with instruments hidden, the port's overhead face queue
+  previously contained the original 196 Jade Falcon training entries plus 16
+  non-drawing hull entries, and the original 206 Wolf entries plus
+  26. These extra hulls affect the original quicksort's placement of
+  faces with the same depth. Keeping unavailable hulls out of the
+  renderer's queue leaves the collision representations intact and
+  makes all six paired training frames exact, including the default,
+  500 m, and instruments-hidden views for each faction.
+- The map's waypoint pass sends the world coordinates through
+  0x13130, the same projector used for the terrain. The port now
+  projects its waypoints and selected targets on that grid and
+  applies the same interpolated scroll as the terrain. At 500 m
+  all six sampled maps now match DOS with the instruments visible.
+  In Armor Veil, the first differing waypoint pixel was three rows
+  too low. The map now draws waypoints when the instruments are
+  hidden, restoring the five-pixel cross in each of Armor Veil,
+  Temper Edge, Iron Piston, and Velvet Hammer. Visible and hidden
+  maps share marker selection and clipping. The widescreen replay
+  retains the two-pixel inset on both edges after toggling the HUD.
+- Armor Veil's default view has two outline faces with consecutive
+  corners that project to the same pixel. DOS 0x59180 walks the
+  polygon's edge chains through those corners and fills four black
+  pixels on the bottom spans. The port now uses the edge walk for
+  those fills. All three Armor Veil views match. Across the 18
+  focused pairs, 15 match in full. The remaining three differ by
+  12 pixels combined.
+- The expanded overhead audit captures three stationary SVGA
+  frames from each of 49 scenarios. Five short arena openings end
+  before the standard capture ticks and use earlier samples. In
+  the 44 standard openings, 70 of 132 frames match pixel for pixel,
+  including all 36 Cadet Training frames. The five earlier arenas
+  still differ in all 15 samples.
+- At 500 m in Silent Thunder, mountain polygons cross the map's
+  161 cm near plane. DOS rejects polygons fully behind the plane
+  and intersects crossing edges in fixed-point camera space
+  (0x3e31d and 0x3de4e). The port now clips terrain, outlines and
+  effect cards before calculating their sort keys or drawing
+  their pixels. The 500 m captures improve from 7,972 and 8,073
+  differing pixels to nine each. The other 130 frames from the
+  44 standard openings keep their previous results. In the
+  144 Hz moving replay, the clipped slope scrolls over all 23
+  sampled display transitions across six simulation updates.
+- Scorching Sand's largest map difference traces to an 80° mesa.
+  A source vertex lands at (−66, 328) in DOS and (−65, 328) with the
+  port's floating-point placement. The one-pixel shift changes
+  which shade starts the clipped scanlines. A fixed-point yaw
+  probe for static scenery reduces that frame from 668 differing
+  pixels to 205, but loses four matching pixels in Velvet Hammer.
+  Applying fixed rotations to animated objects also introduces
+  differences. These placement probes remain outside the renderer.
 - The DOS planet loader keeps the PLNT altitude pair whenever either entry is set
   (0x4e6ca). Cadet Training supplies 0 and 40,000 cm. The overhead shade routine
   divides by the signed span before it clamps the palette ramp (0x12790). At 500 m
