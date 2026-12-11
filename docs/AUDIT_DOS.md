@@ -724,6 +724,29 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   settings. Of the 147 paired captures, 136 now match pixel for
   pixel, with 222 differing pixels across the standard frames
   and 934 across the early arena frames.
+- The Velvet Hammer arena's dome has OBJ parent -2, so its native
+  shape has no owning tree at offset 24. The sky setup at 0x103df
+  leaves it in the regular world queue. The campaign dome has an
+  owning tree and is detached. Reusing the cockpit renderer's
+  sky-root selection retains the arena dome's 17 faces in the
+  default map and makes all three early arena captures exact.
+- The Scorching Sand mesa TLBMESAK enters the DOS map queue even
+  though its authored origin lies 82,276 cm north of the camera.
+  Its transformed sphere centre and 45,225 cm radius pass the
+  map bounds test. The old preliminary origin test rejected all
+  61 of its faces, changing the tie order of other terrain. The
+  ranked DOS queue now uses the model sphere directly. That makes
+  the remaining Scorching Sand campaign and arena frames exact.
+  All 15 early views and 126 of 132 standard views now match
+  pixel for pixel. The six standard differences total 17 pixels.
+- The native VFX dispatcher (0x3ccf0) draws a queued one-vertex
+  light using the low byte of its current material, without
+  polygon shading. It uses that same byte for line primitives.
+  Rendering these primitives removes the remaining vehicle-light
+  differences in Bronze Anvil, Teal and Umber Wall. All 15 early
+  frames and 131 of 132 standard frames now match. The two
+  remaining pixels are black point faces at two star deployment
+  positions in the Hazen Arena trial (JILLSCN1).
 - In all 15 paired captures from the five short arena openings, the
   port previously drew a Bearing line under the mission objective
   message. DOS 0x11ad5 skips both map readouts until the powered

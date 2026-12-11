@@ -2709,6 +2709,15 @@ int mech3d_is_force_shield(const mech3d_part *part)
     return strcmp(part->rec, "GOLDARE8") == 0 && strcmp(part->model_name, "TL1SHIEL") == 0;
 }
 
+int mech3d_dos_sky_root(const mech3d *m)
+{
+    /* DOS prepends root objects and detaches the class-0x90 object's
+     * owning tree (0x103df). An OBJ parent of -2 supplies no owner. */
+    for (int i = m->part_count; i-- > 0;)
+        if (m->parts[i].parent_obj == -1 && (m->parts[i].objtype & 0xf0) == 0x90) return i;
+    return -1;
+}
+
 int mech3d_part_in_tree(const mech3d *m, int part, int root)
 {
     if (root < 0 || root >= m->part_count || part < 0 || part >= m->part_count) return 0;

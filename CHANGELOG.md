@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.60 (2026-12-11)
+
+- Keep the Velvet Hammer trial arena’s dome in the DOS Satellite View draw order. Its dome edges now match the original at the tested map zoom levels.
+- Use transformed scenery bounds for DOS Satellite View culling. Scorching Sand’s large mesa now enters the depth sort at the same distance as in DOS, restoring the surrounding terrain’s draw order.
+- Draw DOS Satellite View point lights and line primitives with their original palette colors. This restores vehicle lights in the tested openings of Bronze Anvil, Teal, and Umber Wall.
+- Verify 147 paired DOS Satellite View captures at 640 × 480. Of those, 146 match pixel for pixel. The remaining Hazen Arena capture differs by two pixels at deployment points.
+
 ## v2.59 (2026-12-11)
 
 - Match DOS Satellite View placement for rotated scenery and preserve edge-on faces in the depth sort. The Scorching Sand mesa edge and Velvet Hammer spike render at their original positions.

@@ -4940,6 +4940,45 @@ def dos_satellite_background_face_order(c):
 
 
 @sequence
+def dos_satellite_undetached_arena_dome(c):
+    """The arena dome has no owning sky tree and stays in the DOS map."""
+    from PIL import Image
+
+    frames = ' '.join(map(str, range(168, 827, 14)))
+    run = c.run(secs=4.5, throttle=0, twist=0, mission='MAR2SCN1', dos_look=True,
+                size='640x480', mech='maddog/mdg00std',
+                keys=[(637 / 182, 'f3'), (707 / 182, 'x'), (763 / 182, 'f11')],
+                shots=[(679 / 182, 'wide'), (749 / 182, 'hidden')],
+                env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_CLAN': '0', 'SDL_AUDIODRIVER': 'none'})
+    for shot, points in (('wide', ((308, 64), (189, 235), (164, 391))),
+                         ('hidden', ((146, 74), (63, 204), (14, 450)))):
+        with Image.open(run.shots[shot]) as image:
+            actual = [image.getpixel(point) for point in points]
+        c(actual == [(97, 121, 130)] * len(points), shot + ' draws the dome edge', str(actual))
+
+
+@sequence
+def dos_satellite_vehicle_light_points(c):
+    """The DOS map plots vehicle lights with their current palette indices."""
+    from PIL import Image
+
+    frames = ' '.join(map(str, range(168, 1555, 14)))
+    run = c.run(secs=8.55, throttle=0, twist=0, mission='TEALSCN1', dos_look=True,
+                size='640x480', mech='maddog/mdg00std', keys=[(1393 / 182, 'f3'), (1463 / 182, 'x')],
+                shots=[(1435 / 182, 'wide'), (1505 / 182, 'zoom')],
+                env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_CLAN': '0', 'SDL_AUDIODRIVER': 'none'})
+    cases = {
+        'wide': {(341, 196): (0, 0, 0), (380, 196): (0, 0, 0),
+                 (341, 214): (0, 0, 60), (380, 214): (0, 0, 60)},
+        'zoom': dict.fromkeys(((362, 153), (439, 153), (362, 188), (439, 188)), (0, 0, 0)),
+    }
+    for shot, expected in cases.items():
+        with Image.open(run.shots[shot]) as image:
+            actual = {point: image.getpixel(point) for point in expected}
+        c(actual == expected, shot + ' plots the original point colours', str(actual))
+
+
+@sequence
 def dos_satellite_silent_thunder_near_clip(c):
     """Clip terrain at the DOS map's near plane in fixed and scrolling views."""
     from PIL import Image
@@ -5014,7 +5053,8 @@ def dos_satellite_rotated_scenery(c):
     frames = ' '.join(map(str, range(168, 1527, 14)))
     cases = {
         'BROWSCN1': {(2, 325): (28, 4, 16), (3, 325): (44, 8, 16),
-                     (8, 342): (28, 4, 16), (9, 342): (44, 8, 16)},
+                     (8, 342): (28, 4, 16), (9, 342): (44, 8, 16),
+                     (274, 404): (28, 4, 16), (381, 284): (101, 24, 20)},
         'MAROSCN1': {(144, 132): (16, 16, 16), (144, 133): (20, 20, 20),
                      (90, 202): (0, 255, 85), (245, 248): (0, 255, 85), (246, 248): (0, 255, 85)},
     }

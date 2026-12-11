@@ -359,18 +359,6 @@ static void part_sphere(const mech3d_part *part, int dos, float out[4])
     free(w);
 }
 
-/* A part of the sky object's tree: the scene shape of kind 0x90 and the objects under it (MW2.EXE / engine SecondRender:
- * DetachObjTreeShapes, then the frame draws that tree with the far plane at 0x7fffffff and only the frustum test) - the
- * Marooned dome, its struts and windows are drawn at any distance */
-static int sky_tree_root(const mech3d *m)
-{
-    /* The DOS loader prepends root objects. The renderer takes the first
-     * class-0x90 root in that list (MW2.EXE 0x103df). */
-    for (int i = m->part_count; i-- > 0;)
-        if (m->parts[i].parent_obj == -1 && (m->parts[i].objtype & 0xf0) == 0x90) return i;
-    return -1;
-}
-
 /* A Titanium colour kind 1 polygon's palette shade (mercsw 0x1001b5e4 -> 0x1002f5e3, the 16-bit build's DOS-style
  * level): L = the LITE ambient (0x10248b0c) + max(0, I x globalintensity / 128) - the LITE's term when it has one
  * (0x10097cb4), or a point light at the eye when its vector is 888888 x 3 (0x100ad320 -> the camera position
@@ -1681,7 +1669,7 @@ int glr_set_mech(glr *r, const mech3d *m, const uint8_t palette[256][3],
 {
     const mech3d empty = {0};
     const int had_terrain = r->separate_terrain;
-    r->sky_root = sky_tree_root(m);
+    r->sky_root = mech3d_dos_sky_root(m);
     if ((r->dos && r->sky_root >= 0) || r->layer[GLR_SKY].vertex_count) {
         const mech3d *sky = r->dos && r->sky_root >= 0 ? m : &empty;
         if (set_layer(r, GLR_SKY, sky, palette, slots, camo, clan, 0) != 0) return -1;

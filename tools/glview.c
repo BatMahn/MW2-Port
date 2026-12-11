@@ -2819,6 +2819,7 @@ static int sat_sky_root(void)
 {
     const mech3d *world = g_sim.world;
     if (world) {
+        if (g_tex_kind == 3) return mech3d_dos_sky_root(world);
         for (int i = 0; i < world->part_count; i++)
             if ((world->parts[i].objtype & 0xf0) == 0x90) return i;
     }
@@ -3268,10 +3269,15 @@ static int sat_queue_shape(sat_queue *queue, const sat_shape *shape)
     return 1;
 }
 
+static int sat_ground_group(const wtb_poly *poly)
+{
+    return ((poly->color >> 12) & 7) == 3 ? SAT_COL[10] : ((poly->color >> 4) & 0xf0);
+}
+
 static void sat_ground_face(const sat_queue *queue, const sat_shape *shape,
                             const wtb_poly *poly, int queued)
 {
-    const int group = ((poly->color >> 12) & 7) == 3 ? SAT_COL[10] : ((poly->color >> 4) & 0xf0);
+    const int group = sat_ground_group(poly);
     int vertices[SAT_CLIPPED_VERTICES][2], shade[SAT_CLIPPED_VERTICES];
     float points[WTB_MAX_POLY_VERTS][3];
     if (!queued) {
@@ -3366,7 +3372,7 @@ static void sat_ground_outline(const sat_queue *queue, const sat_face *face)
     sat_shape_points(shape, poly, fixed ? &pose : NULL, points);
     sat_polygon polygon;
     sat_clip_polygon(queue, poly, points, &polygon);
-    if (polygon.count < 3) return;
+    if (!polygon.count) return;
     for (int v = 0; v < polygon.count; v++) {
         int pixel[2];
         sat_project_camera(queue, polygon.corners[v], pixel);
@@ -3374,6 +3380,18 @@ static void sat_ground_outline(const sat_queue *queue, const sat_face *face)
         y[v] = pixel[1];
     }
     uint32_t *pixels = g_sat_ground.pixels;
+    if (polygon.count <= 2) {
+        /* The DOS VFX dispatcher draws points and lines with the low
+         * byte of their material, without polygon shading (0x3ccf0). */
+        const int ink = shape->raster == SAT_DRAW_SHADE ? sat_ground_group(poly) :
+                        shape->raster == SAT_DRAW_EDGE ? (poly->color >> 4) & 255 :
+                        shape->raster == SAT_DRAW_SILHOUETTE ? 0 : shape->colour;
+        const int last = polygon.count - 1;
+        dos_raster_line(pixels, queue->width, queue->height, x[0], y[0], x[last], y[last],
+                        g_sat_ground.palette[ink]);
+        return;
+    }
+    if (poly->n < 3) return;
     if (shape->raster != SAT_DRAW_EDGE)
         dos_raster_face(pixels, queue->width, queue->height, x, y, polygon.count, g_sat_ground.palette[0]);
     if (shape->raster == SAT_DRAW_SILHOUETTE) return;
@@ -3422,8 +3440,9 @@ static int sat_ground_queue(sat_queue *queue, sat_shape *shapes, int count)
     glr_dos_depth_sort(indices, keys, 0, queue->count - 1);
     for (int i = 0; i < queue->count; i++) {
         const sat_face *face = &queue->faces[indices[i]];
-        if (face->shape.raster == SAT_DRAW_NONE || face->poly->n < 3) continue;
-        if (face->shape.raster == SAT_DRAW_BITMAP) sat_ground_bitmap(queue, face);
+        if (face->shape.raster == SAT_DRAW_NONE) continue;
+        if (face->poly->n < 3) sat_ground_outline(queue, face);
+        else if (face->shape.raster == SAT_DRAW_BITMAP) sat_ground_bitmap(queue, face);
         else if (face->shape.raster == SAT_DRAW_SHADE)
             sat_ground_face(queue, &face->shape, face->poly, 1);
         else sat_ground_outline(queue, face);
@@ -3720,7 +3739,9 @@ static void sat_draw(int w, int h, int radar_layout, int readouts, float blend, 
                 strcmp(pp->rec, m->parts[generator->intact].rec) == 0) continue;
             /* Long walls, floors and aprons can cross the map while their origins are outside it. */
             const float margin = fmaxf(pp->bounds_radius, 20000.0f);
-            if (fabsf((float)pp->pos[0] - ex) > hx + margin || fabsf((float)pp->pos[2] - ez) > hz + margin) continue;
+            const int outside = fabsf((float)pp->pos[0] - ex) > hx + margin ||
+                                fabsf((float)pp->pos[2] - ez) > hz + margin;
+            if (outside && !(src == -2 && ground_shapes)) continue;
             if (src != -2) col = SAT_COL[sd];   /* a unit: its side */
             else {
                 int b, thing = -1;
@@ -3753,6 +3774,9 @@ static void sat_draw(int w, int h, int radar_layout, int readouts, float blend, 
                 ground_shapes[shape_count++] = (sat_shape){pp, o, pp->dos_scene_order, raster, col};
                 if (raster == SAT_DRAW_BITMAP || (raster != SAT_DRAW_NONE && pp->moving)) ground_moves = 1;
             }
+            /* The ranked DOS queue tests the model sphere. An offscreen
+             * face admitted by that test can still affect depth ties. */
+            if (outside) continue;
             const float clip_x = col == SAT_SHADED ? raster_centre[0] : ex;
             const float clip_z = col == SAT_SHADED ? raster_centre[2] : ez;
             /* Sort polygons from the ground up. DOS shades terrain back to
