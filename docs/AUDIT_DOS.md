@@ -611,8 +611,10 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   All three Wolf Trial captures remain exact. The 22 focused OpenGL
   sequences pass, including city scrolling, target displays and all
   five Bone Machine checks.
-- The overhead camera extends its far plane below sea level only for
-  planets with a negative lower altitude bound (0x11a0e). DOS rejects
+- The overhead camera extends its far plane below sea level when the
+  adjusted lower altitude bound is negative (0x11a0e). DOS subtracts
+  10 m from the loaded bound at 0x11632 before using it for both depth
+  clipping and shading. It rejects
   faces with every corner beyond that plane before caching screen
   coordinates (0x3e327). The port now does the same. Armor Veil's two
   low faces disappear at the default range, reducing the paired
@@ -679,12 +681,62 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   sampled display transitions across six simulation updates.
 - Scorching Sand's largest map difference traces to an 80° mesa.
   A source vertex lands at (−66, 328) in DOS and (−65, 328) with the
-  port's floating-point placement. The one-pixel shift changes
-  which shade starts the clipped scanlines. A fixed-point yaw
-  probe for static scenery reduces that frame from 668 differing
-  pixels to 205, but loses four matching pixels in Velvet Hammer.
-  Applying fixed rotations to animated objects also introduces
-  differences. These placement probes remain outside the renderer.
+  port's former floating-point placement. The one-pixel shift
+  changes which shade starts the clipped scanlines. The overhead
+  view now uses DOS fixed-point placement for statically rotated
+  scenery and performs the front-face test before rounding the
+  vertices. Rounding first culls Velvet Hammer's S_1SPIKD face at
+  (144, 132) and changes the order of tied faces on V_BCNVYA and
+  V_BCOP elsewhere in the frame. Keeping the spike in the queue
+  preserves all four pixels. The default map improves from 668
+  differing pixels to 205 in BROWSCN1 and from 671 to 208 in
+  BRO2SCN1. The other 145 samples keep their previous results.
+- The default Bone Machine map queues 1,009 faces in DOS. With the
+  adjusted far plane at 1,010 m, the port now matches their projected
+  corners, depth keys, and insertion order exactly. The earlier
+  1,000 m plane rejected five hull faces and five terrain faces
+  below sea level, changing the draw order of overlapping mountain
+  and firebase faces. At all three tested zoom and instrument
+  settings, the opening map now matches DOS pixel for pixel.
+- The port now preserves bit 30 of the native depth key (0x3e501)
+  for the map's authored background faces and removes the 3D
+  renderer's artificial ground lift. At the early CIN2SCN1 arena
+  opening, the 148 hex-floor faces then enter the same queue as
+  DOS at their authored height of zero. The default and hidden
+  frames match exactly, as do all three standard CINDSCN1 frames.
+  All 326 faces in the early capture match in projected corners,
+  sort key and insertion order.
+- DOS starts drawing weapon names only after each slot's deadline
+  (0x2fc4a, table 0x32474). The port was using the Windows timing
+  table in DOS mode. The Mad Dog's right LRM 20 now appears after
+  tick 758, matching the 770 render in the paired 14-tick replay.
+  Four early 500 m samples now match the original LRM 20 label.
+  Of 132 standard captures, 120 match pixel for pixel. Eleven of
+  the 15 early frames also match at this stage.
+- DOS queues the two unnamed building models in Velvet Hammer
+  along with the patrol car's class-zero path root. The unnamed
+  structures contribute 13 faces. The path root contributes one
+  point at its animated position, which changes the order of
+  equal-depth faces even though the point has no filled area.
+  The port now submits all 720 faces in DOS order and matches
+  their corners and depth keys exactly. Velvet Hammer, Silent
+  Thunder and Temper Edge (YELLSCN1) now match in all tested map
+  settings. Of the 147 paired captures, 136 now match pixel for
+  pixel, with 222 differing pixels across the standard frames
+  and 934 across the early arena frames.
+- In all 15 paired captures from the five short arena openings, the
+  port previously drew a Bearing line under the mission objective
+  message. DOS 0x11ad5 skips both map readouts until the powered
+  cockpit selects the map layout. In Scorching Sand the renderer
+  switches to the map at tick 658, and the readouts appear at tick
+  1288 without leaving the map. The original keeps them visible
+  after a subsequent shutdown and omits them when the unpowered
+  pilot closes and reopens the map. The port now matches this rule
+  and retains the readout state in the indexed map used for the
+  return to the cockpit. The 15 early captures lose
+  2,208 differing pixels combined. The hidden-instruments capture
+  in BRO2SCN1 now matches exactly. The 132 standard captures keep
+  their previous results.
 - The DOS planet loader keeps the PLNT altitude pair whenever either entry is set
   (0x4e6ca). Cadet Training supplies 0 and 40,000 cm. The overhead shade routine
   divides by the signed span before it clamps the palette ramp (0x12790). At 500 m

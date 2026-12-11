@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.59 (2026-12-11)
+
+- Match DOS Satellite View placement for rotated scenery and preserve edge-on faces in the depth sort. The Scorching Sand mesa edge and Velvet Hammer spike render at their original positions.
+- Use the original lower altitude bound and background depth priority on the map. Below-sea-level terrain and ’Mech hulls keep their place in the draw order, and the Falcon arena’s hex floor stays behind overlapping scenery.
+- Include unnamed structures and vehicle path points in the DOS map’s draw order. The tested Bone Machine, Velvet Hammer, Silent Thunder, and Temper Edge openings now match DOS at each of the three checked map settings.
+- Restore DOS startup timing for weapon labels and the map’s Range and Bearing readouts. An open map keeps its readouts through shutdown, and reopening the map while powered down hides them.
+
 ## v2.58 (2026-12-10)
 
 - Match DOS Satellite View terrain depth clipping. Low ground in Armor Veil and nearby mountains in Silent Thunder now appear and disappear at the original camera boundaries.

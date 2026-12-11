@@ -4742,6 +4742,36 @@ def dos_satellite_with_hud_hidden(c):
 
 
 @sequence
+def dos_satellite_readouts_after_startup(c):
+    """The open map keeps its readouts through shutdown and a fresh map waits for power."""
+    run = c.run(secs=11.4, throttle=0, mission='BROWSCN1', dos_look=True, size='640x480',
+                keys=[(3.5, 'f3'), (9.1, 's'), (10.2, 'f3'), (10.75, 'f3')],
+                shots=[(4.0, 'starting'), (8.5, 'online'), (9.9, 'shutdown'), (11.15, 'reopened')],
+                env={'MW2_TEST_PASSIVE': 1, 'SDL_AUDIODRIVER': 'none'})
+    for time, shot, power, readouts in ((4.0, 'starting', 1, False), (8.5, 'online', 2, True),
+                                        (9.9, 'shutdown', 3, True), (11.15, 'reopened', 3, False)):
+        state = run.at(time)
+        c((state.get('satmap'), state.get('pow')) == (1, power), shot + ' keeps the map open')
+        bearing = count_px(run.shots[shot], lambda r, g, b: (r < 25) & (g > 140) & (b < 25),
+                           (5 / 640, 29 / 480, 120 / 640, 38 / 480))
+        c(bearing > 20 if readouts else bearing < 5, shot + ' has the expected bearing readout', str(bearing))
+
+
+@sequence
+def dos_satellite_startup_weapon_deadline(c):
+    """The Mad Dog's right LRM 20 name appears after DOS tick 758."""
+    frames = ' '.join(map(str, range(168, 827, 14)))
+    run = c.run(secs=4.5, throttle=0, twist=0, mission='FUC2SCN1', dos_look=True,
+                size='640x480', mech='maddog/mdg00std', keys=[(637 / 182, 'f3'), (707 / 182, 'x')],
+                shots=[(735 / 182, 'before'), (749 / 182, 'after')],
+                env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_CLAN': '1', 'SDL_AUDIODRIVER': 'none'})
+    for shot, expected in (('before', 0), ('after', 127)):
+        ink = count_px(run.shots[shot], lambda r, g, b: (r == 0) & (g == 227) & (b == 0),
+                       (538 / 640, 84 / 480, 572 / 640, 95 / 480))
+        c(ink == expected, shot + ' shows the expected weapon name pixels', str(ink))
+
+
+@sequence
 def dos_radio_outlasts_satellite_view(c):
     """An active radio line remains visible when returning to the cockpit with F11 on."""
     from PIL import Image, ImageChops
@@ -4876,6 +4906,40 @@ def dos_satellite_armor_veil_depth_and_waypoints(c):
 
 
 @sequence
+def dos_satellite_below_sea_level(c):
+    """Below-sea-level faces retain their place in the DOS map's depth sort."""
+    from PIL import Image
+
+    frames = ' '.join(map(str, range(168, 1527, 14)))
+    run = c.run(secs=8.2, throttle=0, twist=0, mission='FUCHSCN1', dos_look=True,
+                size='640x480', mech='maddog/mdg00std', keys=[(1393 / 182, 'f3')],
+                shots=[(1435 / 182, 'map')], env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_CLAN': '1',
+                                                 'SDL_AUDIODRIVER': 'none'})
+    expected = {(2, 183): (101, 146, 142), (3, 183): (97, 134, 134), (17, 189): (97, 134, 134),
+                (335, 206): (0, 255, 32), (372, 205): (0, 0, 0)}
+    with Image.open(run.shots['map']) as image:
+        actual = {point: image.getpixel(point) for point in expected}
+    c(actual == expected, 'mountain dither and firebase outlines match the native depth order', str(actual))
+
+
+@sequence
+def dos_satellite_background_face_order(c):
+    """The Falcon arena's coplanar hex floor sits behind ordinary map faces."""
+    from PIL import Image
+
+    frames = ' '.join(map(str, range(168, 827, 14)))
+    run = c.run(secs=4.05, throttle=0, twist=0, mission='CIN2SCN1', dos_look=True,
+                size='640x480', mech='maddog/mdg00std', keys=[(637 / 182, 'f3')],
+                shots=[(679 / 182, 'map')], env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_CLAN': '1',
+                                                'SDL_AUDIODRIVER': 'none'})
+    expected = {(209, 105): (8, 12, 12), (262, 190): (4, 4, 8), (398, 226): (0, 4, 8),
+                (97, 303): (20, 20, 20), (395, 422): (0, 0, 0)}
+    with Image.open(run.shots['map']) as image:
+        actual = {point: image.getpixel(point) for point in expected}
+    c(actual == expected, 'the floor and overlapping scenery match the native map', str(actual))
+
+
+@sequence
 def dos_satellite_silent_thunder_near_clip(c):
     """Clip terrain at the DOS map's near plane in fixed and scrolling views."""
     from PIL import Image
@@ -4940,6 +5004,28 @@ def dos_satellite_sight_lines(c):
         for point in points:
             color = image.getpixel(point)
             c(color == (121, 97, 0), 'the sight line crosses %s' % (point,), str(color))
+
+
+@sequence
+def dos_satellite_rotated_scenery(c):
+    """Rotated scenery preserves the DOS edge and equal-depth draw order."""
+    from PIL import Image
+
+    frames = ' '.join(map(str, range(168, 1527, 14)))
+    cases = {
+        'BROWSCN1': {(2, 325): (28, 4, 16), (3, 325): (44, 8, 16),
+                     (8, 342): (28, 4, 16), (9, 342): (44, 8, 16)},
+        'MAROSCN1': {(144, 132): (16, 16, 16), (144, 133): (20, 20, 20),
+                     (90, 202): (0, 255, 85), (245, 248): (0, 255, 85), (246, 248): (0, 255, 85)},
+    }
+    for mission, expected in cases.items():
+        run = c.run('_' + mission, secs=8.2, throttle=0, twist=0, mission=mission, dos_look=True,
+                    size='640x480', mech='maddog/mdg00std', keys=[(1393 / 182, 'f3')],
+                    shots=[(1435 / 182, 'map')], env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_CLAN': '0',
+                                                    'SDL_AUDIODRIVER': 'none'})
+        with Image.open(run.shots['map']) as image:
+            actual = {point: image.getpixel(point) for point in expected}
+        c(actual == expected, mission + ' matches the original scenery pixels', str(actual))
 
 
 @sequence
