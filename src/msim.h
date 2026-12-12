@@ -31,6 +31,8 @@ typedef struct {
     float   ang[3], spin[3]; /* degrees, degrees/tick */
     int32_t until;           /* visible until this tick; 0 for a hidden DOS chunk */
     int     moving;
+    int     dos_hidden;      /* unlinked before the effect slot expires */
+    int     dos_draw_seq;    /* world insertion order when a pooled chunk becomes visible */
     int     dos_chunk;       /* pooled chunk index + 1, or zero for unpooled debris */
     int     dos_body;        /* index in the shared physics pool */
     unsigned dos_rot_left;
@@ -49,6 +51,7 @@ typedef struct {
     char  label[22];         /* NAVP name ("Nav Epsilon"), 21 chars like the engine (0x1003ee80); "" = unnamed */
     int   shown;             /* NAVP +16 nonzero: a nav the player can reach / see (0x10009b80 tests it) */
     int   selectable;        /* the player can cycle to it: NAVP +16 nonzero and +22 == 0 (3dfx 0x1001cea0) */
+    int   team;              /* NAVP +22: the star allowed to navigate to it. */
     float x, y, z, radius;   /* y: the nav point's height (NAVP; the altitude tape's target marker) */
     unsigned cls;            /* NAVP +0x1a: the objective nodes attach it by this class (0x1003ff60) */
     int   visited;           /* the player has reached it (0x10009b80 flag 0x20: scan nodes) */
@@ -67,6 +70,7 @@ typedef struct {
     float x, y, z, vx, vy, vz;   /* cm, cm per tick */
     int32_t dos_vel[3];          /* DOS flight retains the 16.16 components between frames */
     int32_t dos_pitch, dos_yaw; /* Last DOS model rotation in 16.16 degrees. */
+    int dos_draw_seq;            /* world insertion order when the projectile is launched */
     int dos_slot;                /* index in the DOS mission's projectile pool */
     float ax, ay, az;            /* acceleration, cm/tick^2 (+0x14..+0x1c): at launch (0, -drop flag x planet gravity, 0);
                                   * a guided missile's is replaced by the guidance each tick, gravity and all (0x10045910) */
@@ -132,6 +136,7 @@ typedef struct {
     anim_player *dos_player_anim;   /* player gait prepared by the front end for this frame */
     int          dos_player_anim_seq, dos_player_gait, dos_player_anim_rate, dos_player_anim_held;
     int          dos_player_anim_event;
+    int          dos_power_request;  /* pending controller command: -1 shutdown, 1 restart */
     void       (*on_dos_player_gait)(void);  /* player gait sounds during the controller pass */
     void       (*on_dos_world_sound)(void);  /* scenery sound tasks after pooled debris */
     unsigned     dos_player_anim_phase;   /* phase at the player skeleton allocation */
@@ -343,6 +348,9 @@ typedef struct {
         int unit, sequence;
         unsigned char camera_repr;
     } *dos_hulls;                 /* current collision representations in newest-first order */
+    int          dos_map_lods_valid;
+    int32_t      dos_map_lods_at;
+    float        dos_map_lods_eye[3], dos_map_lods_scale;
 } msim;
 
 /* Lancemate orders. point 0 = all points, 1 = Point 2, 2 = Point 3 ... (the lance position, engine object +0xc).
@@ -467,6 +475,7 @@ int  msim_can_step_hr(const msim *s, float x0, float z0, float x, float z, float
 /* the same in 3D: the move also rises / falls by dy (an airborne unit's frame, combat_jets_dy; engine 0x10019310 ->
  * 0x1000b5e0 tests the whole (x, y, z) segment, extended by (1 - |u.y|) R + |u.y| H) */
 int  msim_can_move(const msim *s, float x0, float z0, float x, float z, float y, float dy, float H, float R);
+int  msim_dos_contact_enabled(const combat_unit *mover);
 /* the same sphere test without the closing rule, against unit `other` only (-1 the player): is p1 inside its sphere?
  * (the engine's push-out of a unit set down inside another, 0x1000ba20) */
 int  msim_unit_inside(const msim *s, int self, int other, const float p1[3], float n[3], float c[3], float *rr, float ov[3]);
@@ -489,7 +498,7 @@ typedef struct {
 void msim_dos_initial_lods(msim *s, float lod_scale);
 void msim_camera_lods(msim *s, const msim_camera *camera);
 void msim_dos_target_display_lod(msim *s, int actor);
-void msim_dos_satellite_lods(msim *s, const float eye[3]);
+void msim_dos_satellite_lods(msim *s, const float eye[3], float detail_scale);
 int  msim_scenery_draw_lods(const msim *s, mech3d *world, const msim_camera *camera);
 int  msim_dos_model_lod(const mech3d_part *part, const msim_camera *camera);
 int  msim_unit_repr(const msim *s, int k);

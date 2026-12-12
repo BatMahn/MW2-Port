@@ -3190,6 +3190,9 @@ def torso_inputs(rep, rnd, n):
         e = emu()
         aim = rnd.choice([rnd.uniform(-180, 180), rnd.randint(-1024, 1024) * 180 / 1024.0, rnd.uniform(-1, 1)])
         el = rnd.choice([rnd.uniform(-90, 90), rnd.randint(-1100, 1100) * 60 / 1024.0, rnd.uniform(-0.2, 0.2)])
+        # Compare the same angles on both sides of the float shim, including
+        # values that round across a 16.16 boundary in a single precision float.
+        aim, el = F(aim).value, F(el).value
         af = int(aim * 65536) & 0xffffffff; ef = int(el * 65536)
         u = e.alloc(0x200); e.w32(u + 0xd8, ef & 0xffffffff)
         tw = s32(e.call(0x22970, eax=u, edx=af, ebx=0)) * 0x2d00 / 65536.0
@@ -3258,16 +3261,15 @@ def flank_pick(rep, rnd, n):
 
 @test
 def seg_poly(rep, rnd, n):
-    """GBL 0x1c7a0 (a segment against one face: the plane crossing in 2.29 x cm integers, t = (-f << 16) / (n . d) on the
-    octagonal-length direction 0x1d960, the crossing point, then 0x1cbc0 -> 0x1cc50 / 0x1cfb0 / 0x1ce00 point in polygon
-    on the plane of the normal's largest component, and the segment cut there, 0x1de20) vs eseg_poly + cpoly_in (msim.c,
-    floats): random convex faces (3-6 integer vertices round a centre, any orientation) and segments crossing near them.
-    Hit / miss must agree, the cut point within 2 cm + 3.5 cm / cos (the DOS plane distance's rounding along a grazing segment); a case whose crossing lies within 2 cm of an edge (either side's
-    rounding can decide it) is counted, not judged."""
+    """Compare DOS 0x1c7a0 with the fixed-point projectile face test.
+
+    Exercise tilted faces and axis-aligned corners. Also record hit/miss
+    differences from the later editions' floating-point intersection.
+    """
     L = lib('msim')
     F3 = ctypes.c_float * 3
     L.shim_dos_shot_face.argtypes = [ctypes.POINTER(ctypes.c_float), ctypes.c_int, F3, F3, F3, ctypes.c_int, F3]
-    edge = 0
+    floating_differences = 0
     for case in range(n * 40):
         e = emu()
         e.uc.reg_write(UC_X86_REG_FPCW, e.r16(0xa4520))
@@ -3324,30 +3326,8 @@ def seg_poly(rep, rnd, n):
         rep.check(length == dos_length and (not dh or list(fixed_point) == dpt),
                   'fixed segment %d: DOS %d %s port %d %s' % (case, dos_length, dpt, length, list(fixed_point)))
         ph = L.shim_seg_poly(vv, nv, F3(*nrm), F3(*map(float, p0)), F3(*map(float, p1)), out) != 0
-        # how near the plane crossing is to the face's edges (in the plane), for the edge class
-        dn = sum(nrm[k] * (p1[k] - p0[k]) for k in range(3))
-        near = False
-        if abs(dn) > 1e-9:
-            t = sum(nrm[k] * (verts[0][k] - p0[k]) for k in range(3)) / dn
-            X = [p0[k] + (p1[k] - p0[k]) * t for k in range(3)]
-            for j in range(nv):
-                A, B = verts[j], verts[(j + 1) % nv]
-                AB = [B[k] - A[k] for k in range(3)]; AX = [X[k] - A[k] for k in range(3)]
-                L2 = sum(c * c for c in AB) or 1
-                s = max(0, min(1, sum(AB[k] * AX[k] for k in range(3)) / L2))
-                if math.sqrt(sum((AX[k] - AB[k] * s) ** 2 for k in range(3))) < 2.0: near = True
-            if abs(t) * math.sqrt(sum((p1[k] - p0[k]) ** 2 for k in range(3))) < 2.0 or abs(1 - t) * math.sqrt(sum((p1[k] - p0[k]) ** 2 for k in range(3))) < 2.0: near = True
-            if abs(sum(nrm[k] * (p0[k] - verts[0][k]) for k in range(3))) < 2.0: near = True
-        if dh != ph and near: edge += 1; continue
-        # the DOS plane distance is a sum of six rounded 2.29 x cm products (up to 3 cm) and t a whole number: along the
-        # segment that is up to ~3 cm / cos(angle to the normal) + 1
-        sl = math.sqrt(sum((p1[k] - p0[k]) ** 2 for k in range(3)))
-        cs = abs(dn) / sl if sl else 1
-        tol = 2.0 + 3.5 / max(cs, 1e-3)
-        ok = dh == ph and (not dh or max(abs(dpt[k] - out[k]) for k in range(3)) <= tol)
-        rep.check(ok, 'case %d nv %d R %d: dos %s %s, port %s %s (p0 %s p1 %s)' % (case, nv, R, dh, dpt if dh else '',
-                  ph, [round(c, 1) for c in out] if ph else '', p0, p1))
-    rep.notes.append('%d cases within 2 cm of an edge / the plane / an end disagreed (not judged)' % edge)
+        floating_differences += dh != ph
+    rep.notes.append(f'Floating-point intersection differs on {floating_differences} tilted cases')
     # edge inputs: axis-aligned faces (a wall, a floor) with integer corners, hit straight on at a corner, on an edge, just
     # inside / outside them (the DOS crossing rules count a point on an edge or a corner as inside)
     for case in range(n * 20):
@@ -3392,8 +3372,12 @@ def seg_poly(rep, rnd, n):
         dh = e.call(0x1c7a0, eax=poly, edx=vb, ebx=seg) != 0
         out = F3()
         vv = (ctypes.c_float * (3 * nv))(*[float(c) for vtx in verts for c in vtx])
-        ph = L.shim_seg_poly(vv, nv, F3(*nrm), F3(*map(float, p0)), F3(*map(float, p1)), out) != 0
-        rep.check(dh == ph, 'edge case %d (%s, axis %d): dos %s port %s, face %s, hit at %s' % (case, pick, axis, dh, ph, verts, h))
+        length = L.shim_dos_shot_face(vv, nv, F3(*nrm), F3(*p0), F3(*p1), 0, out)
+        dos_length = e.rs32(seg + 0x30) if dh else 0x7fffffff
+        dos_point = [e.rs32(seg + 12 + 4 * k) for k in range(3)]
+        rep.check(length == dos_length and (not dh or list(out) == dos_point),
+                  f'edge case {case} ({pick}, axis {axis}): DOS {dos_length} {dos_point}, port {length} {list(out)}')
+
 
 
 def run_test(name, n, seed):

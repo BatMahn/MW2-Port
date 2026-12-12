@@ -95,7 +95,7 @@ typedef struct gl12_var {
 } gl12_var;
 
 typedef struct {
-    int live, w, h, mips, exact;
+    int live, w, h, mips, exact, stream;
     uint8_t *rgba;         /* level 0 (rows top first, as uploaded); a target: NULL */
     int min, mag, ws, wt;  /* GL enums */
     uint32_t ver;

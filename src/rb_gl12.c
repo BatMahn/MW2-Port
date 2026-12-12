@@ -712,7 +712,7 @@ static gl12_var *var_make(gl12_tex *t, int kind, int param, int tiled)
     px = variant_texels(t, kind, param, &w, &h);
     if (!px) { free(v); return NULL; }
     if (!tiled) {
-        const int native_size = kind == GV_DOS && g12_npot;
+        const int native_size = g12_npot && (kind == GV_DOS || (kind == GV_PLAIN && t->stream && !t->mips));
         const int pad = t->exact || kind == GV_DOS_PAD;
         int W = native_size ? w : pot(w), H = native_size ? h : pot(h), lv = 0;
         uint8_t *cur = px;
@@ -807,18 +807,28 @@ static gl12_var *var_get(rb_tex h, int kind, int param, int tiled)
         if (v->kind != kind || v->tiled != tiled || v->param != (param | rp)) continue;
         if (dos && v->dos_palette != G.tex[1]) continue;
         if (v->ver == t->ver && (!dos || v->dosver == dos_key())) return v;
+        if (t->stream && kind == GV_PLAIN && !t->mips && !tiled && v->t[0].levels == 1 &&
+            v->t[0].pw == t->w && v->t[0].ph == t->h) {
+            bind2d(0, v->t[0].id);
+            /* The previous frame may still be sampling this image. Let
+             * the driver replace its backing storage on the same object. */
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, t->w, t->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, t->rgba);
+            v->ver = t->ver;
+            return v;
+        }
         *pp = v->next; v->next = NULL; var_free(v);   /* stale */
         break;
     }
     return var_make(t, kind, param, tiled);
 }
 
-/* a texture can be drawn directly (not tiled) by the HUD program: a power of two within the limit */
+/* Streamed HUD images use their native size on hardware that supports it. */
 static int direct_ok(const gl12_tex *t, int kind, int param)
 {
     int k = kind == GV_SHARP || kind == GV_SHARP_SQRTA ? (param < 1 ? 1 : param) : 1;
     int w = t->w * k, h = t->h * k;
-    return w <= g12_maxtex && h <= g12_maxtex && pot(w) == w && pot(h) == h;
+    return w <= g12_maxtex && h <= g12_maxtex &&
+           ((t->stream && kind == GV_PLAIN && !t->mips) || (pot(w) == w && pot(h) == h));
 }
 
 static GLint gl_min(int f, int levels)
@@ -1116,6 +1126,11 @@ void rb_gl12_tex_exact(rb_tex handle, int exact)
 {
     gl12_tex *texture = gl12_T(handle);
     if (texture) texture->exact = exact;
+}
+void rb_gl12_tex_stream(rb_tex handle)
+{
+    gl12_tex *texture = gl12_T(handle);
+    if (texture) texture->stream = g12_npot && !tex16_on();
 }
 void rb_target(rb_tex t) { gl12_flush(); G.target = t ? t : g_win_tex; }
 int rb_target_height(void) { return cur_target()->h; }

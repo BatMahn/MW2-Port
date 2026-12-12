@@ -956,8 +956,10 @@ static int dos_palette_spans(const wv *v0, int lev, int flat)
     }
     g_lastpoly = s0;
     /* Use the original span origin for shading and dither, even when skipping offscreen rows and runs. */
+    dos_gouraud_edge edges[2];
+    dos_gouraud_start(edges, V, CF, m, top);
     for (y = V[top][1] > ymin ? V[top][1] : ymin; y <= ybot && y <= ymax; y++) {
-        const dos_gouraud_span span = dos_gouraud_row(V, CF, m, top, ybot, y);
+        const dos_gouraud_span span = dos_gouraud_row(edges, V, CF, m, top, ybot, y);
         const int x0 = span.x, w = span.width, st = span.step;
         const int py = ybase - y;
         const float y0n = ((float)py - (float)G.vp[1]) / (float)G.vp[3] * 2.0f - 1.0f, y1n = ((float)(py + 1) - (float)G.vp[1]) / (float)G.vp[3] * 2.0f - 1.0f;

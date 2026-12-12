@@ -16,6 +16,18 @@ static float frand(unsigned *s) { return (float)rnd(s) / 32768.0f; }
 static combat_planet g_planet = {1.0f, 0, 100000.0f, 0};
 
 void combat_set_planet(const combat_planet *p) { g_planet = *p; if (g_planet.jet_damping <= 0) g_planet.jet_damping = 100000.0f; }
+
+static float heat_sink_per_point(int temperature, int difficulty)
+{
+    /* 0x10041410: per-point dissipation in 16.16 units for temperate, cold and hot maps. */
+    static const float rates[3][3] = {{70, 140, 70}, {50, 100, 45}, {45, 67.5f, 36}};
+    const int tier = temperature < -30 ? 1 : temperature > 50 ? 2 : 0;
+    if (difficulty < 0 || difficulty > 2) difficulty = 1;
+    /* DOS 0x4cdf7 uses 67 on Hard below -30. */
+    if (combat_dos && difficulty == 2 && tier == 1) return 67.0f / 65536.0f;
+    return rates[difficulty][tier] / 65536.0f;
+}
+
 static int g_auto_eject;   /* DAT_1024bfbc */
 void combat_set_auto_eject(int on) { g_auto_eject = on != 0; }
 int  combat_auto_eject(void) { return g_auto_eject; }
@@ -143,10 +155,7 @@ int combat_init(combat_unit *u, prj_archive *a, const char *loadout)
         u->slot_count[l] = d.loc[l].slot_count <= MEK_SLOTS ? d.loc[l].slot_count : MEK_SLOTS;
         for (k = 0; k < MEK_SLOTS; k++) u->slots[l][k] = d.loc[l].slots[k];
     }
-    /* engine 0x10041410: heat sinking x 0.000763 per tick (AI mechs / normal difficulty) */
-    /* engine 0x10041410 (AI / normal difficulty): colder than -30 doubles it, hotter than 50 lowers it */
-    u->sink_per_tick = (float)d.heat_sinking *
-                       (g_planet.temperature < -30 ? 0.00152587890625f : g_planet.temperature > 50 ? 0.0006866455078125f : 0.000762939453125f);
+    u->sink_per_tick = (float)d.heat_sinking * heat_sink_per_point(g_planet.temperature, 1);
     u->rating = combat_mek_rating(&d);
     u->tons = (int)d.tonnage;   /* controller +0xe4 (MEK +0x00): the head-hit ratio in 0x1000c1f0 */
     u->jets = (int)d.jump_mp;
@@ -191,6 +200,55 @@ int combat_init(combat_unit *u, prj_archive *a, const char *loadout)
     return 0;
 }
 
+/* the weapon list's window per weapon (engine 0x1001dcc0), by its mount location (slot +0x28: the MEK location, a leg
+ * folded into its side torso - 0x10041410): locations 5 / 3 (left arm / left torso) fill windows 3-7 (the left column) in
+ * weapon order, 4 / 1 (right arm / right torso) windows 8-12 (the right column), each running on into the other column when
+ * full; centre torso
+ * and head weapons alternate between the two columns' next free windows */
+void combat_weapon_windows(const combat_unit *pu, int windows[COMBAT_MAX_WEAPONS])
+{
+    int k, L = 3, R, nright = 0, b = 1, n = pu->weapon_count;
+    int ty[COMBAT_MAX_WEAPONS];
+    for (k = 0; k < n; k++) {
+        int loc = pu->weapons[k].location;
+        ty[k] = loc == MEK_RL ? MEK_RT : loc == MEK_LL ? MEK_LT : loc;
+        windows[k] = 3 + (k % 2) * 5 + k / 2;
+        if (ty[k] == MEK_RA || ty[k] == MEK_RT) nright++;
+    }
+    R = 8 + nright;
+    for (k = 0; k < n; k++) if (ty[k] == MEK_LA || ty[k] == MEK_LT) { windows[k] = L++; if (L == 8) L = R; }
+    R = 8;
+    for (k = 0; k < n; k++) if (ty[k] == MEK_RA || ty[k] == MEK_RT) { windows[k] = R++; if (R > 12) R = L; }
+    for (k = 0; k < n; k++) {
+        int nl = L, nr = R;
+        if (ty[k] != MEK_CT && ty[k] != MEK_HEAD) continue;
+        if (b && L < R) { if (R == 13) nl = L + 1; else { nr = R + 1; L = R; } b = 0; }
+        else { if (L == 8) { L = R; nr = R + 1; } else nl = L + 1; b = 1; }
+        windows[k] = L;
+        L = nl; R = nr;
+    }
+    for (k = 0; k < n; k++) {
+        if (windows[k] < 3) windows[k] = 3;
+        if (windows[k] > 12) windows[k] = 12;
+    }
+}
+
+void combat_weapon_panel_order(const combat_unit *u, uint8_t order[COMBAT_MAX_WEAPONS])
+{
+    int windows[COMBAT_MAX_WEAPONS], ranks[COMBAT_MAX_WEAPONS];
+    combat_weapon_windows(u, windows);
+    /* DOS 0x32580 lays out the two columns, then 0x32971 copies the
+     * weapon records back in row order, left before right. */
+    for (int i = 0; i < u->weapon_count; i++) {
+        const int window = windows[i];
+        ranks[i] = 2 * ((window - 3) % 5) + (window >= 8);
+        int j = i;
+        for (; j > 0 && ranks[order[j - 1]] > ranks[i]; j--)
+            order[j] = order[j - 1];
+        order[j] = (uint8_t)i;
+    }
+}
+
 static void destroy_location(combat_unit *t, int loc);
 static void crit_item(combat_unit *t, int loc, int idx, int silent);
 static void cook_off(combat_unit *u);
@@ -223,6 +281,7 @@ static void release_due(combat_unit *u, combat_weapon *cw)
             /* DOS 0x52646 aborts the round before ammo, heat and sound.
              * 0x525df then clears the trigger latch and starts recycling. */
             u->ai_latch = 0;
+            u->fire_prev = 0;
             cw->dos_volley_marker = 0;
             cw->shots = 0;
             cw->t = 0;
@@ -235,7 +294,17 @@ static void release_due(combat_unit *u, combat_weapon *cw)
          * release of the frame, the remainder after the last release for the next (DOS 0x52757: the same) */
         if (cw->pulses_due < 24) cw->pulse_age[cw->pulses_due] = cw->t10;
         cw->pulses_due++;
-        if (!ok) { if (cw->shots == sw->per_volley) cw->volley_start = 0; cw->shots = 0; break; }   /* last round: no heat, no sound */
+        if (!ok) {
+            /* The final round still flies. DOS clears the trigger latch at
+             * 0x525df before advancing to the next weapon. */
+            if (combat_dos) {
+                u->ai_latch = 0;
+                u->fire_prev = 0;
+            }
+            if (cw->shots == sw->per_volley) cw->volley_start = 0;
+            cw->shots = 0;
+            break;
+        }
         cw->t -= (float)sw->interval;
         cw->t10 = cw->t;
         cw->shots--;
@@ -254,47 +323,65 @@ static void release_due(combat_unit *u, combat_weapon *cw)
 
 /* engine 0x100437a0 / 0x10044440: every trigger path starts the volley with the weapon's timer at 0, and the release
  * loop runs in the same frame - the first projectile leaves once `interval` ticks have passed, counting this frame */
-static void start_volley(combat_unit *u, combat_weapon *cw)
+static void start_volley(combat_unit *u, combat_weapon *cw, int release_now)
 {
     cw->state = CW_FIRING;
     cw->shots = weapon_spec(cw->weapon).per_volley;
-    cw->t = u->last_ticks;
+    cw->t = release_now ? u->last_ticks : 0;
     cw->t10 = 0;   /* the trigger sets +0x10 = 0; the release loop adds this frame's ticks to it */
     cw->volley_start = 1;
     cw->homing = u->lock_target;   /* 0x100437a0: slot +0x18 / +0x1c = the target if locked, at the trigger */
-    release_due(u, cw);
+    if (release_now) release_due(u, cw);
 }
 
-void combat_tick(combat_unit *u, float dt, int clock_ticks)
+static float combat_elapsed_ticks(float dt, int clock_ticks)
 {
     /* DOS 0x52436, BATTLE.DLL 0x100610a4 and MERCSW.DLL 0x1006c47d
      * use the whole clock ticks crossed by this frame. */
-    float ticks = combat_dos || combat_titanium ? (float)clock_ticks : dt * COMBAT_TICKS_PER_S, net;
-    int i;
-    if (u->destroyed) return;
+    return combat_dos || combat_titanium ? (float)clock_ticks : dt * COMBAT_TICKS_PER_S;
+}
+
+static void begin_weapon_tick(combat_unit *u, float ticks)
+{
     u->last_ticks = ticks;
-    u->fire_edge = (u->fire_held & ~u->fire_prev) | u->fire_pending;
+    /* DOS 0x52098 skips the trigger latch until the player is online. */
+    u->fire_edge = 0;
+    if (!combat_dos || !u->human || (!u->shutdown && !u->offline)) {
+        u->fire_edge = (u->fire_held & ~u->fire_prev) | u->fire_pending;
+        u->fire_prev = u->fire_held;
+    }
     u->fire_pending = 0;
-    u->fire_prev = u->fire_held;
     u->heat_warning = 0;
     u->seq_alarm = 0;
     u->auto_shutdown = 0;
     u->restarted = 0;
-    for (i = 0; i < u->weapon_count; i++) {
-        combat_weapon *cw = &u->weapons[i];
+}
+
+static void advance_weapons(combat_unit *u, float ticks)
+{
+    const int down = u->shutdown || u->offline;
+    for (int i = 0; i < u->weapon_count; i++) {
+        const int slot = combat_weapon_slot(u, i);
+        combat_weapon *cw = &u->weapons[slot];
         cw->dos_volley_marker = 0;
         if (cw->state < 0) continue;   /* destroyed by a critical hit, or out of ammunition */
+        /* DOS 0x28159 cancels the powered-down player's queued shots.
+         * A weapon already recycling keeps its recovery timer. */
+        if (down && combat_dos && u->human && (cw->state == CW_FIRING || cw->state == CW_REPEAT)) {
+            cw->state = CW_READY;
+            continue;
+        }
         const int refire = weapon_spec(cw->weapon).refire;
         /* 0x100437a0 runs only while the mech is up (state 2): a volley's timer stands still while shut down; the
          * recycle and repeat waits are measured from a start time, so they run on */
-        if ((u->shutdown || u->offline) && cw->state == CW_FIRING) continue;
+        if (down && cw->state == CW_FIRING) continue;
         cw->t10 = cw->t;
         cw->t += ticks;
-        if (u->shutdown || u->offline) continue;
+        if (down) continue;
         if (cw->state == CW_RECYCLE && cw->t >= (float)refire) { cw->state = CW_READY; cw->t = 0; }
         else if (cw->state == CW_REPEAT && cw->t >= (float)refire) {
             /* DOS 0x523d9 restarts a selected weapon or one waiting while any group trigger is held. */
-            int repeat = combat_dos ? u->ai_sel == i || u->dos_group_trigger : (u->fire_held & (1u << i)) != 0;
+            int repeat = combat_dos ? u->ai_sel == slot || u->dos_group_trigger : (u->fire_held & (1u << slot)) != 0;
             if (repeat) { cw->state = CW_FIRING; cw->volley_start = 1; } else cw->state = CW_READY;
             cw->t = 0;
         }
@@ -303,10 +390,17 @@ void combat_tick(combat_unit *u, float dt, int clock_ticks)
             release_due(u, cw);
         }
     }
-    if (!u->shutdown && u->throttle_frac > 0) {
+}
+
+void combat_tick_heat(combat_unit *u, float dt, int clock_ticks)
+{
+    if (u->destroyed) return;
+    const float ticks = combat_elapsed_ticks(dt, clock_ticks);
+    if ((!u->shutdown || (combat_dos && u->human)) && u->throttle_frac > 0) {
         if (combat_dos) {
             /* DOS 0x28070 adds walking heat once per controller update.
-             * The throttle is in 1024ths and the dissipation is in 16.16. */
+             * The throttle is in 1024ths and still adds heat as it eases
+             * down after a player shutdown. Dissipation is in 16.16. */
             const int throttle = (int)lroundf(u->throttle_frac * 1024.0f);
             const int dissipation = (int)lroundf(u->sink_per_tick * 65536.0f);
             u->heat += (float)((int64_t)throttle * dissipation / 10240) / 65536.0f;
@@ -316,9 +410,12 @@ void combat_tick(combat_unit *u, float dt, int clock_ticks)
         }
     }
     /* engine 0x10015f50 */
-    if (u->no_heat) { u->heat = 0; u->heat_mark = 0; return; }   /* Combat Variables: heat tracking off */
-    net = (u->heat - u->heat_mark) - u->sink_per_tick * (u->shutdown ? 2.0f : 1.0f) * ticks;   /* this frame's gain */
-    u->dhdt_net += (u->heat - u->heat_mark) - u->sink_per_tick * ticks;   /* (DOS 0x311f0: +0x9c x ticks, not doubled) */
+    if (u->no_heat) {
+        u->heat = u->heat_mark = u->dhdt_net = 0.0f;
+        return;
+    }
+    const float net = (u->heat - u->heat_mark) - u->sink_per_tick * (u->shutdown ? 2.0f : 1.0f) * ticks;
+    if (combat_dos) u->dhdt_net = (u->heat - u->heat_mark) - u->sink_per_tick * ticks;   /* 0x311f0 */
     u->heat = u->heat_mark + net;
     if (u->heat < 0) u->heat = 0;
     u->seq_ticks += ticks;
@@ -398,6 +495,15 @@ void combat_tick(combat_unit *u, float dt, int clock_ticks)
         if (u->override) { u->override = 0; u->shutdown_pending = 0; }
     }
     u->heat_mark = u->heat;
+}
+
+void combat_tick(combat_unit *u, float dt, int clock_ticks)
+{
+    if (u->destroyed) return;
+    const float ticks = combat_elapsed_ticks(dt, clock_ticks);
+    begin_weapon_tick(u, ticks);
+    advance_weapons(u, ticks);
+    combat_tick_heat(u, dt, clock_ticks);
 }
 
 /* An overridden overheat blows ammunition (DOS 0x24ec0, "BlowAmmo"; the 3Dfx DLL's 0x10015e10 differs, see below):
@@ -697,7 +803,7 @@ int combat_fire(combat_unit *u, combat_unit *t, float distance, float rel_angle,
         /* trigger */
         if (cw->state == CW_READY && !u->shutdown && !u->loc_gone[cw->location] && distance <= range &&
             !(u->hold_fire_above > 0 && u->heat > u->hold_fire_above)) {
-            start_volley(u, cw);
+            start_volley(u, cw, 1);
         }
         /* projectiles released since the last call (assumed: instant hit, range-based odds) */
         p = 0.85f - 0.35f * (distance / range);
@@ -749,7 +855,7 @@ float combat_max_range(const combat_unit *u)
 
 void combat_trigger(combat_unit *u, float distance) { combat_trigger_mask(u, distance, 0xFFFFFFFFu); }
 
-uint32_t combat_trigger_mask(combat_unit *u, float distance, uint32_t mask)
+static uint32_t trigger_mask(combat_unit *u, float distance, uint32_t mask, int release_now)
 {
     int i;
     uint32_t started = 0;
@@ -760,16 +866,32 @@ uint32_t combat_trigger_mask(combat_unit *u, float distance, uint32_t mask)
     /* A stock DOS Elemental starts with zero internal structure in its weapon locations.
      * A location is disabled when damage marks it gone. */
     for (i = 0; i < u->weapon_count; i++) {
-        combat_weapon *cw = &u->weapons[i];
-        if (i < 32 && !(mask & (1u << i))) continue;
+        const int slot = combat_weapon_slot(u, i);
+        combat_weapon *cw = &u->weapons[slot];
+        if (slot < 32 && !(mask & (1u << slot))) continue;
         if (cw->state == CW_READY && cw->ammo != 0 && !u->loc_gone[cw->location] &&
             (u->human || distance <= range_cm(cw->weapon)) &&
             /* AI (0x100232b0): fire a weapon only if heat + its heat stays under 65 */
             !(u->hold_fire_above > 0 && u->heat + weapon_spec(cw->weapon).heat >= u->hold_fire_above)) {
-            start_volley(u, cw);
-            if (i < 32) started |= 1u << i;
+            start_volley(u, cw, release_now);
+            if (slot < 32) started |= 1u << slot;
         }
     }
+    return started;
+}
+
+uint32_t combat_trigger_mask(combat_unit *u, float distance, uint32_t mask)
+{
+    return trigger_mask(u, distance, mask, 1);
+}
+
+uint32_t combat_dos_player_weapons(combat_unit *u, int ticks, uint32_t mask)
+{
+    begin_weapon_tick(u, (float)ticks);
+    /* 0x52083 samples the trigger first. A weapon that recycles at
+     * 0x523b5 in the same update cannot start from that press. */
+    const uint32_t started = trigger_mask(u, 0, mask, 0);
+    advance_weapons(u, (float)ticks);
     return started;
 }
 
@@ -810,7 +932,7 @@ static int ai_choose(combat_unit *u, float distance, unsigned (*rng)(void *ctx, 
 int combat_ai_fire(combat_unit *u, float distance, unsigned (*rng)(void *ctx, unsigned n), void *ctx)
 {
     int i = ai_choose(u, distance, rng, ctx);
-    if (i >= 0) start_volley(u, &u->weapons[i]);
+    if (i >= 0) start_volley(u, &u->weapons[i], 1);
     return i;
 }
 
@@ -858,7 +980,8 @@ int combat_next_projectile_h(combat_unit *u, int *first, int *loc, int *homing)
 {
     int dos_first = 0;
     for (int i = 0; i < u->weapon_count; i++) {
-        combat_weapon *cw = &u->weapons[i];
+        const int slot = combat_weapon_slot(u, i);
+        combat_weapon *cw = &u->weapons[slot];
         dos_first |= cw->dos_volley_marker;
         if (cw->pulses_due > 0) {
             int volley_start = cw->volley_start;
@@ -868,16 +991,16 @@ int combat_next_projectile_h(combat_unit *u, int *first, int *loc, int *homing)
                  * The last ammunition round flies without consuming it. */
                 volley_start = dos_first && (cw->state >= 0 || cw->pulses_due > 1);
                 if (volley_start)
-                    for (int k = 0; k <= i; k++) u->weapons[k].dos_volley_marker = 0;
+                    for (int k = 0; k <= i; k++) u->weapons[combat_weapon_slot(u, k)].dos_volley_marker = 0;
             }
             combat_last_age = cw->pulse_age[0];   /* first due, first out */
             for (int k = 1; k < cw->pulses_due && k < 24; k++) cw->pulse_age[k - 1] = cw->pulse_age[k];
             cw->pulses_due--;
             if (first) *first = volley_start;
             cw->volley_start = 0;
-            if (loc) *loc = u->weapons[i].location;
-            if (homing) *homing = u->weapons[i].homing;
-            return u->weapons[i].weapon;
+            if (loc) *loc = cw->location;
+            if (homing) *homing = cw->homing;
+            return cw->weapon;
         }
     }
     return -1;
@@ -901,7 +1024,9 @@ void combat_damage_at(combat_unit *t, float dmg, int loc, unsigned *rng)
 int combat_hit(combat_unit *t, int w, int loc, float rel_angle, unsigned *rng)
 {
     int rear;
-    if (t->destroyed || w < 0 || w >= COMBAT_WEAPON_COUNT) return 0;
+    /* DOS 0x50a73 sends any unit part struck by the projectile to 0x26270.
+     * A wreck keeps taking hits until its remaining parts leave collision. */
+    if ((!combat_dos && t->destroyed) || w < 0 || w >= COMBAT_WEAPON_COUNT) return 0;
     while (rel_angle > 180.0f) rel_angle -= 360.0f;
     while (rel_angle < -180.0f) rel_angle += 360.0f;
     rear = rel_angle > -90.0f && rel_angle < 90.0f;
@@ -1187,14 +1312,13 @@ void combat_set_armor_mult(combat_unit *u, float mult)
 
 void combat_set_player_difficulty(combat_unit *u, int difficulty)
 {
-    /* engine 0x10041410, the player's dissipation per tick x heat sinking, by difficulty: normal / colder than -30 /
-     * hotter than 50 */
-    static const float F[3][3] = {{0.0010681152f, 0.0021362305f, 0.0010681152f}, {0.000762939453f, 0.00152587891f, 0.000686645508f},
-                                  {0.000686645508f, 0.00102996826f, 0.000549316406f}};
-    int t = g_planet.temperature < -30 ? 1 : g_planet.temperature > 50 ? 2 : 0;
-    if (difficulty < 0 || difficulty > 2) difficulty = 1;
-    float f = F[difficulty][t];
-    /* DOS MW2.EXE 0x4cdf7: Hard below -30 is 67 (16.16 per tick), not the 3Dfx engine's 67.5 (tools/audit/simdiff.py) */
-    if (combat_dos && difficulty == 2 && t == 1) f = 67.0f / 65536.0f;
-    u->sink_per_tick = u->sink_per_tick / F[1][t] * f;   /* the unit was set up at Medium */
+    u->sink_per_tick = u->sink_per_tick / heat_sink_per_point(g_planet.temperature, 1) *
+                       heat_sink_per_point(g_planet.temperature, difficulty);
+}
+
+void combat_set_spawn_temperature(combat_unit *u, int temperature, int difficulty)
+{
+    const float level_rate = heat_sink_per_point(g_planet.temperature, difficulty);
+    const float spawn_rate = heat_sink_per_point(temperature, difficulty);
+    if (level_rate != spawn_rate) u->sink_per_tick = u->sink_per_tick / level_rate * spawn_rate;
 }

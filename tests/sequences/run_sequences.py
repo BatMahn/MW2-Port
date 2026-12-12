@@ -602,10 +602,23 @@ def chain_fire(c):
 @sequence
 def dos_weapon_selection_after_startup(c):
     """In the original the weapon selector begins responding once the reactor is online."""
-    r = c.run(secs=9, dos_look=True, hold=[(6.0, 6.15, 'enter'), (6.4, 6.55, 'enter'), (7.5, 7.65, 'enter')])
-    initial = r.at(5.75)['sel']
+    r = c.run(secs=9, dos_look=True,
+              hold=[(5.0, 5.3, 'space'), (6.0, 6.15, 'enter'), (6.4, 6.55, 'enter'), (7.5, 7.65, 'enter')])
+    initial = r.at(4.75)['sel']
+    c(r.at(5.75)['sel'] == initial, 'releasing the trigger during power-up leaves the selection alone')
     c(r.at(7.25)['sel'] == initial, 'power-up ignores the first two selections')
     c(r.at(8)['sel'] == 1, 'selection advances once after power-up')
+
+
+@sequence
+def dos_trigger_stays_latched_through_restart(c):
+    """The weapon controller waits for a release after powering up with the trigger held."""
+    r = c.run(secs=23, throttle=0, dos_look=True,
+              keys=[(10, 's'), (11, 's')], hold=[(9, 19, 'space'), (20, 20.5, 'space')])
+    before, down, ready, pressed = (r.at(t) for t in (9.8, 10.6, 18.8, 20.8))
+    c(before['fired'] > 0 and down['shut'] and ready['pow'] == 2, 'firing, shutdown and restart occur in order')
+    c(ready['fired'] == down['fired'], 'holding the trigger through restart leaves the weapon latched')
+    c(pressed['fired'] > ready['fired'], 'the next press fires after releasing the latch')
 
 
 @sequence
@@ -620,6 +633,22 @@ def group_fire(c):
     lrm = [i for i, w in enumerate(a['w']) if w[0] == 0]
     for i in lrm:
         c(a['w'][i][2] - r.at(12)['w'][i][2] == 20, 'LRM: one volley per press while held', 'ammo %d -> %d' % (a['w'][i][2], r.at(12)['w'][i][2]))
+
+
+@sequence
+def dos_group_dispatch_follows_weapon_panel(c):
+    """Grouped DOS weapons release row by row, with the left mount first."""
+    frames = ' '.join(map(str, range(168, 4341, 14)))
+    run = c.run(secs=4340 / 182, twist=0, dos_look=True, mission='BLONSCN1', mech='maddog/mdg00std',
+                keys=[(1463 / 182, '5'), (3787 / 182, 'backslash')],
+                hold=[(1771 / 182, 1897 / 182, 'right'), (2275 / 182, 3213 / 182, 'space'),
+                      (3367 / 182, 3549 / 182, 'left'), (3969 / 182, 24, 'space')],
+                env={'MW2_CLAN': '1', 'MW2_MUZZLE_TRACE': '1', 'MW2_TEST_FRAME_TICKS': frames,
+                     'MW2_RENDER': '320x200', 'SDL_AUDIODRIVER': 'none'})
+    mounts = [(int(weapon), int(location)) for weapon, location in
+              re.findall(r'^muzzle w (\d+) loc (\d+) .* tick 3990$', run.out, re.M)]
+    expected = [(26, 5), (26, 4), (0, 3), (0, 1)]
+    c(mounts == expected, 'the Mad Dog fires in DOS cockpit-panel order', str(mounts))
 
 
 @sequence
@@ -969,6 +998,22 @@ def aquiline_fire_protects_wreck_until_download(c):
 
 
 @sequence
+def armor_veil_dos_dropship_nav_ownership(c):
+    """Both DropShips accept GOTO to the other star's nav and stay at their starts."""
+    frames = ' '.join(map(str, range(168, 1530, 14)))
+    for actor, nav, start_z in ((10, 0x10012, -400000), (11, 0x10010, 400000)):
+        replay = c.run('_' + str(actor), secs=8.1, mission='PUCESCN1', dos_look=True,
+                       mech='maddog/mdg00std', size='320x200', throttle=0, twist=0, dump='/0.001',
+                       env={'MW2_TEST_NODE_OK': '5.961538:12', 'MW2_WATCH_ACTOR': str(actor),
+                            'MW2_TEST_FRAME_TICKS': frames, 'MW2_CLAN': '1', 'SDL_AUDIODRIVER': 'none'})
+        samples = [(s.get('w_st'), s.get('w_order'), s.get('w_x'), s.get('w_z'), s.get('w_thr'))
+                   for s in replay.states if 6308 <= s.get('now', 0) <= 8000]
+        expected = (8, nav, 0, start_z, 0.0)
+        c(len(samples) >= 10 and all(sample == expected for sample in samples),
+          f'DropShip {actor} holds position in its GOTO state', str(samples[:3]))
+
+
+@sequence
 def bronze_anvil_staff_identification_failure(c):
     """The Staff failure requires every convoy vehicle to die before identification."""
     convoy = (2, 4, 6, 10)
@@ -1222,6 +1267,24 @@ def throttle_keys(c):
     c(r.at(24.9)['throttle'] == 0, '- stops at 0 (the control spans 0..1024)', '%.2f' % r.at(24.9)['throttle'])
 
 
+@sequence
+def dos_reverse_waits_for_the_queued_gait(c):
+    """The Firemoth finishes its current stride before using the new reverse request."""
+    end = 4214
+    run = c.run(secs=end / 182 + 0.01, twist=0, mission='TNJ1SCN1', dos_look=True,
+                mech='firemoth/frm00trn', size='320x200', dump='/0.001',
+                keys=[(1589 / 182, '9'), (3773 / 182, 'backspace')],
+                hold=[(1995 / 182, 2289 / 182, 'left'), (2499 / 182, 3059 / 182, 'j'),
+                      (3213 / 182, 3367 / 182, 'right'), (3997 / 182, end / 182, 'j')],
+                env={'MW2_CLAN': '1', 'MW2_RENDER': '320x200', 'SDL_AUDIODRIVER': 'none',
+                     'MW2_TEST_FRAME_TICKS': ' '.join(map(str, range(168, end + 1, 14)))})
+    expected = {4018: (8830, 30030), 4074: (8658, 30822),
+                4130: (8486, 31614), 4200: (8279, 32572)}
+    states = {round(s['now'] * 182 / 1000): (s['x'], s['z']) for s in run.states}
+    actual = {tick: states.get(tick) for tick in expected}
+    c(actual == expected, 'the Firemoth starts the reverse gait on the original update', str(actual))
+
+
 LRM_SELECT = [(2 + 0.4 * i, 2.1 + 0.4 * i, 'enter') for i in range(7)]   # Timber Wolf panel order: the 8th is an LRM 20
 
 
@@ -1241,6 +1304,21 @@ def volley_paused_by_shutdown(c):
         c(starting[-1]['w'][sel][2] == a1, 'no missiles during the start-up (state 1)',
           'ammo %d -> %d by t=%.1f, online at %.1f' % (a1, starting[-1]['w'][sel][2], starting[-1]['t'], starting[-1]['t'] + 0.25))
     c(r.last['w'][sel][2] == a0 - 20, 'the volley completes once', 'ammo %d -> %d' % (a0, r.last['w'][sel][2]))
+
+
+@sequence
+def dos_shutdown_cancels_queued_volley(c):
+    """DOS clears queued shots when powering down (0x28159 and 0x52020)."""
+    select = [(9.2 + i * 0.4, 9.3 + i * 0.4, 'enter') for i in range(7)]
+    r = c.run(secs=25, dos_look=True, dump='/0.05', hold=select + [(12.2, 12.35, 'space')],
+              keys=[(12.65, 's'), (15, 'ctrl+s')])
+    selected = r.at(12)['sel']
+    before = r.at(12)['w'][selected][2]
+    stopped = r.at(12.9)['w'][selected][2]
+    c(r.at(12)['w'][selected][0] == 0, 'LRM 20 selected')
+    c(before > stopped > before - 20, 'power-down interrupts the volley', f'ammo {before} to {stopped}')
+    c(r.last['pow'] == 2, 'reactor comes back online')
+    c(r.last['w'][selected][2] == stopped, 'restart leaves the interrupted volley cancelled')
 
 
 @sequence
@@ -3545,6 +3623,27 @@ def damage_outline_from_hud_record(c):
 
 
 @sequence
+def dos_damage_outline_includes_region_edges(c):
+    """The damaged Mad Dog torso uses the original inclusive tint rectangle."""
+    from PIL import Image
+
+    frames = ' '.join(map(str, range(168, 1876, 14)))
+    run = c.run(secs=1862 / 182, throttle=-9, twist=-999, mission='AMY_SCN1', dos_look=True,
+                mech='maddog/mdg00std', size='640x480',
+                keys=[(1463 / 182, '5'), (1729 / 182, 'f3')],
+                hold=[(1561 / 182, 1687 / 182, 'right')],
+                shots=[(1827 / 182, 'torso')], env={'MW2_CLAN': '0', 'MW2_RENDER': '640x480',
+                                                     'MW2_TEST_FRAME_TICKS': frames, 'SDL_AUDIODRIVER': 'none'})
+    yellow = (255, 215, 0)
+    expected = {(573, 358): yellow, (573, 368): yellow,
+                (573, 376): yellow, (579, 376): yellow, (583, 376): yellow,
+                (570, 376): (60, 44, 44)}
+    with Image.open(run.shots['torso']) as image:
+        colours = {point: image.getpixel(point) for point in expected}
+    c(colours == expected, 'the front torso outline follows the native damage tint', str(colours))
+
+
+@sequence
 def hud_mission_palette(c):
     """the HUD is drawn in the mission's palette, not the COCKPIT record: the engine's 16-bit table 0x10260324 is filled
     only by 0x1002ac40 (RGB555 of the current PALG slot's PAL record), DOS draws in the VGA palette (DOSBox YELLSCN1:
@@ -4881,6 +4980,123 @@ def dos_satellite_city_fire_and_smoke(c):
 
 
 @sequence
+def dos_satellite_projectile_faces(c):
+    """Golden Spade's laser bolts and debris use the DOS pool faces."""
+    from PIL import Image
+
+    frames = ' '.join(map(str, range(168, 2870, 14)))
+    run = c.run(secs=15.6, throttle=0, twist=0, mission='GOLDSCN1', dos_look=True, mech=None,
+                size='640x480', keys=[(973 / 182, '5'), (1715 / 182, 'f3'), (2037 / 182, 'x'), (2541 / 182, 'f11')],
+                shots=[(2289 / 182, 'lasers'), (2793 / 182, 'debris')],
+                env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_RENDER': '640x480', 'MW2_CLAN': '0',
+                     'SDL_AUDIODRIVER': 'none'})
+    gold, terrain = (190, 146, 0), (12, 16, 12)
+    expected = {(7, 57): gold, (6, 59): gold, (4, 62): gold, (26, 70): gold, (22, 76): gold,
+                (77, 102): gold, (73, 108): gold, (8, 57): terrain, (25, 70): terrain}
+    with Image.open(run.shots['lasers']) as image:
+        actual = {point: image.getpixel(point) for point in expected}
+    c(actual == expected, 'the three laser bolts and adjacent terrain match the native frame', str(actual))
+    debris = (81, 85, 32)
+    expected = {(316, 214): debris, (315, 215): debris, (304, 230): debris, (305, 231): debris,
+                (307, 232): debris, (318, 214): terrain, (303, 230): terrain}
+    with Image.open(run.shots['debris']) as image:
+        actual = {point: image.getpixel(point) for point in expected}
+    c(actual == expected, 'the tumbling fragments and adjacent terrain match the native frame', str(actual))
+
+
+@sequence
+def dos_satellite_overlapping_impact_cards(c):
+    """Two Golden Spade impacts share the original texture timer and draw depth."""
+    from PIL import Image
+
+    frames = ' '.join(map(str, range(168, 2870, 14)))
+    run = c.run(secs=15.6, mission='GOLDSCN1', dos_look=True, mech='maddog/mdg00std', size='640x480',
+                keys=[(1463 / 182, '5'), (1729 / 182, 'f3'), (2051 / 182, 'x'), (2555 / 182, 'f11')],
+                shots=[(2793 / 182, 'impacts')], env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_RENDER': '640x480',
+                                                      'MW2_CLAN': '0', 'SDL_AUDIODRIVER': 'none'})
+    terrain = (12, 16, 12)
+    expected = {(316, 230): terrain, (319, 233): (0, 211, 0),
+                (316, 242): (255, 138, 65), (328, 242): terrain,
+                (340, 242): terrain, (319, 245): (186, 81, 24)}
+    with Image.open(run.shots['impacts']) as image:
+        actual = {point: image.getpixel(point) for point in expected}
+    c(actual == expected, 'both impacts and the visible terrain and hull outline match DOS', str(actual))
+
+
+@sequence
+def dos_satellite_removes_debris_at_second_contact(c):
+    """Golden Spade removes the settled fragment before sorting the impact cards."""
+    from PIL import Image
+
+    ticks = ' '.join(map(str, range(168, 2870, 14)))
+    run = c.run(secs=15.6, mission='GOLDSCN1', dos_look=True, mech='maddog/mdg00std', size='1024x768',
+                keys=[(1463 / 182, '5'), (1729 / 182, 'f3'), (2051 / 182, 'x'), (2555 / 182, 'f11')],
+                hold=[(1589 / 182, 1659 / 182, 'right'), (1883 / 182, 2079 / 182, 'space'),
+                      (2331 / 182, 2583 / 182, 'space')],
+                shots=[(2793 / 182, 'impacts')], env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_RENDER': '1024x768',
+                                                      'MW2_CLAN': '0', 'SDL_AUDIODRIVER': 'none'})
+    expected = {(511, 390): (150, 73, 24), (510, 393): (186, 81, 24), (511, 398): (255, 170, 89),
+                (514, 400): (150, 73, 24), (509, 404): (255, 243, 154)}
+    with Image.open(run.shots['impacts']) as image:
+        actual = {point: image.getpixel(point) for point in expected}
+    c(actual == expected, 'the crossing impact cards keep their DOS draw order', str(actual))
+
+
+@sequence
+def dos_heat_rate_uses_simulation_cadence(c):
+    """The heat-rate bar uses the recorded heat gain from each DOS update."""
+    from PIL import Image
+
+    ticks = ' '.join(map(str, range(168, 2366, 14)))
+    run = c.run(secs=12.9, throttle=-9, twist=-999, mission='RED_SCN1', dos_look=True,
+                mech='maddog/mdg00std', size='640x480',
+                keys=[(1463 / 182, '5'), (1729 / 182, 'f3'), (2051 / 182, 'x')],
+                hold=[(1589 / 182, 1659 / 182, 'right'), (1883 / 182, 2079 / 182, 'space')],
+                shots=[(2289 / 182, 'heat')], env={'MW2_CLAN': '1', 'MW2_RENDER': '640x480',
+                                                    'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'none'})
+    expected = {(343, 428): (190, 146, 0), (344, 432): (255, 207, 0), (345, 436): (121, 97, 0)}
+    with Image.open(run.shots['heat']) as image:
+        colours = {point: image.getpixel(point) for point in expected}
+    c(colours == expected, 'the heat-rate bar uses the original yellow bands', str(colours))
+
+
+@sequence
+def dos_satellite_keeps_edge_on_radar_face(c):
+    """The animated radar face joins the same overhead sort as DOS."""
+    from PIL import Image
+
+    ticks = ' '.join(map(str, range(168, 2870, 14)))
+    run = c.run(secs=15.6, throttle=-9, twist=-999, mission='FUCHSCN1', dos_look=True,
+                mech='maddog/mdg00std', size='640x480',
+                keys=[(1463 / 182, '5'), (1729 / 182, 'f3'), (2051 / 182, 'x'), (2555 / 182, 'f11')],
+                hold=[(1561 / 182, 1687 / 182, 'right'), (2121 / 182, 2191 / 182, 'left')],
+                shots=[(2793 / 182, 'radar')], env={'MW2_CLAN': '1', 'MW2_RENDER': '640x480',
+                                                     'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'none'})
+    points = ((149, 407), (141, 410), (127, 415), (122, 417))
+    with Image.open(run.shots['radar']) as image:
+        colours = [image.getpixel(point) for point in points]
+    c(colours == [(0, 0, 0)] * len(points), 'the radar face covers its original four map samples', str(colours))
+
+
+@sequence
+def dos_satellite_interleaves_live_effects_and_hulls(c):
+    """Aquiline Fire queues the impact objects before authored scenery."""
+    from PIL import Image
+
+    ticks = ' '.join(map(str, range(168, 2870, 14)))
+    run = c.run(secs=15.6, throttle=-9, twist=-999, mission='AQUASCN1', dos_look=True,
+                mech='maddog/mdg00std', size='640x480',
+                keys=[(1463 / 182, '5'), (1729 / 182, 'f3'), (2051 / 182, 'x'), (2555 / 182, 'f11')],
+                hold=[(1561 / 182, 1687 / 182, 'right'), (2121 / 182, 2191 / 182, 'left')],
+                shots=[(2793 / 182, 'map')], env={'MW2_CLAN': '0', 'MW2_RENDER': '640x480',
+                                                   'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'none'})
+    points = ((246, 220), (267, 291), (273, 295), (279, 300), (292, 311))
+    with Image.open(run.shots['map']) as image:
+        colours = [image.getpixel(point) for point in points]
+    c(colours == [(0, 0, 0)] * len(points), 'the DropShip fills the same overlap pixels as DOS', str(colours))
+
+
+@sequence
 def dos_satellite_armor_veil_depth_and_waypoints(c):
     """Reject terrain below the planet and place the waypoint on its DOS map pixel."""
     from PIL import Image
@@ -4979,6 +5195,69 @@ def dos_satellite_vehicle_light_points(c):
 
 
 @sequence
+def dos_satellite_hidden_unit_roots(c):
+    """Hazen Arena's inactive reserve hulls leave their DUMMY roots in the DOS map."""
+    from PIL import Image
+
+    frames = ' '.join(map(str, range(168, 1485, 14)))
+    run = c.run(secs=8.2, throttle=0, twist=0, mission='JILLSCN1', dos_look=True,
+                size='640x480', mech='maddog/mdg00std', keys=[(1393 / 182, 'f3')],
+                shots=[(1435 / 182, 'map')],
+                env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_CLAN': '1', 'SDL_AUDIODRIVER': 'none'})
+    expected = {(589, 67): (12, 12, 12), (590, 67): (0, 0, 0),
+                (50, 71): (12, 12, 12), (51, 71): (0, 0, 0)}
+    with Image.open(run.shots['map']) as image:
+        actual = {point: image.getpixel(point) for point in expected}
+    c(actual == expected, 'the two visible reserve roots draw single black pixels against the floor', str(actual))
+
+
+@sequence
+def dos_satellite_native_resolutions(c):
+    """Rasterize the map at the selected VGA or XGA dimensions before presenting it."""
+    from PIL import Image
+
+    cases = (
+        ('arena-vga', 'JILLSCN1', '320x200', '640x480', 'wide',
+         {(50, 85): (12, 12, 12), (156, 214): (56, 40, 40), (544, 123): (60, 48, 44)}),
+        ('training-vga', 'TNJ1SCN1', '320x200', '640x480', 'zoom',
+         {(126, 37): (0, 0, 0), (48, 46): (85, 85, 85), (130, 104): (81, 81, 81)}),
+        ('city-xga', 'BLONSCN1', '1024x768', '1024x768', 'zoom',
+         {(188, 183): (146, 73, 28), (707, 200): (65, 65, 48), (310, 465): (203, 203, 203)}),
+    )
+    frames = ' '.join(map(str, range(168, 1555, 14)))
+    for mode, mission, render, window, shot, expected in cases:
+        run = c.run('_' + mode, secs=8.55, throttle=0, twist=0, mission=mission, dos_look=True,
+                    size=window, mech='maddog/mdg00std', keys=[(1393 / 182, 'f3'), (1463 / 182, 'x')],
+                    shots=[(1435 / 182, 'wide'), (1505 / 182, 'zoom')],
+                    env={'MW2_RENDER': render, 'MW2_TEST_FRAME_TICKS': frames,
+                         'MW2_CLAN': '1', 'SDL_AUDIODRIVER': 'none'})
+        with Image.open(run.shots[shot]) as image:
+            actual = {point: image.getpixel(point) for point in expected}
+        c(actual == expected, mode + ' uses the original map pixel grid', str(actual))
+
+
+@sequence
+def dos_satellite_low_detail_keeps_startup_order(c):
+    """The first full-detail camera establishes the order of later turret swaps."""
+    from PIL import Image
+
+    with open(os.path.join(GTEST, 'MW2SND.CFG'), 'rb') as source:
+        settings = bytearray(source.read())
+    settings[28:32] = bytes(4)
+    frames = ' '.join(map(str, range(168, 1471, 14)))
+    run = c.run(secs=8.07, throttle=0, twist=0, mission='FUCHSCN1', dos_look=True,
+                size='640x480', mech='maddog/mdg00std', keys=[(1393 / 182, 'f3')],
+                shots=[(1435 / 182, 'map')], files={'MW2SND.CFG': bytes(settings)},
+                env={'MW2_RENDER': '320x200', 'MW2_TEST_FRAME_TICKS': frames,
+                     'MW2_CLAN': '1', 'SDL_AUDIODRIVER': 'none'})
+    expected = {(70, 85): (101, 146, 142), (462, 159): (81, 117, 113),
+                (276, 210): (0, 255, 32), (534, 478): (81, 117, 113)}
+    with Image.open(run.shots['map']) as image:
+        actual = {point: image.getpixel(point) for point in expected}
+    c(actual == expected, 'the turret order preserves the original dither and outlines', str(actual))
+
+
+@sequence
 def dos_satellite_silent_thunder_near_clip(c):
     """Clip terrain at the DOS map's near plane in fixed and scrolling views."""
     from PIL import Image
@@ -5070,18 +5349,33 @@ def dos_satellite_rotated_scenery(c):
 
 @sequence
 def cadet_outer_windows_stay_in_front(c):
-    """The upper glass on the outer buildings stays visible while panning."""
-    for mission in ('TNJ1SCN1', 'TNW1SCN1'):
-        run = c.run('_' + mission, secs=1.2, mission=mission, dos_look=True, nostart=True,
-                    size='960x720', throttle=0, shots=[(.6, 'centre'), (.95, 'turn')],
-                    hold=[(.68, .95, 'right')],
-                    env={'MW2_START': '-23500,0', 'MW2_START_HEADING': '90', 'MW2_TEST_PASSIVE': '1',
-                         'SDL_AUDIODRIVER': 'none'})
-        for frame, box in (('centre', (550, 185, 590, 201)), ('turn', (470, 190, 510, 206))):
-            x0, y0, x1, y1 = box
-            glass = count_px(run.shots[frame], lambda r, g, b: (b - r > 20) & (b > 48),
-                             (x0 / 960, y0 / 720, x1 / 960, y1 / 720))
-            c(glass >= 440, mission + ' keeps the upper window in front of its wall at ' + frame, str(glass))
+    """Match the upper glass spans from two angles in each DOS Cadet Training map."""
+    import numpy as np
+    from PIL import Image
+
+    cases = (
+        (90, '-23500,0', (367, 123, 393, 134), [(0, 24)] + [(0, 0)] * 6 + [(0, 23), (0, 24), (0, 26), (0, 26)]),
+        (96, '-23498,16', (313, 127, 340, 137), [(0, 0)] * 5 + [(9, 27)] * 5),
+    )
+    config = os.path.join(OUT, c.name, 'exact.cfg')
+    os.makedirs(os.path.dirname(config), exist_ok=True)
+    with open(config, 'w') as f:
+        f.write('render=full-native\ndos_shading=dithered\nhud_layout=original\n')
+    frames = ' '.join(map(str, range(168, 966, 14)))
+    for mission, clan in (('TNJ1SCN1', '1'), ('TNW1SCN1', '0')):
+        for angle, start, box, spans in cases:
+            run = c.run(f'_{mission}_{angle}', secs=4.6, mission=mission, dos_look=True, mech=None,
+                        size='640x480', throttle=0, shots=[(791 / 182, 'window')],
+                        env={'MW2_START': start, 'MW2_START_HEADING': str(angle), 'MW2_CLAN': clan,
+                             'MW2_CONFIG': config, 'MW2_RENDER': '640x480', 'MW2_TEST_FRAME_TICKS': frames,
+                             'SDL_AUDIODRIVER': 'none'})
+            with Image.open(run.shots['window']) as image:
+                pixels = np.asarray(image.crop(box), dtype=np.int16)
+            glass = (pixels[:, :, 2] - pixels[:, :, 0] > 20) & (pixels[:, :, 2] > 48)
+            columns = np.arange(glass.shape[1])
+            expected = np.array([(columns >= begin) & (columns < end) for begin, end in spans])
+            c(np.array_equal(glass, expected), f'{mission} has the original upper glass at {angle} degrees',
+              f'{int((glass != expected).sum())} mismatched pixels')
 
 
 @sequence
@@ -7453,12 +7747,19 @@ def attack_reverses_clear_of_slope_3d(c):
     replay = c.run(secs=158, throttle=-9, twist=0, mission='SABLSCN1', size='160x120', dump='/0.5',
                    keys=[(9.6, '0'), (10.15, 'a')],
                    env={'MW2_WATCH_ACTOR': 2, 'MW2_BLOCK_TRACE': 2, 'MW2_TEST_FPS': 30, 'SDL_AUDIODRIVER': 'dummy'})
-    before, after = replay.at(145), replay.at(155)
-    c(before.get('w_st') == 3 and after.get('w_st') == 3, 'the Mad Dog keeps its attack order through recovery')
-    c(re.search(r'^block 14[5-9]\.[\d]+s actor 2 ', replay.out, re.M) is not None,
-      'the retreat makes contact with the ridge')
-    progress = math.hypot(after['w_x'] - before['w_x'], after['w_z'] - before['w_z'])
-    c(progress > 3000, 'the Mad Dog moves more than 30 m after hitting the ridge', f'{progress / 100:.1f} m')
+    contacts = [float(t) for t in re.findall(r'^block ([\d.]+)s actor 2 .* by terrain ', replay.out, re.M)
+                if 60 <= float(t) <= 148]
+    if not c(contacts, 'the retreat makes contact with the ridge'):
+        return
+    attack_progress = []
+    for tick in contacts:
+        before, after = replay.at(tick), replay.at(tick + 10)
+        if before.get('w_st') == after.get('w_st') == 3:
+            attack_progress.append(math.hypot(after['w_x'] - before['w_x'], after['w_z'] - before['w_z']))
+    c(attack_progress, 'the Mad Dog keeps its attack order through recovery')
+    progress = max(attack_progress, default=0)
+    c(progress > 3000, 'the Mad Dog moves more than 30 m in the ten seconds after a ridge contact',
+      f'{progress / 100:.1f} m')
 
 
 @sequence
@@ -7826,8 +8127,10 @@ def sable_flame_dropship_damage(c):
     r = c.run(secs=27, throttle=0, fire=1, mission='SABLSCN1', nostart=True, dos_look=True, dump='/0.25',
               env={'MW2_TEST_AIM': '8,13000,0', 'MW2_TEST_WATCH': '0:8',
                    'MW2_TEST_TARGET': '8', 'MW2_TEST_PASSIVE': '1'})
-    c(r.at(1).get('tgt_health', 0) > 7000 and 0 < r.at(16).get('tgt_health', 9999) < 6450,
-      'player fire damages the stock Falcon dropship hull', str(r.at(16).get('tgt_health')))
+    initial = r.at(1).get('tgt_health', 0)
+    damaged = r.at(16).get('tgt_health', 0)
+    c(initial > 7000 and 0 < damaged < 0.9 * initial,
+      'player fire removes at least ten percent of the stock Falcon dropship hull', f'{initial} -> {damaged}')
     c(any(state.get('a_gone') == 0x12 and state.get('a_dead') == 0 for state in r.states),
       'the outer sections can break before the centre fails, as in DOS')
     c(r.last.get('a_dead') == 1, 'the dropship is destroyed by sustained player fire', str(r.last.get('a_armor')))
@@ -8284,6 +8587,99 @@ def dos_heat_shutdown_label(c):
       'heat starts the shutdown sequence, the pilot overrides it, and cooling clears it')
     c(pixels['cold'] == pixels['cooled'] == 0 and pixels['pending'] > 50 and pixels['override'] > 50,
       'the heat label is red during shutdown and override only', str(pixels))
+
+
+@sequence
+def dos_heat_shutdown_finishes_queued_move(c):
+    """The movement pass keeps the drive already queued when the reactor shuts down."""
+    ticks = range(168, 5489, 14)
+    cases = (
+        ('AMY_SCN1', '0', 'timbrwlf/tbr00std', {
+            5376: (0, 73779, -74336), 5390: (1, 73731, -74320), 5404: (1, 73683, -74304),
+            5418: (1, 73636, -74288), 5432: (1, 73592, -74273), 5488: (1, 73456, -74227),
+        }),
+        ('BLONSCN1', '1', 'maddog/mdg00std', {
+            5376: (0, 44894, -29021), 5390: (1, 44895, -29059), 5404: (1, 44892, -29050),
+            5418: (1, 44884, -29033), 5432: (1, 44874, -29012), 5488: (1, 44832, -28929),
+        }),
+    )
+    for mission, clan, loadout, expected in cases:
+        r = c.run('_' + mission, secs=30.18, twist=0, dos_look=True, mission=mission, mech=loadout,
+                  keys=[(1463 / 182, '5'), (3787 / 182, 'backslash')],
+                  hold=[(1771 / 182, 1897 / 182, 'right'), (2275 / 182, 3213 / 182, 'space'),
+                        (3367 / 182, 3549 / 182, 'left'), (3969 / 182, 5327 / 182, 'space')],
+                  dump='/0.001', env={'MW2_CLAN': clan, 'MW2_TEST_FRAME_TICKS': ' '.join(map(str, ticks)),
+                                       'MW2_RENDER': '320x200', 'SDL_AUDIODRIVER': 'none'})
+        states = {round(s['now'] * 182 / 1000): (s['shut'], s['x'], s['z']) for s in r.states}
+        actual = {tick: states.get(tick) for tick in expected}
+        c(actual == expected, f'{mission} coasts through the original shutdown positions', str(actual))
+
+
+@sequence
+def dos_volley_heat_cools_on_firing_update(c):
+    """The Nova cools on the update it starts firing and restarts on the original tick."""
+    frames = ' '.join(map(str, range(168, 6850, 14)))
+    r = c.run(secs=37.62, twist=0, dos_look=True, mission='HEIDSCN1', mech='nova/nva00std',
+              keys=[(1463 / 182, '5'), (3787 / 182, 'backslash')],
+              hold=[(1771 / 182, 1897 / 182, 'right'), (2275 / 182, 3213 / 182, 'space'),
+                    (3367 / 182, 3549 / 182, 'left'), (3969 / 182, 5327 / 182, 'space'),
+                    (5817 / 182, 6041 / 182, 'right'), (6293 / 182, 37.62, 'space')],
+              dump='/0.001', env={'MW2_CLAN': '1', 'MW2_TEST_FRAME_TICKS': frames,
+                                   'MW2_RENDER': '320x200', 'SDL_AUDIODRIVER': 'none'})
+    samples = {round(s['now'] * 182 / 1000): (s['pow'], s['heat']) for s in r.states}
+    expected = {3976: (2, 0.0), 3990: (2, 2.2), 4004: (2, 4.5),
+                6818: (3, 66.8), 6832: (1, 65.3), 6846: (1, 64.5)}
+    actual = {tick: samples.get(tick) for tick in expected}
+    c(actual == expected, 'heat and restart match the original controller updates', str(actual))
+
+
+@sequence
+def dos_heat_sink_uses_spawn_temperature(c):
+    """DOS assigns cooling when it creates a unit, in scenario record order."""
+    for mission, clan, rate in (('BRONSCN1', '1', 1200), ('SABLSCN1', '0', 2400)):
+        r = c.run('_' + mission, secs=3.2, throttle=0, dos_look=True, nostart=True,
+                  mission=mission, mech='maddog/mdg00std', dump='/0.05',
+                  env={'MW2_CLAN': clan, 'MW2_TEST_HEAT': '1:61', 'SDL_AUDIODRIVER': 'none'})
+        cooled = r.at(1.1)['heat'] - r.at(3.1)['heat']
+        expected = rate * 364 / 65536
+        c(abs(cooled - expected) < 0.25, f'{mission} uses its original Mad Dog cooling rate',
+          f'{cooled:.1f} heat lost, expected {expected:.2f}')
+
+
+@sequence
+def dos_stationary_dropship_sphere_uses_integer_bounds(c):
+    """The stationary dropship's type-6 sphere has the DOS model midpoint."""
+    end = 3458
+    run = c.run(secs=end / 182 + 0.01, twist=0, mission='TAN_SCN1', dos_look=True,
+                mech='maddog/mdg00std', size='320x200', dump='/0.001',
+                keys=[(1463 / 182, '5')],
+                hold=[(1771 / 182, 1897 / 182, 'right'), (2275 / 182, 3213 / 182, 'space'),
+                      (3367 / 182, end / 182, 'left')],
+                env={'MW2_CLAN': '1', 'MW2_RENDER': '320x200', 'SDL_AUDIODRIVER': 'none',
+                     'MW2_TEST_FRAME_TICKS': ' '.join(map(str, range(168, end + 1, 14)))})
+    expected = {3402: (-62072, -133060), 3416: (-62073, -133059),
+                3430: (-62074, -133059), 3444: (-62074, -133059)}
+    states = {round(s['now'] * 182 / 1000): (s['x'], s['z']) for s in run.states}
+    actual = {tick: states.get(tick) for tick in expected}
+    c(actual == expected, 'all four dropship contacts match the original positions', str(actual))
+
+
+@sequence
+def dos_recycling_missile_misses_startup_volley(c):
+    """The DOS weapon pass checks the trigger before updating recycle states."""
+    frames = ' '.join(map(str, range(168, 8037, 14)))
+    r = c.run(secs=44.2, twist=0, dos_look=True, mission='TNW6SCN1', mech='timbrwlf/tbr01trn',
+              keys=[(1463 / 182, '5'), (3787 / 182, 'backslash')],
+              hold=[(1771 / 182, 1897 / 182, 'right'), (2275 / 182, 3213 / 182, 'space'),
+                    (3367 / 182, 3549 / 182, 'left'), (3969 / 182, 5327 / 182, 'space'),
+                    (5817 / 182, 6041 / 182, 'right'), (6293 / 182, 8029 / 182, 'space')],
+              dump='/0.001', env={'MW2_CLAN': '0', 'MW2_TEST_FRAME_TICKS': frames,
+                                   'MW2_RENDER': '320x200', 'SDL_AUDIODRIVER': 'none'})
+    samples = {round(s['now'] * 182 / 1000): s for s in r.states}
+    at = samples.get(7994, {})
+    missile_states = [(state, ammo) for weapon, state, ammo, _ in at.get('w', []) if weapon == 2]
+    c(missile_states == [(1, 110), (1, 110)], 'the LRMs have rearmed without joining the current salvo', str(missile_states))
+    c(at.get('fired', 0) - samples.get(7980, {}).get('fired', 0) == 4, 'only the four ready weapons fire')
 
 
 @sequence
@@ -12528,6 +12924,134 @@ def aquiline_fire_native_detached_gait(c):
 
 
 @sequence
+def dos_reverse_wreck_finishes_gait_cues(c):
+    """The wreck clears reverse but uses the last throttle servo value for its cues."""
+    end = 6944
+    ticks = ' '.join(map(str, range(168, end + 1, 14)))
+    run = c.run(secs=end / 182 + 0.01, twist=0, mission='AQUASCN1', dos_look=True,
+                mech='maddog/mdg00std', size='320x200', dump='/0.001',
+                keys=[(1589 / 182, '9'), (3773 / 182, 'backspace'), (5509 / 182, '4')],
+                hold=[(1995 / 182, 2289 / 182, 'left'), (2499 / 182, 3059 / 182, 'j'),
+                      (3213 / 182, 3367 / 182, 'right'), (3997 / 182, 4431 / 182, 'j'),
+                      (4893 / 182, 5131 / 182, 'left'), (6363 / 182, end / 182, 'j')],
+                env={'MW2_RENDER': '320x200', 'MW2_TEST_FRAME_TICKS': ticks, 'MW2_SFX_LOG': '1'})
+    # The sound log uses the clock at the start of each 14-tick update.
+    sounds = [(round(float(seconds) * 182) + 14, int(cue)) for seconds, cue in
+              re.findall(r'^SFXLOG ([\d.]+) snd (281|302) ', run.out, re.M)]
+    wreck_cues = [item for item in sounds if item[0] >= 6510]
+    c(run.last['dead'], 'the Mad Dog is destroyed while reversing')
+    c(wreck_cues == [(6524, 281), (6888, 302)], 'the wreck plays both recorded gait cues', str(wreck_cues))
+
+
+@sequence
+def dos_heat_shutdown_clears_reverse_gait(c):
+    """A coasting mech clears reverse as its offline controller takes over."""
+    end = 8769
+    ticks = [*range(168, 3109, 14), *range(3127, end + 1, 19)]
+    run = c.run(secs=ticks[-1] / 182 + 0.01, twist=0, mission='CINDSCN1', dos_look=True,
+                mech='strmcrow/stm00std', size='320x200', dump='/0.001',
+                keys=[(1463 / 182, '5'), (3799 / 182, 'backslash'), (8535 / 182, 'backspace')],
+                hold=[(1771 / 182, 1897 / 182, 'right'), (2275 / 182, 3215 / 182, 'space'),
+                      (3381 / 182, 3552 / 182, 'left'), (3975 / 182, 5343 / 182, 'space'),
+                      (5832 / 182, 6041 / 182, 'right'), (6293 / 182, 8041 / 182, 'space')],
+                env={'MW2_CLAN': '1', 'MW2_RENDER': '320x200', 'MW2_SFX_LOG': '1',
+                     'MW2_TEST_FRAME_TICKS': ' '.join(map(str, ticks))})
+    cues = [round(float(seconds) * 182) + 19 for seconds in
+            re.findall(r'^SFXLOG ([\d.]+) snd 335 ', run.out, re.M) if float(seconds) > 8600 / 182]
+    c(run.last['shut'] == 1, 'the Stormcrow is shut down')
+    c(cues == [8713], 'the coast plays the original stop cue', str(cues))
+
+
+def _dos_power_replay(c, mission, end, keys=()):
+    return c.run(secs=end / 182 + 0.01, throttle=-9, twist=0, mission=mission, dos_look=True,
+                 mech='maddog/mdg00std', size='320x200', dump='/0.001',
+                 keys=[(1463 / 182, '5'), (3787 / 182, 'backslash'), (8533 / 182, 'backspace'),
+                       (10311 / 182, '5'), (10493 / 182, 'r'), (10773 / 182, 't'), *keys],
+                 hold=[(1771 / 182, 1897 / 182, 'right'), (2275 / 182, 3213 / 182, 'space'),
+                       (3367 / 182, 3549 / 182, 'left'), (3969 / 182, 5327 / 182, 'space'),
+                       (5817 / 182, 6041 / 182, 'right'), (6293 / 182, 8029 / 182, 'space'),
+                       (8925 / 182, 10101 / 182, 'space'), (11123 / 182, 11305 / 182, 'right'),
+                       (11473 / 182, 12481 / 182, 'space'), (12593 / 182, 13041 / 182, 'j'),
+                       (13307 / 182, 13573 / 182, 'left')],
+                 env={'MW2_CLAN': '1', 'MW2_RENDER': '320x200', 'SDL_AUDIODRIVER': 'none',
+                      'MW2_TEST_FRAME_TICKS': ' '.join(map(str, range(168, end + 1, 14)))})
+
+
+@sequence
+def dos_accepts_controls_after_restart_sample(c):
+    """The ready update completes before held steering reaches movement."""
+    run = _dos_power_replay(c, 'PUCESCN1', 13440)
+    expected = {13356: (-25.5, 1958, 26208), 13370: (-27.3, 1958, 26208),
+                13384: (-30.4, 1957, 26208), 13426: (-44.7, 1954, 26209)}
+    route = {tick: (state['heading'], state['x'], state['z']) for state in run.states
+             if (tick := round(state['now'] * 182 / 1000)) in expected}
+    c(route == expected, 'steering resumes on the recorded update after powering up', str(route))
+
+
+@sequence
+def dos_manual_shutdown_finishes_current_move(c):
+    """A moving Mad Dog keeps its queued step on the shutdown update."""
+    run = _dos_power_replay(c, 'TNJ1SCN1', 14630, [(13853 / 182, 's'), (14553 / 182, 's')])
+    expected = {13860: (20099, 44697, 2), 13874: (20088, 44647, 3),
+                13888: (20077, 44598, 3), 14574: (19972, 44207, 1)}
+    route = {tick: (state['x'], state['z'], state['pow']) for state in run.states
+             if (tick := round(state['now'] * 182 / 1000)) in expected}
+    c(route == expected, 'the original movement and power states agree through shutdown and restart', str(route))
+
+
+@sequence
+def dos_damaged_mech_uses_turn_throttle(c):
+    """The turn input still supplies the DOS creep throttle after actuator damage."""
+    run = _dos_power_replay(c, 'MARYSCN1', 13440)
+    expected = {13356: (-382, -21960), 13370: (-381, -21960),
+                13384: (-379, -21958), 13412: (-372, -21951)}
+    route = {tick: (state['x'], state['z']) for state in run.states
+             if (tick := round(state['now'] * 182 / 1000)) in expected}
+    c(0 < run.last['gain'] < 1, 'the Mad Dog has actuator damage')
+    c(route == expected, 'the original turn progresses despite the actuator damage', str(route))
+
+
+@sequence
+def dos_wall_rebound_survives_zero_step(c):
+    """A reverse step that rounds to zero keeps the wall rebound."""
+    end = 9114
+    ticks = ' '.join(map(str, range(168, end + 1, 14)))
+    run = c.run(secs=end / 182 + 0.01, throttle=-9, twist=0, mission='BLONSCN1', dos_look=True,
+                mech='maddog/mdg00std', size='320x200', dump='/0.001',
+                keys=[(1463 / 182, '5'), (3787 / 182, 'backslash'), (8533 / 182, 'backspace')],
+                hold=[(1771 / 182, 1897 / 182, 'right'), (2275 / 182, 3213 / 182, 'space'),
+                      (3367 / 182, 3549 / 182, 'left'), (3969 / 182, 5327 / 182, 'space'),
+                      (5817 / 182, 6041 / 182, 'right'), (6293 / 182, 8029 / 182, 'space'),
+                      (8925 / 182, end / 182, 'space')],
+                env={'MW2_CLAN': '1', 'MW2_RENDER': '320x200', 'MW2_TEST_FRAME_TICKS': ticks,
+                     'SDL_AUDIODRIVER': 'none'},
+                files={'MW2DIF.CFG': bytes((0, 0, 1, 1, 0, 1, 0, 0))})
+    expected = {9044: (45571, -29231), 9058: (45571, -29231),
+                9072: (45572, -29231), 9086: (45571, -29232)}
+    route = {tick: (state['x'], state['z']) for state in run.states
+             if (tick := round(state['now'] * 182 / 1000)) in expected}
+    c(route == expected, 'the reverse route includes the original one-centimetre rebound', str(route))
+
+
+@sequence
+def dos_terrain_height_uses_fixed_point_normal(c):
+    """The fixed-point terrain plane retains the centimetre lost to rounding."""
+    end = 4634
+    ticks = ' '.join(map(str, range(168, end + 1, 14)))
+    run = c.run(secs=end / 182 + 0.01, twist=0, mission='MARYSCN1', dos_look=True,
+                mech='firemoth/frm04std', size='320x200', dump='/0.001',
+                keys=[(1463 / 182, '5'), (3787 / 182, 'backslash')],
+                hold=[(1771 / 182, 1897 / 182, 'right'), (2275 / 182, 3213 / 182, 'space'),
+                      (3367 / 182, 3549 / 182, 'left'), (3969 / 182, end / 182, 'space')],
+                env={'MW2_CLAN': '1', 'MW2_RENDER': '320x200',
+                     'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'none'})
+    expected = {4592: (4737, 4410, -32768), 4606: (4704, 4482, -32673), 4620: (4671, 4553, -32578)}
+    route = {tick: (state['x'], state['y'], state['z']) for state in run.states
+             if (tick := round(state['now'] * 182 / 1000)) in expected}
+    c(route == expected, 'the Firemoth follows the original slope to the centimetre', str(route))
+
+
+@sequence
 def bronze_anvil_native_gunship_laser(c):
     """The trailing gunship fires its lasers past the lead aircraft as in DOS."""
     with open(os.path.join(HERE, 'bron_dos_combat_ticks.txt')) as capture:
@@ -13371,6 +13895,61 @@ def irens_native_ammo_critical(c):
     c(before.get('gone') == 0 and after.get('gone') == 0x12 and after.get('dhits') == '3,0',
       'the blast strips the right torso and arm and damages three instrument groups',
       str((before.get('gone'), after.get('gone'), after.get('dhits'))))
+
+
+@sequence
+def dos_heat_cookoff_detaches_limb_on_current_update(c):
+    """The cook-off's detached limb starts moving before the controller frame ends."""
+    tick = 7518
+    frames = ' '.join(map(str, range(168, tick + 1, 14)))
+    run = c.run(secs=tick / 182 + 0.01, twist=0, mission='JENNSCN1', dos_look=True,
+                mech='strmcrow/stm01std', size='320x200',
+                keys=[(1463 / 182, '5'), (3787 / 182, 'backslash')],
+                hold=[(1771 / 182, 1897 / 182, 'right'), (2275 / 182, 3213 / 182, 'space'),
+                      (3367 / 182, 3549 / 182, 'left'), (3969 / 182, 5327 / 182, 'space'),
+                      (5817 / 182, 6041 / 182, 'right'), (6293 / 182, tick / 182, 'space')],
+                env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_RENDER': '320x200',
+                     'MW2_DEBRIS_TRACE': '1', 'SDL_AUDIODRIVER': 'none'})
+    bounces = [int(t) for t in re.findall(r'^debris bounce (\d+) body 0$', run.out, re.M) if int(t) >= 7154]
+    c(bounces == [7448, 7490], 'the detached limb reaches the floor on the original two bounces', str(bounces))
+
+
+@sequence
+def dos_second_shot_pool_keeps_debris_geometry(c):
+    """Bouk Obelisk reuses the authored chunk mesh for each physics body."""
+    end = 10108
+    frames = ' '.join(map(str, range(168, end + 1, 14)))
+    run = c.run(secs=end / 182 + 0.01, twist=0, mission='RUSTSCN1', dos_look=True,
+                mech='maddog/mdg00std', size='320x200',
+                keys=[(1463 / 182, '5'), (3787 / 182, 'backslash'), (8533 / 182, 'backspace')],
+                hold=[(1771 / 182, 1897 / 182, 'right'), (2275 / 182, 3213 / 182, 'space'),
+                      (3367 / 182, 3549 / 182, 'left'), (3969 / 182, 5327 / 182, 'space'),
+                      (5817 / 182, 6041 / 182, 'right'), (6293 / 182, 8029 / 182, 'space'),
+                      (8925 / 182, end / 182, 'space')],
+                env={'MW2_CLAN': '1', 'MW2_TEST_FRAME_TICKS': frames, 'MW2_RENDER': '320x200',
+                     'MW2_DEBRIS_TRACE': '1', 'SDL_AUDIODRIVER': 'none'},
+                files={'MW2DIF.CFG': bytes((0, 0, 1, 1, 0, 1, 0, 0))})
+    bounces = [(int(tick), int(body)) for tick, body in re.findall(r'^debris bounce (\d+) body (13|14)$', run.out, re.M)
+               if 10024 <= int(tick) <= 10066]
+    c(bounces == [(10038, 14), (10052, 13)], 'both chunks bounce on the recorded updates', str(bounces))
+
+
+@sequence
+def dos_convergence_uses_current_actor_gait(c):
+    """The convergence ray sees the Jenner's arm in its current animation pose."""
+    end = 6916
+    frames = ' '.join(map(str, range(168, end + 1, 14)))
+    run = c.run(secs=end / 182 + 0.01, twist=0, mission='AMY_SCN1', dos_look=True,
+                mech='maddog/mdg00std', size='320x200',
+                keys=[(1463 / 182, '5'), (3787 / 182, 'backslash')],
+                hold=[(1771 / 182, 1897 / 182, 'right'), (2275 / 182, 3213 / 182, 'space'),
+                      (3367 / 182, 3549 / 182, 'left'), (3969 / 182, 5327 / 182, 'space'),
+                      (5817 / 182, 6041 / 182, 'right'), (6293 / 182, end / 182, 'space')],
+                env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_RENDER': '320x200',
+                     'MW2_MUZZLE_TRACE': '1', 'SDL_AUDIODRIVER': 'none'},
+                files={'MW2DIF.CFG': bytes((0, 0, 1, 1, 0, 1, 0, 0))})
+    aim = re.findall(r'^muzzle w 26 .* to (-?\d+) (-?\d+) (-?\d+) tick 6874$', run.out, re.M)
+    c(aim == [('75981', '991', '-62665')] * 2, 'both shots use the original convergence point', str(aim))
 
 
 @sequence

@@ -37,6 +37,11 @@ typedef struct {
 } fx_anim;
 
 typedef struct {
+    int32_t foot[3], top[3], side[3];
+    int texture, valid, reverse, draw_flags;
+} fx_dos_billboard;
+
+typedef struct {
     int     slots[FX_TYPES];          /* pool slots of each type (XPLO count) */
     int     anim[FX_TYPES];           /* texture slot of the type's first pool object, -1 none */
     float   half_w[FX_TYPES], half_h[FX_TYPES];   /* card size (cm) */
@@ -44,6 +49,8 @@ typedef struct {
      * corners, cm from the effect's position (x 0..2: game x, y, z; the pool objects are unrotated, 0x10045c30) */
     int     bb[FX_TYPES];
     float   bb_foot[FX_TYPES][3], bb_top[FX_TYPES][3];
+    fx_dos_billboard dos_billboard[FX_TYPES][FX_CARD_SLOTS];
+    int     dos_restart[FX_TYPES][FX_CARD_SLOTS];
     /* a card drawn as a 3D polygon (colour 0x8xxx: MZL / JET, 0xbxxx: DEATH - 0x1002a4b0 -> 0x10026e80 -> 0x1002c880, not
      * the billboard): each pool object's polygons (up to 2, 3-4 corners) x its OBJ scale, in the object's frame (game x,
      * y, z), texel u / v as 0-1 of the bitmap, and each polygon's normal as the engine holds it (the file's negated,
@@ -56,9 +63,11 @@ typedef struct {
 
 typedef struct {
     int     type, alive;
+    int     dos_draw_seq;            /* world insertion order of this activation */
     int     slot;                     /* the pool slot of its type: the first free one (0x10045d00) */
     float   pos[3];
     int32_t start, end;               /* ticks */
+    int     dos, dos_restart;
     int     has_rot;                  /* rot: the object's orientation (row-major, game coordinates) - a muzzle flash's or
                                        * jet flame's, its mount node's (0x10044a70); otherwise unrotated (0x10045c30) */
     float   rot[9];
@@ -66,6 +75,7 @@ typedef struct {
 
 typedef struct {
     fx_live e[FX_LIVE];
+    int32_t dos_anim_start[512];
 } fx_world;
 
 /* Load the DOS scene's effect pool, or the default pool when dos_scene is NULL. */
@@ -90,7 +100,8 @@ int  fx_light(int type);      /* lights its surroundings */
 extern int fx_detail_low;   /* DISPLAY DETAIL low: no neighbouring effects of a type within 5 m */
 int  fx_spawn(fx_world *w, const fx_defs *d, int type, const float pos[3], int32_t now, int dos);
 void fx_update(fx_world *w, int32_t now);
-/* The cel id an effect shows at `now` (looping its animation), -1 if none. */
-int  fx_frame(const fx_defs *d, const fx_live *e, int32_t now);
+const fx_dos_billboard *fx_billboard(const fx_defs *d, const fx_live *e);
+/* The cel id an effect shows at `now`, or -1 if it has no texture. */
+int  fx_frame(const fx_defs *d, const fx_world *w, const fx_live *e, int32_t now);
 
 #endif

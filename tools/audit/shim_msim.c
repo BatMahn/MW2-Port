@@ -1072,6 +1072,7 @@ void shim_dos_debris(const int32_t *in, int32_t *out)
 {
     const float slope = in[13] * 0.5f, height = in[13] ? 120.0f : 0.0f;
     cpoly_t face = {.n = 4, .nrm = {-slope, 1, 0},
+                    .dos_nrm = {-in[13] * (1 << 28), 1 << 29, 0},
                     .v = {{0, height - 1000*slope, 0}, {0, height - 1000*slope, 3000},
                           {2000, height + 1000*slope, 3000}, {2000, height + 1000*slope, 0}}};
     qnode_t leaf = {.r = {0, 2000, -500, 1000, 0, 3000}, .np = 1};

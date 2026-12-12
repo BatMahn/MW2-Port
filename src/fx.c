@@ -95,6 +95,34 @@ static void card_polys(fx_defs *d, int type, int si, const wtb_object *o, const 
     }
 }
 
+static void fx_load_dos_billboard(fx_dos_billboard *billboard, const wtb_object *object,
+                                  const float scale[3], int draw_flags)
+{
+    if (!object->poly_count) return;
+    const wtb_poly *poly = &object->polys[0];
+    if ((poly->color & 0xf000) != 0x3000 || poly->n != 3) return;
+    const wtb_vertex *foot = NULL, *top = NULL, *side = NULL;
+    for (int i = 0; i < poly->n; i++) {
+        const wtb_vertex *v = &object->verts[poly->idx[i]];
+        if (v->a) side = v;
+        else if (v->b) foot = v;
+        else top = v;
+    }
+    if (!foot || !top || !side) return;
+    const wtb_vertex *corners[] = {foot, top, side};
+    int32_t *points[] = {billboard->foot, billboard->top, billboard->side};
+    for (int i = 0; i < 3; i++) {
+        points[i][0] = (int32_t)(corners[i]->x * scale[0]);
+        points[i][1] = (int32_t)(corners[i]->y * scale[1]);
+        points[i][2] = (int32_t)(corners[i]->z * scale[2]);
+    }
+    billboard->texture = (poly->color >> 4) & 0xff;
+    billboard->draw_flags = draw_flags;
+    /* DOS 0x3b9d2/0x3ba04 tests the signs of the texture coordinates. */
+    billboard->reverse = ((side->a | foot->b) & 0x8000) != 0;
+    billboard->valid = 1;
+}
+
 static int fx_scene_uses_second_pool(prj_archive *a, const char *scene)
 {
     prj_record record;
@@ -157,6 +185,7 @@ int fx_load(prj_archive *a, const char *dos_scene, fx_defs *d)
     }
 
     /* Pool objects are stored as OBJ and XPLO pairs. */
+    int draw_flags = 0;
     r = pool;
     n = bwd_chunks(r.data, r.size, NULL, 0);
     c = n > 0 ? calloc((size_t)n, sizeof *c) : NULL;
@@ -165,6 +194,7 @@ int fx_load(prj_archive *a, const char *dos_scene, fx_defs *d)
     for (k = 0; k < n; k++) {
         if (strcmp(c[k].tag, "OBJ") == 0 && c[k].size >= 52) {
             model = (uint16_t)rd16(c[k].data + 48);
+            draw_flags = (uint16_t)rd16(c[k].data + 42);
             scale = (int32_t)(c[k].data[6] | c[k].data[7] << 8 | c[k].data[8] << 16 | (uint32_t)c[k].data[9] << 24);   /* OBJ scale x */
             if (scale < 1) scale = 1;
             {
@@ -181,11 +211,20 @@ int fx_load(prj_archive *a, const char *dos_scene, fx_defs *d)
             int si;
             if (type < 0 || type >= FX_TYPES) continue;
             si = d->slots[type]++;
-            if (si > 0 && si < FX_CARD_SLOTS && d->card_n[type][0] > 0 && model >= 0) {   /* a card type's later pool slot: its own model */
+            if (si < FX_CARD_SLOTS)
+                d->dos_restart[type][si] = texslot < 512 ? texslot : -1;
+            if (si > 0 && si < FX_CARD_SLOTS && model >= 0 &&
+                (d->card_n[type][0] > 0 || d->dos_billboard[type][0].valid)) {
                 prj_record mr;
                 if (prj_read(a, prj_find_type(a, "POLY"), model, &mr) == 0) {
                     wtb_model m;
-                    if (wtb_parse(mr.data, mr.size, &m) == 0 && m.object_count > 0) { card_polys(d, type, si, &m.objects[0], sc3); wtb_free(&m); }
+                    if (wtb_parse(mr.data, mr.size, &m) == 0) {
+                        if (m.object_count > 0) {
+                            card_polys(d, type, si, &m.objects[0], sc3);
+                            if (dos_scene) fx_load_dos_billboard(&d->dos_billboard[type][si], &m.objects[0], sc3, draw_flags);
+                        }
+                        wtb_free(&m);
+                    }
                     prj_record_free(&mr);
                 }
             }
@@ -221,6 +260,7 @@ int fx_load(prj_archive *a, const char *dos_scene, fx_defs *d)
                          * JET0, MZL0); otherwise bits 4-11 (LAS0, XPL0, PPC0, BUL0: equal to XPLO's field) */
                         if (o->poly_count > 0 && (o->polys[0].color & 0x8000)) d->anim[type] = 0x100 | (o->polys[0].color & 0xFF);
                         card_polys(d, type, 0, o, sc3);
+                        if (dos_scene) fx_load_dos_billboard(&d->dos_billboard[type][0], o, sc3, draw_flags);
                         wtb_free(&m);
                     }
                     prj_record_free(&mr);
@@ -268,23 +308,45 @@ int fx_spawn(fx_world *w, const fx_defs *d, int type, const float pos[3], int32_
     memcpy(w->e[free_i].pos, pos, sizeof w->e[free_i].pos);
     w->e[free_i].start = now;
     w->e[free_i].end = now + duration;
+    w->e[free_i].dos = dos;
+    w->e[free_i].dos_restart = dos && slot < FX_CARD_SLOTS ? d->dos_restart[type][slot] : -1;
+    /* 0x513f4 restarts the XPLO texture slot. Multiple models can share it. */
+    if (w->e[free_i].dos_restart >= 0)
+        w->dos_anim_start[w->e[free_i].dos_restart] = now + 1;
     return free_i;
 }
 
 void fx_update(fx_world *w, int32_t now)
 {
     int k;
-    for (k = 0; k < FX_LIVE; k++)
-        if (w->e[k].alive && now >= w->e[k].end) w->e[k].alive = 0;
+    for (k = 0; k < FX_LIVE; k++) {
+        fx_live *e = &w->e[k];
+        if (!e->alive || now < e->end) continue;
+        e->alive = 0;
+        if (e->dos_restart >= 0) w->dos_anim_start[e->dos_restart] = 0;
+    }
 }
 
-int fx_frame(const fx_defs *d, const fx_live *e, int32_t now)
+const fx_dos_billboard *fx_billboard(const fx_defs *d, const fx_live *e)
 {
-    const fx_anim *an;
-    int f;
-    if (!e->alive || d->anim[e->type] < 0) return -1;
-    an = &d->tex[d->anim[e->type]];
+    if (!e->dos || e->slot < 0 || e->slot >= FX_CARD_SLOTS) return NULL;
+    const fx_dos_billboard *billboard = &d->dos_billboard[e->type][e->slot];
+    return billboard->valid ? billboard : NULL;
+}
+
+int fx_frame(const fx_defs *d, const fx_world *w, const fx_live *e, int32_t now)
+{
+    if (!e->alive) return -1;
+    const fx_dos_billboard *billboard = fx_billboard(d, e);
+    const int slot = billboard ? billboard->texture : d->anim[e->type];
+    if (slot < 0) return -1;
+    const fx_anim *an = &d->tex[slot];
     if (an->frames <= 0) return -1;
-    f = (int)((now - e->start) / (an->rate > 0 ? an->rate : 45)) % an->frames;   /* 0x1002ce50: loops */
-    return an->cel[f];
+    const int32_t start = w->dos_anim_start[slot];
+    const int32_t elapsed = billboard ? start ? now + 1 - start : 0 : now - e->start;
+    const int frame = elapsed / (an->rate > 0 ? an->rate : 45);
+    /* Mode 2 stops at the end of the animation (0x37b26). The effect
+     * object can outlive it, but 0x378af then skips the texture. */
+    if (billboard && frame >= an->frames) return -1;
+    return an->cel[frame % an->frames];
 }

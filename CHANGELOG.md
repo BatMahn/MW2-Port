@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.61 (2026-12-12)
+
+- Match DOS reactor startup, shutdown and restart timing. Weapon dispatch now checks the reactor and trigger on the original update, and group fire follows cockpit panel order. Interrupted salvos, final ammunition, weapon recycling and heat dissipation now follow the DOS sequence.
+- Restore DOS movement and collision timing through reversals, jump jets, actuator damage and power loss. Use the original fixed-point terrain normals for height checks. Brief wall rebounds finish normally, and stalled ’Mechs can still back out of Falcon Trial corners.
+- Check the actual target for weapon range and line of fire when AI pilots flank or circle. In Armor Veil, both Falcon DropShips receive their scripted orders and hold position because their waypoints belong to different stars, as in DOS. Recheck Bone Machine turret and firebase behavior and Sable Flame LRM hits against the DropShip hull.
+- Keep standing wrecks damageable and update their collision shapes as parts detach. Match the original launch heights, movement and draw order for debris, including heat cook-offs and the Golden Spade and White Trial impacts.
+- Restore DOS Satellite View placement, clipping and depth order for scenery, active projectiles, impact effects and detached parts. Apply the original model orientations and child rounding, preserve low-detail startup timing, and use the original palette sampling for HUD text and damage outlines.
+- Reuse shaded polygon edge calculations and upload the DOS map as one texture on supported OpenGL drivers. Local Adreno benchmarks improved in Maroon Flower and Aquiline Fire. Iron Piston still took longer in the paired test.
+- Compare combat, terrain and variable-cadence replays against the original DOS executable across 44 scenarios. The sampled player poses and combat random draws agree. Satellite View matches 2,241 of 2,244 paired frames, with one differing pixel in each remaining frame.
+- Build Windows packages with development diagnostics disabled and check the packaged executables and SDL libraries for debug metadata and COFF symbols.
+
 ## v2.60 (2026-12-11)
 
 - Keep the Velvet Hammer trial arena’s dome in the DOS Satellite View draw order. Its dome edges now match the original at the tested map zoom levels.

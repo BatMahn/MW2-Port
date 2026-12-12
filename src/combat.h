@@ -91,6 +91,8 @@ typedef struct combat_unit {
     int           dos_shade_divisor;                  /* 0x961d8 for the player, 0x961d4 for other units */
     combat_weapon weapons[COMBAT_MAX_WEAPONS];
     int           weapon_count;
+    uint8_t       dos_weapon_order[COMBAT_MAX_WEAPONS]; /* player dispatch order by cockpit row */
+    int           dos_weapon_order_ready;
     float         heat, sink_per_tick;
     int           shutdown, destroyed, damage_taken;
     int           down_in_update;   /* destroyed inside its own controller update (0x1001a180: heat 0x10015f50 - the
@@ -101,7 +103,7 @@ typedef struct combat_unit {
                                    * 0x24f90: from 66 up, 66-80 or with a sequence pending) */
     int           warn_latch;     /* engine DAT_1024bfd0: the warning was given; cleared below 65 after 724 ticks */
     float         warn_ticks, heat_mark, last_ticks;   /* ticks since the warning; heat after the last tick; last tick's length */
-    float         dhdt_net;       /* the frames' gain - dissipation x ticks (DOS dH/dT input 0x311f0: controller +0x94 -
+    float         dhdt_net;       /* the last DOS update's heat gain minus dissipation (DOS dH/dT input 0x311f0: controller +0x94 -
                                    * +0x9c x ticks, before the heat is held at 0), summed until the HUD takes it */
     int           auto_shutdown;  /* one tick: the sequence shut the mech down (message 0xd "Shutting down") */
     int           restarted;      /* one tick: the heat restart (state 3 -> 0): the start-up lock runs again (msim.c) */
@@ -197,6 +199,14 @@ typedef struct combat_unit {
                                        the explosion that had just destroyed it (state 4 -> 5 after 0x10016280 ran) */
 } combat_unit;
 
+void combat_weapon_windows(const combat_unit *unit, int windows[COMBAT_MAX_WEAPONS]);
+void combat_weapon_panel_order(const combat_unit *unit, uint8_t order[COMBAT_MAX_WEAPONS]);
+
+static inline int combat_weapon_slot(const combat_unit *unit, int index)
+{
+    return unit->dos_weapon_order_ready ? unit->dos_weapon_order[index] : index;
+}
+
 /* The mission's planet (PLNT chunk, engine 0x1003de10): gravity in g, temperature, the jet
  * climb damping divisor, hostile atmosphere. Set before combat_init (dissipation depends on it). */
 typedef struct { float gravity_g; int temperature; float jet_damping; int hostile; } combat_planet;
@@ -227,6 +237,7 @@ uint16_t combat_mek_rating(const mek_def *d);
  * colder than -30 / hotter than 50: Easy 0.001068 / 0.002136 / 0.001068, Medium 0.000763 / 0.001526 / 0.000687,
  * Hard 0.000687 / 0.001030 / 0.000549 (AI 'Mechs: Medium's) */
 void combat_set_player_difficulty(combat_unit *u, int difficulty);
+void combat_set_spawn_temperature(combat_unit *u, int temperature, int difficulty);
 /* the loader's armour factor (engine 0x10041410 / DOS 0x4c760, by MW2DIF +5 difficulty 0 / 1 / 2): front and rear
  * armour (not structure) x 4 for the player; x 3 / 3 / 4 for a unit of alliance 0 (the player's side); x 1 / 3 / 4
  * for any other (enemy, neutral). combat_armor_mult gives the factor, combat_set_armor_mult applies it once */
@@ -235,6 +246,9 @@ void combat_set_armor_mult(combat_unit *u, float mult);
 int combat_dos_damage_level(const combat_unit *u, int loc, int rear, int divisor);
 /* Advance weapon cycles, heat and shutdown by dt seconds. DOS heat override uses the whole clock ticks elapsed. */
 void combat_tick(combat_unit *u, float dt, int clock_ticks);
+/* DOS dispatch and cooling run on either side of the player's gait callback. */
+uint32_t combat_dos_player_weapons(combat_unit *u, int ticks, uint32_t mask);
+void combat_tick_heat(combat_unit *u, float dt, int clock_ticks);
 /* trigger ready weapons in range at `target` and resolve projectiles now due.
  * distance in game units (cm). Returns damage dealt (rounded). */
 /* Trigger every ready weapon whose range covers `distance` (cm). Projectiles are then

@@ -103,6 +103,8 @@ void rb_tex_image(rb_tex t, int w, int h, const void *rgba, int mipmaps);
 /* Keep the texels of a clamped, point-sampled world sprite when uploading to
  * a power-of-two texture. Call after rb_tex_image and before the first draw. */
 void rb_gl12_tex_exact(rb_tex t, int exact);
+/* Keep frequently updated HUD images in one native-sized GL texture when supported. */
+void rb_gl12_tex_stream(rb_tex t);
 /* Indexed DOS presentation on contexts with framebuffer objects and shaders.
  * Presentation draws into the current target. The rectangle is in clip coordinates. */
 int rb_gl12_indexed_available(void);

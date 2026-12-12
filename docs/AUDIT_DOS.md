@@ -36,8 +36,8 @@ Linux container or VM if macOS terminates Unicorn's JIT.
 ## Sim tests and results
 
 For v1.1.49, all 17 tests passed at 100 cases each across seeds 47 and 149. The jump-jet test
-found 35 mismatches in v1.1.48 and none in v1.1.49. The geometry test records crossing points within
-2 cm of an edge, plane or segment end separately from its pass count.
+found 35 mismatches in v1.1.48 and none in v1.1.49. The geometry test compares DOS projectile
+intersections exactly, including edges and corners.
 
 | Test | MW2.EXE | Port | Result |
 |---|---|---|---|
@@ -747,6 +747,42 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   frames and 131 of 132 standard frames now match. The two
   remaining pixels are black point faces at two star deployment
   positions in the Hazen Arena trial (JILLSCN1).
+- In Hazen Arena the five reserve Warhawks' DUMMY roots remain in the
+  native queue after the scenery, even though their inactive hulls
+  are omitted. Two roots pass the bounds test in the widest view.
+  Submitting the posed roots reproduces the DOS pixels at (590, 67)
+  and (51, 71). All 147 paired 640 × 480 opening captures now match
+  pixel for pixel.
+- The fixed VGA and XGA modes now project and rasterize the map at
+  the selected resolution before presenting it. DOS calculates
+  centimetres per pixel from the viewport width and the north
+  coefficient from its aspect (0x12c20). Its near plane and detail
+  scale come from the focal width and display detail (0x3f14a,
+  0x3f1c1). Both the scenery mesh and the actor hull use that camera
+  scale. At VGA, the zoomed Velvet Hammer map uses the 29-face V_BCOP
+  mesh, and Cadet Training uses the coarse entrances and windows.
+  All 33 additional paired opening frames at VGA and XGA match pixel
+  for pixel. The set covers Hazen Arena, Iron Piston, Velvet Hammer,
+  Falcon Cadet Training, Bone Machine, Armor Veil and Silent Thunder.
+  All six low-detail captures from Falcon Cadet Training (VGA) and
+  Velvet Hammer (SVGA) match as well.
+- The overhead view queues live BTHG projectile models with scenery.
+  The DOS capture of Golden Spade at tick 2310 shows three laser
+  outlines in palette index 0x02. The displayed SVGA frame now
+  matches DOS pixel for pixel. In Aquiline Fire the same change
+  recovers the projectile outlines, leaving a few unit outline
+  pixels in the paired late frames.
+- The same overhead queue now submits tumbling XPLO chunks with
+  their current rotation. DOS passes their authored flat material
+  0x1cb0 unchanged to the span rasterizer. The late Golden Spade
+  capture recovers all 17 missing debris pixels at palette index
+  0xb0.
+- The native-size HUD font samples the atlas with nearest filtering.
+  Adreno hardware previously blended glyph edges into the adjacent
+  map palette colours. The new filter recovers the exact text and
+  startup palette samples in the hardware replays. The native damage
+  outline also uses nearest filtering. The two affected outline
+  pixels now match at 640 × 480 and 1024 × 768 on Adreno.
 - In all 15 paired captures from the five short arena openings, the
   port previously drew a Bearing line under the mission objective
   message. DOS 0x11ad5 skips both map readouts until the powered
@@ -1606,6 +1642,10 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   seven-corner face by its farthest depth (64630 cm in this frame).
   That places it between the neighbouring faces at 65941 cm and
   57215 cm. The DOS face queue now uses the authored window positions.
+- Both first Cadet Training maps have paired window checks at 90° and 96°
+  from the same cockpit camera. The upper glass spans agree in all four
+  captures. The regression compares those spans at 640 × 480. The old count
+  at a scaled 960 × 720 viewport expected more glass than DOS draws.
 - Ten later 640 × 480 camera checks at tick 2240 cover active
   mission objects and a second glance angle. Iron Piston's boundary
   face matched the projected geometry and shades but had the opposite
@@ -2203,6 +2243,24 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
 
 ## Gameplay compatibility after v2.0
 
+- In Armor Veil, forcing UserStar objective 12 on DOS tick 1106 wakes
+  both Falcon DropShips. Tick 1120 assigns GOTO to both ships. Their
+  waypoint references are 0x112 and 0x110, with authored owners 6 and
+  7 respectively. The ships belong to stars 7 and 6. The controller
+  rejects each foreign waypoint at 0x2a15a, leaving the navigation
+  distance and throttle at zero. The port now keeps the GOTO state
+  and applies the waypoint ownership check during movement. Both
+  ships hold their original positions in the regression replay.
+- DOS builds the player's weapon panel at 0x32580 and copies the
+  weapon records back in panel order at 0x32971. Group fire visits
+  each row left to right. The port uses that dispatch order while
+  keeping the loadout slots used by the HUD and saved controls.
+  At tick 3990 in Iron Piston the Mad Dog fires its left and right
+  pulse lasers, then its left and right LRMs. The four launch
+  positions agree with DOS. Through tick 4326 the Iron Piston
+  and first Wolf Trial replays match all 216 and 449 random draws
+  respectively, including missile spread and the ensuing splash.
+
 - The DOS cockpit shares the heat bar warning labels with the other looks. A rendered sequence
   checks the label while shutdown is pending, after an override, and after cooling.
 - The player's projectiles and convergence ray use a signed sphere projection for turret and
@@ -2621,6 +2679,239 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   the original MASC check schedule and shared draw, then continues the generator
   beyond the table for the malfunction decision. The sustained Firemoth run
   fails at about 55 seconds and loses its speed boost with the throttle still open.
+- **Movement during automatic heat shutdown.** DOS changes the controller state at
+  0x2508c after movement. The next movement pass still uses the drive and throttle
+  queued before the controller clears them at 0x280a1. The player and NPCs use
+  the same power-state test for contacts at 0x1fd0c, so the Mad Dog stops
+  rebounding against the hangar wall as soon as it shuts down. The Wolf Trial and
+  Iron Piston each match all 380 sampled positions through tick 5488, including
+  the shutdown at tick 5390, and match all 753 and 358 random draws respectively.
+  The player controller reads walking heat from the throttle servo after movement
+  (0x28070), including its decay while powered down. It clears the next gait
+  request at 0x2809c and lets the current stride finish. That puts the footstep
+  cues back in order. The full captured Iron Piston route matches all 598 samples
+  and 684 draws. Mirror Cage matches all 556 samples and 412 draws.
+  The offline controller clears reverse at 0x28141 after the queued move.
+  Rogue Chariot's coast plays the stop cue on tick 8713 and matches all
+  553 draws in the replay that changes to 19-tick updates mid-mission.
+- **Cooling on the firing update.** DOS dispatches new weapon volleys at
+  0x27836 before updating heat at 0x28160. The port now applies cooling after
+  weapon dispatch and the player gait callback. The Heid Nova's cold firing
+  update reaches 2.23 heat, and the reactor starts powering back up on tick
+  6832. All 767 sampled positions and 665 draws match through tick 10906.
+- **Weapon selection during startup.** DOS exits weapon dispatch at 0x52098
+  when the reactor is offline. A press and release during power-up leaves the
+  current weapon selected. This restores the selected pulse laser's last
+  shot on tick 10136. Sable Flame and Armor Veil match all 767 positions
+  plus their 260 and 982 draws respectively.
+- **Bronze Anvil gunship range.** The circling manoeuvre supplies a waypoint
+  to the torso-angle check, then 0x2e8f1 loads the actual target for weapon range
+  and line of fire. The pursuing gunship restores its firing draw at tick 2954.
+  The driven replay matches the first 1726 draws, through the approach and
+  the next wave of fire.
+- **Projectile damage to standing wrecks.** DOS 0x50a73 sends hits on the
+  remaining parts through the regular damage and career path. A wreck can
+  lose more parts before its remaining collision shapes are removed. The
+  overheating Wolf Trial now matches all 1296 draws through tick 8540 and
+  Golden Spade matches all 2988 through tick 7952.
+- **Heat sinks and scenario order.** DOS starts the scenario at 25 C and
+  uses the temperature at the point where it creates each mech (0x4ce31).
+  Bronze Anvil puts the Mad Dog and enemy stars before its −80 C planet
+  record, so the Mad Dog continues to sink 1200 fixed-point units per tick.
+  Sable Flame loads the planet first and its Mad Dog sinks 2400. The port now
+  follows the in-place include order for heat-sink initialization. The driven
+  Bronze Anvil replay matches all 561 positions and 2693 draws through tick
+  8022, including the heat shutdown and subsequent coast.
+- **Weapon readiness at reactor startup.** At 0x28249 the DOS reactor comes
+  online after that update's weapon pass. The following pass reads the
+  trigger before advancing recycle states (0x52083, 0x523b5). In the final
+  lessons for both clans the grouped press fires four ready guns while the
+  LRMs finish rearming. The full driven replays match all 767 positions and
+  285 Falcon and 455 Wolf random draws.
+- **Queued volleys during shutdown.** The DOS controller clears pending shots
+  at 0x28159 through 0x52020. Recycle timers still run. In Rogue Chariot the reactor
+  restart no longer releases the remaining shots from the interrupted salvo.
+  The driven replay matches all 767 positions and 521 random draws.
+- **Debris from overheating.** The cook-off at 0x24f27 detaches damaged limbs
+  during the controller pass. Their first movement runs at 0x15da2 on that
+  update. In IRENSCN1 and JENNSCN1 the port launched limbs with the original
+  positions, velocities and spin, but moved them one update late. Their first
+  bounces now occur at ticks 7896 and 7448. Both driven routes match all 598
+  positions and 2219 and 1216 random draws, respectively.
+- **Stationary collision spheres.** DOS takes the midpoint of the integer
+  model bounds at 0x37f60, then places it using the object transform.
+  The port now does this for stationary type-6 shapes as well as moving
+  ones. In TAN_SCN1 the dropship sphere and the player's first four contacts
+  match the original. The driven replay matches all 552 horizontal poses and
+  493 random draws. This brings the combat matrix to 44 of 44 exact through
+  the captured horizontal routes, headings, and combat draws.
+- **Reverse gait request.** The controller copies the input into the next
+  gait request at 0x1f594. The animation pass uses the previous request
+  (0x15d7f). In the first Falcon training lesson the input arrives just as
+  the running Firemoth enters a new key at tick 3794. Its run-to-walk
+  transition now waits for the recorded key at tick 3962. Scorching Sand,
+  the first Falcon training lesson, KIM_SCN1 and MARYSCN1 match the full
+  terrain replay through tick 9814.
+- **Gait timing when firing jump jets.** The animation at 0x1ace4 uses the
+  jet flag left by the previous update. The Nova in HEIDSCN1 takes its last
+  running key at tick 2520 and holds that key when the jets begin to lift it.
+  The port now does the same. The terrain replay matches all 689 horizontal
+  poses and 460 random draws.
+- **Wreck gait cues.** The offline controller clears the reverse input at
+  0x28141 and requests a stop at 0x2809c. The sound selector at 0x1f4fd
+  still reads the throttle servo's last position as the stride finishes.
+  In Aquiline Fire the wreck requests cues 0x119 and 0x12e at ticks 6524
+  and 6888. The terrain replays in AQUASCN1, AMY_SCN1 and GOLDSCN1 now
+  match all 1184, 1365 and 3563 random draws, respectively.
+- **Terrain plane height.** DOS 0x1c090 and 0x3a3aa use the fixed-point
+  polygon normal for the height query. The port now reads that normal
+  directly. This resolves the one-centimetre differences in the sampled
+  MARYSCN1, TAN_SCN1 and CINDSCN1 routes.
+- **Corner recovery after an ordinary rebound.** Bouk Obelisk's brief
+  wall contact at tick 3962 still has an airborne rebound. The port now
+  waits for a full second of stalled contact before its corner recovery
+  lets the drive take over. Bouk Obelisk matches all 689 horizontal poses
+  and 62 random draws. The three Falcon Trial corner cases still back
+  clear at 30 and 60 Hz.
+- **Zero-length wall contact.** DOS 0x1fdc8 keeps the prior contact when
+  the movement rounds to zero. The retry doubles the existing rebound
+  (0x2713b). In BLONSCN1 with heat tracking disabled, this preserves the
+  one-centimetre movement at tick 9072 and the full 767-pose route.
+- **The alternate debris pool.** Both MW2_SHT records supply the geometry
+  of their 32 XPLO chunks. Bouk Obelisk loads MW2_SHT2. The chunk in body
+  13 now uses the authored 47 cm sphere and hits the slope on tick 10052.
+  With heat tracking disabled, the replay matches all 767 poses and 476
+  random draws.
+- **Convergence against the current gait.** The animation pass at 0x15d7f
+  also moves the collision shapes in the active unit representation. In
+  AMY_SCN1 the Jenner's right arm crosses the aim ray at tick 6734. The
+  port now measures the 3491 cm contact before it updates weapon convergence.
+  The heat-disabled combat replay matches all 767 poses and 1710 draws.
+- **Damage outline regions.** DOS normalizes each rectangle against the
+  VGA SHP dimensions and rounds its inclusive edges against the selected
+  SHP (0x2f2c5 and 0x13510). This restores the full damage tint on the Mad
+  Dog's torso in AMY_SCN1 and MAROSCN1 at all three native resolutions.
+- **Reactor controls.** The ready update at 0x28249 completes before held
+  steering and jet commands reach movement. The manual power switch runs
+  after the queued movement and weapon pass and uses the same sound draws
+  as DOS even with the mixer disabled. The extended Navigation Computer
+  and Armor Veil routes and all 272 and 1672 draws match respectively.
+- **Turning with actuator damage.** DOS 0x27b1c scales the requested
+  throttle, then 0x27b54 applies the independent turning throttle if the
+  result is zero. In MARYSCN1 this restores the gait cue at tick 13328 and
+  matches all 1148 poses and 2139 draws.
+- **The closing target display.** The DOS cockpit draws the display on
+  its final, collapsed frame. Silver Staff still rolls static on tick
+  10598. Its extended replay now matches all 2482 draws.
+- **Gauges under fire.** The original DOS heat, throttle and fuel filters
+  step once per displayed simulation update. The heat-rate bar uses the
+  current heat sample at 0x311f0. Additional display frames reuse the sample.
+- **Trigger latch across shutdown.** DOS 0x52098 leaves the trigger latch
+  alone until the reactor is online. In Sable Flame the port started four
+  extra volleys on tick 21448 because it had cleared the latch while the
+  reactor was offline. The held trigger now waits for release after restart.
+  The extended replay matches all 1619 poses and 409 draws.
+- **Finishing a weapon's ammunition.** The last round still leaves the
+  barrel, then DOS 0x525df clears the latch when a later shot in the volley
+  has no ammunition. Releasing an already unlatched trigger does not
+  advance the selected weapon. The final Wolf training lesson's extended
+  replay matches all 1619 poses and 812 random draws.
+- **AI trigger on a state change.** DOS 0x22a9d clears the weapon input as
+  the controller leaves a state. In Aquiline Fire's variable-cadence replay
+  a Stormcrow's later repeat shot enters the queue on tick 4077. The final
+  target display also rolls static on the first update across its deadline.
+  The port now matches all 638 poses and 1641 draws.
+- **Collision immediately after a model swap.** The destroyed firebase
+  in Flame Tongue enters the draw list on tick 4191. Its replacement
+  collision faces are ready for the two missiles that strike on tick 4210.
+  The variable-cadence replay matches all 466 poses and 1903 draws.
+- **Heat from fires.** DOS 0x51d40 measures from the mech centre to the
+  placed fire card's bounding sphere and truncates its fixed-point heat
+  calculation before scaling by elapsed ticks. In Maroon Flower the
+  running heat total now triggers shutdown on tick 5350. The
+  variable-cadence replay matches all 496 poses and 586 draws.
+- **Live overhead draw order.** DOS updates the cockpit representations,
+  then selects the overhead ones. Hull replacements, active projectiles
+  and effects enter the map queue in their world insertion order. This
+  restores the Aquiline Fire overlaps and preserves the original unstable
+  depth sort. Repeated display frames reuse the overhead model selection,
+  and the DOS queue avoids building the HUD's fallback geometry for faces
+  it already handles.
+  The overhead projection discards impact cards when all three vertices
+  fall outside the same viewport edge. The extra off-screen cards had
+  changed the order of equal-depth terrain faces in several missions.
+  Effect cards also use their authored depth flags. A mode-2 card stays
+  in the sort after its last texture frame expires at 0x37b26.
+- **Debris that settles on an upward rebound.** DOS 0x2b9e0 removes
+  the shape from the world list if it meets the floor again while rising.
+  Its effect slot stays occupied through the assigned lifetime. A fragment
+  from the tick 2646 impact in Golden Spade left the draw queue on tick
+  2800. The 1024 × 768 map at tick 2814 now draws the crossing impact
+  cards in the original order.
+- **Fragment launch height.** In White Trial, a building fragment's
+  draw-only four-centimetre lift delayed its first bounce by one update.
+  The fragment now starts at the original physics height. At roughly
+  30 simulation updates per second it bounces on tick 7333 and the
+  replay matches all 971 poses and 126 combat draws.
+- **Static and moving model origins.** DOS applies the block placement
+  to the root, then rounds each child position in centimetres. This
+  restores the Aquiline Fire DropShip wing's map coordinates. The same
+  rounding on animated children restores the arm of the Umber Wall
+  vehicle, and the ground view projects skeletal vehicles using their
+  fixed-point pose, including the PA4LMENG part in Taupe Sweep. The DOS
+  loader also keeps the authored pitch and roll. The bridge in AMY_SCN1
+  and the tilted Golden Spade structure match the original position
+  and all nine rotation components before their mission updates.
+- **The clipped final shaded row.** DOS 0x5a33f draws the last visible
+  scanline with the current edge slopes before switching to the next
+  segment. In Pyre Light the few carried fractional bits are enough to
+  choose the original shade at the bottom of the map. The port now walks
+  successive rows with the same edge slopes instead of recalculating them.
+- **Satellite View texture uploads.** OpenGL devices with native
+  non-power-of-two textures and 32-bit colour use one texture object
+  for the map. The renderer uploads into that object as the simulation
+  updates and batches the map as a single draw. In three paired local
+  Adreno runs through Zink, median wall time for the same scripted
+  input fell from 6.72 to 5.95 seconds in Maroon Flower and from
+  6.02 to 4.97 in Aquiline Fire. Iron Piston rose from 5.03 to 5.77.
+- **Replay coverage.** The combat, terrain, and variable-cadence
+  replays each cover 44 scenarios. Across the three profiles, all 84,677
+  captured player positions and headings and 113,665 combat random draws
+  match DOS. Ten longer replays match another 10,469 positions and headings
+  and 12,593 draws. At roughly 30 simulation updates per second, all
+  44 faster replays match another 41,033 poses and 26,872 draws.
+  At 320 × 200, 640 × 480 and 1024 × 768, the firing and reversing
+  map comparisons each match all 396 frames. The forward and turning
+  runs match 395 and 394 frames respectively. The three unmatched frames
+  differ by one pixel each, in Rust Heart, Blade Splint and Armor Veil.
+  The stationary high-detail sweep matches all 264 frames at 320 × 200
+  and 1024 × 768. Low detail matches all 396 frames across the three
+  resolutions. These six sweeps match 2,241 of 2,244 frames in all.
+  The full regression snapshot passed all 570 sequences. The later OpenGL
+  upload changes passed eight focused checks and three Adreno smoke checks.
+- **Rotating scenery on the map.** DOS tests a rotated model-space
+  normal against the first placed vertex (0x3e209). Deriving the normal
+  from rounded world vertices drops a nearly edge-on radar face on Flame
+  Tongue. The original face now joins the depth sort and covers the 17
+  extra wire pixels in the driven 640×480 comparison.
+- **Satellite View edge culling.** DOS checks the horizontal edge at half the
+  selected range (0x12c70). For the vertical edge it scales the viewport by
+  the truncated centimetres per pixel (0x12c84). The difference used to admit
+  part of the Navigation Computer training complex outside the high-detail
+  viewport. Across 44 scenarios and three zoom states, the cull change
+  resolves all but 48 differing world pixels in 660 stationary comparisons.
+- **Low-detail map startup order.** At the original VGA setting the load-time
+  and first posed 0x37580 passes use detail scale 65536. The next pass uses
+  32768 when low detail is selected. Flame Tongue's two near turrets then
+  change models one update after the far pair. The port preserves that order
+  in the face queue. The VGA wide frame now matches exactly, and the low-detail
+  comparison has 395 exact frames out of 396 with two differing pixels.
+- **Satellite View impact cards.** The overhead mode of 0x3b990 builds a
+  square around the effect's projected foot. Its size comes from the side
+  vertex, and its depth key comes from the closest corner. At 0x513f4 DOS
+  restarts the XPLO texture slot, which multiple effects can share. Golden
+  Spade's overlapping missile impacts now match the captured frames at
+  320 × 200, 640 × 480 and 1024 × 768.
 - **Silver Staff targeting.** A unit already engaging its attacker keeps its target
   (0x21b97). An unassigned star mate gives up a sighting response to the unit under attack
   (0x21bba), and the sighting check uses the range of the target it can actually report

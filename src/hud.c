@@ -652,7 +652,9 @@ int hud_font_load(hud *h, prj_archive *a, const char *name)
          * Windows editions blitted it 1:1 with DirectDraw; Scale3x + linear had softened the 1-pixel strokes) */
         int aw = 16 * h->font_sw, ah = 8 * h->font_sh;
         rb_tex_image(h->font_tex, aw, ah, atlas, 0);
-        rb_tex_filter(h->font_tex, RB_LINEAR, RB_LINEAR);
+        /* This atlas is drawn in whole pixels. Nearest sampling keeps
+         * the transparent pixels from changing the ink on adjacent texels. */
+        rb_tex_filter(h->font_tex, RB_NEAREST, RB_NEAREST);
         rb_tex_wrap(h->font_tex, RB_CLAMP_TO_EDGE, RB_CLAMP_TO_EDGE);
         {   /* in-between scales: Scale3x and linear filtering keep the strokes even and bold */
             uint32_t *out = scale3x((const uint32_t *)atlas, aw, ah);   /* (kept on the Mac too: a small atlas, and the 3D looks' text needs it) */

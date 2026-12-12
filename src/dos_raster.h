@@ -68,36 +68,56 @@ typedef struct {
     int32_t shade, step;
 } dos_gouraud_span;
 
-/* MW2.EXE 0x59e77 walks the two polygon edges at half-pixel precision.
- * Shade advances once per pixel pair from the original, unclipped span. */
-static inline dos_gouraud_span dos_gouraud_row(int vertices[][2], const int *shade, int count,
-                                               int top, int bottom, int y)
+typedef struct {
+    int next, y, rows;
+    int64_t x, dx;
+    int32_t shade, dshade;
+} dos_gouraud_edge;
+
+static inline dos_gouraud_edge dos_gouraud_segment(int vertices[][2], const int *shade,
+                                                   int a, int b, int y)
 {
-    int64_t edge_x[2];
-    int32_t edge_shade[2];
-    const int first_y = vertices[top][1];
-    const int edge_y = y == bottom && y > first_y ? y - 1 : y;
-    for (int edge = 0; edge < 2; edge++) {
-        const int direction = edge == 0 ? -1 : 1;
+    int rows = vertices[b][1] - vertices[a][1];
+    if (!rows) rows = 1;
+    return (dos_gouraud_edge){
+        b, y, rows, (int64_t)vertices[a][0] * 65536 + 32768,
+        ((int64_t)vertices[b][0] - vertices[a][0]) * 65536 / rows,
+        shade[a] + 32768, (shade[b] - shade[a]) / rows
+    };
+}
+
+static inline void dos_gouraud_start(dos_gouraud_edge edges[2], int vertices[][2], const int *shade,
+                                     int count, int top)
+{
+    for (int i = 0; i < 2; i++) {
+        const int direction = i ? 1 : -1;
         int a = top, b = (a + direction + count) % count;
         while (vertices[a][1] == vertices[b][1] && b != top) {
             a = b;
             b = (b + direction + count) % count;
         }
-        int y0 = first_y;
-        int dy = vertices[b][1] - vertices[a][1];
-        while (edge_y >= y0 + dy && b != top) {
-            y0 += dy;
-            a = b;
-            b = (b + direction + count) % count;
-            dy = vertices[b][1] - vertices[a][1];
-            if (!dy) dy = 1;
+        edges[i] = dos_gouraud_segment(vertices, shade, a, b, vertices[top][1]);
+    }
+}
+
+/* MW2.EXE 0x59e77 walks the two polygon edges at half-pixel precision.
+ * Rows arrive in order. Reuse each edge's slope until the next vertex. */
+static inline dos_gouraud_span dos_gouraud_row(dos_gouraud_edge edges[2], int vertices[][2],
+                                               const int *shade, int count, int top, int bottom, int y)
+{
+    int64_t edge_x[2];
+    int32_t edge_shade[2];
+    const int edge_y = y == bottom && y > vertices[top][1] ? y - 1 : y;
+    for (int i = 0; i < 2; i++) {
+        dos_gouraud_edge *edge = &edges[i];
+        const int direction = i ? 1 : -1;
+        while (edge_y >= edge->y + edge->rows && edge->next != top) {
+            const int a = edge->next, b = (a + direction + count) % count;
+            *edge = dos_gouraud_segment(vertices, shade, a, b, edge->y + edge->rows);
         }
-        if (!dy) dy = 1;
-        const int rows = y - y0;
-        const int64_t dx = (int64_t)vertices[b][0] - vertices[a][0];
-        edge_x[edge] = (int64_t)vertices[a][0] * 65536 + 32768 + rows * (dx * 65536 / dy);
-        edge_shade[edge] = shade[a] + 32768 + rows * ((shade[b] - shade[a]) / dy);
+        const int rows = y - edge->y;
+        edge_x[i] = edge->x + rows * edge->dx;
+        edge_shade[i] = edge->shade + rows * edge->dshade;
     }
     const int left = edge_x[1] <= edge_x[0], right = 1 - left;
     const int x = (int)(edge_x[left] >> 16);

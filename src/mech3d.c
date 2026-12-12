@@ -333,6 +333,7 @@ typedef struct {
     int     present;
     int16_t parent;
     int32_t offset[3];
+    int32_t rotation[3];
     float   yaw;
     uint16_t model;
     int coll;
@@ -350,7 +351,7 @@ static int wpos(const wnode *n, int i, float out[3], float *yaw, int depth)
 {
     float pp[3], py, c, s;
     if (i < 0 || i >= MAX_NODES * 4 || !n[i].present || depth > 64) return -1;
-    if (n[i].parent < 0 || n[i].parent == i || !n[n[i].parent].present) {
+    if (n[i].parent < 0 || n[i].parent >= MAX_NODES * 4 || n[i].parent == i || !n[n[i].parent].present) {
         out[0] = (float)n[i].offset[0]; out[1] = (float)n[i].offset[1]; out[2] = (float)n[i].offset[2];
         *yaw = n[i].yaw;
         return 0;
@@ -365,8 +366,34 @@ static int wpos(const wnode *n, int i, float out[3], float *yaw, int depth)
     return 0;
 }
 
+/* DOS places the block's root first, then rounds each child position
+ * against its placed parent. Rounding only the finished subtree can move
+ * a child a centimetre off its original position. */
+static int wpos_dos(const wnode *n, int i, const dos_matrix *placement, float placement_yaw,
+                    dos_matrix *world, float *yaw, int depth)
+{
+    if (i < 0 || i >= MAX_NODES * 4 || !n[i].present || depth > 64) return -1;
+    const int32_t *angle = n[i].rotation;
+    dos_matrix local = dos_matrix_rotation(angle[0], angle[1], angle[2]);
+    memcpy(local.p, n[i].offset, sizeof local.p);
+    const int tilted = angle[0] != 0 || angle[2] != 0;
+    const int parent = n[i].parent;
+    if (parent < 0 || parent >= MAX_NODES * 4 || parent == i || !n[parent].present) {
+        *world = placement ? dos_matrix_compose(placement, &local) : local;
+        *yaw = placement_yaw + n[i].yaw;
+        return tilted;
+    }
+    dos_matrix placed;
+    float py;
+    const int parent_tilted = wpos_dos(n, parent, placement, placement_yaw, &placed, &py, depth + 1);
+    if (parent_tilted < 0) return -1;
+    *world = dos_matrix_compose(&placed, &local);
+    *yaw = py + n[i].yaw;
+    return tilted || parent_tilted;
+}
+
 static int world3d_append_chunks(prj_archive *a, const char *record, const bwd_chunk *chunks,
-                                 int n, int with_damaged, mech3d *out)
+                                 int n, int with_damaged, mech3d *out, const dos_matrix *dos_place, float block_yaw)
 {
     int k, i, poly_type = prj_find_type(a, "POLY"), rc = -1, max = MAX_NODES * 4, scrg_obj = -1;
     int affl = 0, in_block = 0;
@@ -402,6 +429,7 @@ static int world3d_append_chunks(prj_archive *a, const char *record, const bwd_c
         nodes[o.index].present = 1;
         nodes[o.index].parent = o.parent;
         memcpy(nodes[o.index].offset, o.offset, sizeof o.offset);
+        memcpy(nodes[o.index].rotation, o.rotation, sizeof o.rotation);
         nodes[o.index].yaw = (float)o.rotation[1] / 65536.0f;
         nodes[o.index].model = o.model;
         nodes[o.index].coll = o.coll;
@@ -417,7 +445,10 @@ static int world3d_append_chunks(prj_archive *a, const char *record, const bwd_c
     for (i = 0; i < max; i++) {
         prj_record mr;
         mech3d_part *p;
-        float pos[3], yaw;
+        int32_t pos[3];
+        float yaw;
+        dos_matrix pose;
+        int tilted = 0;
         if (!nodes[i].present) continue;
         out->node_count++;
         if (prj_read(a, poly_type, nodes[i].model, &mr) != PRJ_OK) continue;
@@ -428,15 +459,28 @@ static int world3d_append_chunks(prj_archive *a, const char *record, const bwd_c
         const int path_point = mech3d_dos_hips && plain_dummy && nodes[i].path_root && nodes[i].objtype == 0;
         if ((plain_dummy && !path_point && !nodes[i].thing && !(with_damaged && nodes[i].destroyed_variant)) || (strncasecmp(mr.name, "S_1DUMMY", 8) == 0 && !nodes[i].colour_task) || mr.size == 0 ||
             (!with_damaged && strncasecmp(mr.name, "SA", 2) == 0)) { prj_record_free(&mr); continue; }
-        if (wpos(nodes, i, pos, &yaw, 0) != 0) { prj_record_free(&mr); continue; }
+        if (mech3d_dos_hips) {
+            tilted = wpos_dos(nodes, i, dos_place, block_yaw, &pose, &yaw, 0);
+            if (tilted < 0) { prj_record_free(&mr); continue; }
+            memcpy(pos, pose.p, sizeof pos);
+        } else {
+            float world[3];
+            if (wpos(nodes, i, world, &yaw, 0) != 0) { prj_record_free(&mr); continue; }
+            for (int axis = 0; axis < 3; axis++) pos[axis] = (int32_t)lrintf(world[axis]);
+        }
         p = realloc(out->parts, (size_t)(out->part_count + 1) * sizeof *p);
         if (!p) { prj_record_free(&mr); goto done; }
         out->parts = p;
         p = &out->parts[out->part_count];
         memset(p, 0, sizeof *p);
         snprintf(p->model_name, sizeof p->model_name, "%s", mr.name);
-        p->pos[0] = (int32_t)lrintf(pos[0]); p->pos[1] = (int32_t)lrintf(pos[1]); p->pos[2] = (int32_t)lrintf(pos[2]);
+        memcpy(p->pos, pos, sizeof p->pos);
         p->yaw = yaw;
+        if (tilted) {
+            p->has_rot = p->has_dos_rot = 1;
+            memcpy(p->dos_rot, pose.r, sizeof p->dos_rot);
+            for (int axis = 0; axis < 9; axis++) p->rot[axis] = (float)pose.r[axis] / 536870912.0f;
+        }
         p->node = -1;
         /* A dummy can be an AI target or the transform root of a destroyed variant,
          * as in PINKHELO, whose wreck fragments hang from that root. */
@@ -477,10 +521,13 @@ static int world3d_append_chunks(prj_archive *a, const char *record, const bwd_c
                 }
             p->bounds_radius = sqrtf(radius_sq);
         }
-        /* Decorative DOS scenery can carry detail levels without a collision entry. */
-        if (mech3d_dos_hips && !p->model.extended && p->model.object_count > 1 &&
-            (p->coll < 0 || p->coll > 9 || p->coll == 4) &&
-            wtb_dos_lod_distance(p->model.objects) > 0)
+        /* DOS builds type-6 collision spheres from whole model coordinates
+         * (0x37f60). Decorative scenery can also carry detail levels. */
+        if (mech3d_dos_hips && p->model.object_count > 0 &&
+            (p->coll == 6 || (p->objtype & 0xf0) == 0x10 ||
+             (!p->model.extended && p->model.object_count > 1 &&
+                              (p->coll < 0 || p->coll > 9 || p->coll == 4) &&
+                              wtb_dos_lod_distance(p->model.objects) > 0)))
             mech3d_dos_model_sphere(p->model.objects, p->dos_sphere);
         p->scrg_root = i == scrg_obj;
         p->scrg = scrg_obj >= 0;   /* the patch object and its children (the 3 x 3 tiles) */
@@ -540,7 +587,7 @@ int world3d_append(prj_archive *a, const char *record, int with_damaged, mech3d 
     bwd_chunk *chunks = n > 0 ? calloc((size_t)n, sizeof *chunks) : NULL;
     if (chunks) {
         bwd_chunks(rec.data, rec.size, chunks, n);
-        rc = world3d_append_chunks(a, record, chunks, n, with_damaged, out);
+        rc = world3d_append_chunks(a, record, chunks, n, with_damaged, out, NULL, 0.0f);
         free(chunks);
     }
     prj_record_free(&rec);
@@ -673,35 +720,26 @@ int world3d_mission(prj_archive *a, const char *scene, int with_damaged, mech3d 
             else if (strcmp(m.records[i].chunks[k].tag, "REPR") == 0) repr++;
         }
         if (objs == 0 || repr) continue;
-        if (world3d_append_chunks(a, m.records[i].name, m.records[i].chunks, m.records[i].chunk_count,
-                                  with_damaged, out) == 0) used++;
+        const blk_place *place = NULL;
         for (q = 0; bp && q < nb; q++)
             if (bp[q].set && strcasecmp(bp[q].name, m.records[i].name) == 0) {
-                float h = bp[q].yaw * 3.14159265f / 180.0f, ch = cosf(h), sh = sinf(h);
-                int pi;
-                for (pi = first; pi < out->part_count; pi++) {
-                    mech3d_part *p = &out->parts[pi];
-                    float x = (float)p->pos[0], z = (float)p->pos[2];
-                    if (mech3d_dos_hips) dos_matrix_point(&bp[q].dos_pose, p->pos, p->pos);
-                    else {
-                        p->pos[0] = (int32_t)lrintf(ch * x + sh * z + bp[q].t[0]);
-                        p->pos[1] = (int32_t)lrintf((float)p->pos[1] + bp[q].t[1]);
-                        p->pos[2] = (int32_t)lrintf(-sh * x + ch * z + bp[q].t[2]);
-                    }
-                    if (bp[q].yaw != 0) {
-                        if (p->has_rot) {   /* R = Ryaw * R */
-                            float R[9];
-                            int c3;
-                            memcpy(R, p->rot, sizeof R);
-                            for (c3 = 0; c3 < 3; c3++) {
-                                p->rot[c3] = ch * R[c3] + sh * R[6 + c3];
-                                p->rot[6 + c3] = -sh * R[c3] + ch * R[6 + c3];
-                            }
-                        } else p->yaw += bp[q].yaw;
-                    }
-                }
+                place = &bp[q];
                 break;
             }
+        const dos_matrix *dos_place = mech3d_dos_hips && place ? &place->dos_pose : NULL;
+        if (world3d_append_chunks(a, m.records[i].name, m.records[i].chunks, m.records[i].chunk_count,
+                                  with_damaged, out, dos_place, dos_place ? place->yaw : 0.0f) == 0) used++;
+        if (!place || mech3d_dos_hips) continue;
+        const float angle = place->yaw * 3.14159265f / 180.0f;
+        const float ch = cosf(angle), sh = sinf(angle);
+        for (int pi = first; pi < out->part_count; pi++) {
+            mech3d_part *p = &out->parts[pi];
+            const float x = (float)p->pos[0], z = (float)p->pos[2];
+            p->pos[0] = (int32_t)lrintf(ch * x + sh * z + place->t[0]);
+            p->pos[1] = (int32_t)lrintf((float)p->pos[1] + place->t[1]);
+            p->pos[2] = (int32_t)lrintf(-sh * x + ch * z + place->t[2]);
+            p->yaw += place->yaw;
+        }
     }
     free(bp);
     bwd_mission_free(&m);
@@ -1754,10 +1792,20 @@ static void wp_pyr(float *R, float pitch, float yaw, float roll)
 static void wp_mul(const wp_xf *a, const wp_xf *b, wp_xf *o)
 {
     wp_xf r;
+    int32_t offset[3];
     int i, j;
+    if (mech3d_dos_hips)
+        for (i = 0; i < 3; i++) offset[i] = (int32_t)lrintf(b->t[i]);
     for (i = 0; i < 3; i++) {
         for (j = 0; j < 3; j++) r.R[i * 3 + j] = a->R[i * 3] * b->R[j] + a->R[i * 3 + 1] * b->R[3 + j] + a->R[i * 3 + 2] * b->R[6 + j];
-        r.t[i] = a->R[i * 3] * b->t[0] + a->R[i * 3 + 1] * b->t[1] + a->R[i * 3 + 2] * b->t[2] + a->t[i];
+        if (mech3d_dos_hips) {
+            /* Keep each animated child's placed translation in whole
+             * centimetres, just as for the static scene hierarchy. */
+            int64_t shift = 0;
+            for (j = 0; j < 3; j++)
+                shift += llround((double)a->R[i * 3 + j] * 536870912.0) * offset[j];
+            r.t[i] = (float)((int32_t)lrintf(a->t[i]) + dos_round29(shift));
+        } else r.t[i] = a->R[i * 3] * b->t[0] + a->R[i * 3 + 1] * b->t[1] + a->R[i * 3 + 2] * b->t[2] + a->t[i];
     }
     *o = r;
 }
@@ -2076,6 +2124,7 @@ static void wp_place_parts(world3d_paths *P, mech3d *world, int only_rec, int on
         pp->pos[0] = (int32_t)lrintf(w.t[0]); pp->pos[1] = (int32_t)lrintf(w.t[1]); pp->pos[2] = (int32_t)lrintf(w.t[2]);
         memcpy(pp->rot, w.R, sizeof w.R);
         pp->has_rot = 1;
+        pp->has_dos_rot = 0;   /* the path replaces the authored pose */
     }
 }
 

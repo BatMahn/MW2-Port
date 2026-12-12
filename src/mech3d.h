@@ -218,8 +218,8 @@ int   mech3d_walk_rate(prj_archive *a, const mech3d *m, const anim_set *anim, co
 int   mech3d_default_loadout(prj_archive *a, const char *record, char *out, size_t outlen);
 
 /* World objects of a mission area record (e.g. "CYANARE1"): every OBJ node with
- * a model, placed by its parent chain. Rotations are degrees in 16.16 about the
- * vertical axis. Damaged/destroyed variants (model names "SA...", placed at the
+ * a model, placed by its parent chain. DOS uses all three 16.16 rotation angles.
+ * Damaged/destroyed variants (model names "SA...", placed at the
  * same spot as the intact "S_..." building) are skipped unless with_damaged.
  * Parts are appended to `out` (call with a zeroed mech3d to start). */
 int  world3d_append(prj_archive *a, const char *record, int with_damaged, mech3d *out);
