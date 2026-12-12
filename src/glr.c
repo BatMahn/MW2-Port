@@ -63,6 +63,10 @@ typedef struct {
 } glr_dos_face;
 
 typedef struct {
+    int first, count;
+} glr_window_span;
+
+typedef struct {
     rb_buf  vbo;       /* (the DOS look also reads it as its storage buffer, so a Gouraud fragment can read its whole polygon) */
     rb_buf  sph_vbo;   /* per vertex: its object's bounding sphere (GL centre, radius) for the view-distance cull */
     rb_buf  tic_vbo;   /* per vertex: the Titanium CPU colour (rgb) and its use (a: 0 none, 1 x the texel (lit), 2 the
@@ -79,6 +83,8 @@ typedef struct {
     glr_fpoly  *fp;        /* tex_cache_decide's polygons */
     int         fp_n;
     glr_dos_face *dos_faces;
+    glr_window_span *windows;
+    int window_count;
     int         dos_face_count, dos_depth_bound;
     size_t      dos_depth_offset;
     float       tic_key[24];   /* the static lights tistat was made with */
@@ -266,6 +272,7 @@ void glr_destroy(glr *r)
         free(r->kl[k]);
         free(r->layer[k].tic); free(r->layer[k].tipn); free(r->layer[k].tistat); free(r->layer[k].tip); free(r->layer[k].fp);
         free(r->layer[k].dos_faces);
+        free(r->layer[k].windows);
     }
     free(r);
 }
@@ -638,6 +645,8 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
     glr_tipoly *tip = NULL;
     glr_fpoly *fp = NULL;
     glr_dos_face *dos_faces = NULL;
+    glr_window_span *windows = NULL;
+    int window_faces = 0, window_count = 0;
     int dos_count = 0, dos_points = 0;
     int pi, k, j, a, pass, b, tip_n = 0, tip_cap = 0, pit_o = -1, apoly, fp_n = 0, fp_cap = 0;
     size_t acount[GLR_SLOTS], apos[GLR_SLOTS];
@@ -684,6 +693,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
     for (pass = 0; pass < 2; pass++) {
         if (pass == 1) {
             size_t acc = 0;
+            if (window_faces) windows = malloc((size_t)window_faces * sizeof *windows);
             for (b = 0; b < GLR_BATCHES; b++) { pos[b] = acc; acc += count[b]; if (b < GLR_SLOTS) apos[b] = acc - acount[b]; }
             if (li == 1) r->pit_n = 0;
         }
@@ -718,10 +728,12 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
             const int training_window = !dos_faces && li != GLR_ACTORS &&
                                         (strcmp(part->rec, "TRNJAREA") == 0 || strcmp(part->rec, "TRNWAREA") == 0) &&
                                         (strcmp(part->model_name, "S_BWINDC") == 0 || strcmp(part->model_name, "S_BWINDD") == 0);
-            const int training_outer_window = !dos_faces && li != GLR_ACTORS &&
-                                              (strcmp(part->model_name, "S_BWINDA") == 0 || strcmp(part->model_name, "S_BWINDB") == 0) &&
-                                              (strncmp(part->rec, "TRNJARE", 7) == 0 || strncmp(part->rec, "TRNWARE", 7) == 0) &&
-                                              part->rec[7] >= '6' && part->rec[7] <= '9';
+            const int training_outer_building = li != GLR_ACTORS &&
+                                                (strncmp(part->rec, "TRNJARE", 7) == 0 || strncmp(part->rec, "TRNWARE", 7) == 0) &&
+                                                part->rec[7] >= '6' && part->rec[7] <= '9';
+            const int training_lower_window = training_outer_building && strcmp(part->model_name, "S_BWINDA") == 0;
+            const int training_outer_window = !dos_faces && training_outer_building &&
+                                              (training_lower_window || strcmp(part->model_name, "S_BWINDB") == 0);
             /* image enhancement, mode 0 (engine 0x1002a4b0, enhancement branch): by the object's type word (OBJ +44 ->
              * object +2) - 0x200 colour 7 (blue), 0x400 0xb (red), 0x100 by its class nibble (0 blue, 1-11 3 yellow, 12+
              * red), others the layer's (world 8, dark red); an active building blue (DOS capture) */
@@ -1023,8 +1035,16 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                 /* a bank-1 polygon with the alpha flag (types 8-11, 0x10026e80): at the batch's end (acount), drawn with
                  * the slot's ARGB4444 reading (tex_a) */
                 if (shield) batch = GLR_SHIELD;
+                const int window = dos_faces && training_lower_window && batch == GLR_SLOTS;
                 apoly = batch < GLR_SLOTS && model->extended && !r->dos && !ti && ((q->color >> 12) & 15) >= 8 && ((q->color >> 12) & 15) <= 11;
-                if (pass == 0) { count[batch] += (size_t)(q->n - 2) * 3; if (apoly) acount[batch] += (size_t)(q->n - 2) * 3; continue; }
+                if (pass == 0) {
+                    count[batch] += (size_t)(q->n - 2) * 3;
+                    if (apoly) acount[batch] += (size_t)(q->n - 2) * 3;
+                    window_faces += window;
+                    continue;
+                }
+                if (window && windows)
+                    windows[window_count++] = (glr_window_span){(int)pos[batch], 3 * (q->n - 2)};
                 if (apoly) { size_t sw = pos[batch]; pos[batch] = apos[batch]; apos[batch] = sw; }   /* (swapped back below) */
                 v0 = &o->verts[q->idx[0]]; v1 = &o->verts[q->idx[1]]; v2 = &o->verts[q->idx[2]];
                 if (r->dos && !model->extended && q->n > 3) {   /* DOS: the normal's corners (dos_normal_corners) */
@@ -1473,6 +1493,9 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
     free(L->dos_faces);
     L->dos_faces = dos_faces;
     L->dos_face_count = dos_count;
+    free(L->windows);
+    L->windows = windows;
+    L->window_count = window_count;
     L->dos_depth_bound = 0;
     L->tic_static_ok = 0; L->tic_dyn = 1;
     tic = tipn = NULL; tip = NULL;
@@ -3360,6 +3383,15 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
                 }
             } else glr_draw_arrays(r, L->batch_first[s], L->batch_count[s]);
         }
+    }
+    if (L->window_count && r->F.u_dos && !L->dos_depth_bound) {
+        /* Native depth can lose the clearance between the lower glass and
+         * the wall. Apply a depth-only offset when DOS ranks are unavailable. */
+        r->D.u_textured = 0;
+        rb_depth_bias(1, 0.0f, -64.0f);
+        for (int k = 0; k < L->window_count; k++)
+            glr_draw_arrays(r, L->windows[k].first, L->windows[k].count);
+        rb_depth_bias(0, 0.0f, 0.0f);
     }
     for (s = 0; s < GLR_SLOTS; s++) {   /* the Titanium models' textures */
         if (L->batch_count[GLR_TI + s] <= 0) continue;

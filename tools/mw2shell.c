@@ -5404,6 +5404,31 @@ static int clip_sound_loop(const smk *s, int headless)
     free(a);
     return played;
 }
+
+static int shell_door(SDL_Renderer *rd, SDL_Texture *tx, smk *door, int x, int y, int redraw_bg)
+{
+    int result = 0;
+    if (!door) return result;
+    clip_sound(door, 0);
+    const Uint64 start = SDL_GetTicks();
+    for (int frame = 0; frame < smk_frames(door) && smk_next(door) >= 0; frame++) {
+        if (redraw_bg) draw_bg();
+        blit_smk(door, x, y);
+        SDL_UpdateTexture(tx, NULL, g_fb, W * 3);
+        SDL_RenderClear(rd); SDL_RenderTexture(rd, tx, NULL, NULL); text_layer_draw(rd); SDL_RenderPresent(rd);
+        const Uint64 end = start + (Uint64)ceil((frame + 1) * smk_frame_ms(door));
+        while (SDL_GetTicks() < end) {
+            SDL_Event e;
+            while (shell_poll(&e)) if (e.type == SDL_EVENT_QUIT) { result = -3; break; }
+            if (result < 0) break;
+            SDL_Delay(5);
+        }
+        if (result < 0) break;
+    }
+    clip_sound_stop();
+    return result;
+}
+
 static int run_cadet_training(SDL_Renderer *rd, SDL_Texture *tx, int headless, int frames, int clan, int *mx, int *my)
 {
     int next = -1, f = 0, i, reg, alt = 0, menu_done = 0;
@@ -5429,6 +5454,10 @@ static int run_cadet_training(SDL_Renderer *rd, SDL_Texture *tx, int headless, i
                     if (x >= 5 && x <= 57 && y >= 149 && y <= 440) next = 1;
                     for (i = 0; i < 6; i++)
                         if (menu_done && x >= 450 && x <= 629 && y >= 13 + 25 * i && y <= 37 + 25 * i) {
+                            smk *door = open_smk(clan == 1 ? "AJFTRNDR" : "AWOTRNDR");
+                            int result = shell_door(rd, tx, door, clan == 1 ? 540 : 560, 168, 0);
+                            smk_close(door);
+                            if (result < 0) { next = result; break; }
                             char scen[16];
                             snprintf(scen, sizeof scen, "%s%dSCN1", clan == 1 ? "tnj" : "tnw", i + 1);
                             launch_scenario(clan, scen, reg >= 0 ? g_reg[reg].name : "Cadet");
@@ -5436,6 +5465,7 @@ static int run_cadet_training(SDL_Renderer *rd, SDL_Texture *tx, int headless, i
                             load_bg(clan == 1 ? 19 : 12);
                             play_ambient_vol(0x4b, 0x32);   /* and the room's ambience */
                         }
+                    if (next < -1) break;
                 }
             }
         }
@@ -6386,31 +6416,6 @@ static const char *RR_CODENAME[2][16] = {
     {"YELLOW", "ORANGE", "TEAL", "TAUPE", "JENNY", "SABLE", "GREY", "BROWN", "AMY", "SILVER", "AQUA", "KIM", "CYAN", "MAROON", "GOLD", "IRENE"},
     {"PINK", "GREEN", "RED", "FUCHSIA", "CINDY", "RUST", "UMBER", "TAN", "HEIDI", "PLUM", "WHITE", "JILL", "PUCE", "BLONDE", "BRONZE", "MARY"}};
 
-/* The Falcon Ready Room plays these clips at (1, 108) over its background. */
-static int falcon_ready_door(SDL_Renderer *rd, SDL_Texture *tx, smk *door)
-{
-    int result = 0;
-    if (!door) return result;
-    clip_sound(door, 0);
-    const Uint64 start = SDL_GetTicks();
-    for (int frame = 0; frame < smk_frames(door) && smk_next(door) >= 0; frame++) {
-        draw_bg();
-        blit_smk(door, 1, 108);
-        SDL_UpdateTexture(tx, NULL, g_fb, W * 3);
-        SDL_RenderClear(rd); SDL_RenderTexture(rd, tx, NULL, NULL); text_layer_draw(rd); SDL_RenderPresent(rd);
-        const Uint64 end = start + (Uint64)ceil((frame + 1) * smk_frame_ms(door));
-        while (SDL_GetTicks() < end) {
-            SDL_Event e;
-            while (shell_poll(&e)) if (e.type == SDL_EVENT_QUIT) { result = -3; break; }
-            if (result < 0) break;
-            SDL_Delay(5);
-        }
-        if (result < 0) break;
-    }
-    clip_sound_stop();
-    return result;
-}
-
 static int run_ready_room(SDL_Renderer *rd, SDL_Texture *tx, int headless, int frames, int clan, int *mx, int *my)
 {
     int next = -1, f = 0, i, reg, cheat;
@@ -6430,7 +6435,7 @@ static int run_ready_room(SDL_Renderer *rd, SDL_Texture *tx, int headless, int f
         if (headless || g_from_screen != 1) door = open_smk_held("AJFV8TRD");
         else {
             door = open_smk("AJFV8TRD");
-            if (falcon_ready_door(rd, tx, door) < 0) { smk_close(door); return -3; }
+            if (shell_door(rd, tx, door, 1, 108, 1) < 0) { smk_close(door); return -3; }
         }
     }
     const char *grid_loop = clan == 1 ? "AJFGRID2" : "AWOGRID2";
@@ -6557,7 +6562,7 @@ static int run_ready_room(SDL_Renderer *rd, SDL_Texture *tx, int headless, int f
     shell_sound_stop(0x64);
     if (!headless && clan == 1 && next == 1) {
         door = open_smk("AJFV8TRU");
-        int result = falcon_ready_door(rd, tx, door);
+        int result = shell_door(rd, tx, door, 1, 108, 1);
         smk_close(door);
         if (result < 0) return result;
     }

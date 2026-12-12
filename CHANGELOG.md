@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.62 (2026-12-12)
+
+- Stabilize the large lower windows on the Wolf and Jade Falcon Cadet Training buildings. The panes stay visible during turns beyond 180 m, and foreground gantries still cover the glass. The original 640 × 480 draw order matches the previous build pixel for pixel in the training replay.
+- Restore the Cadet Training door animation and sound when selecting a lesson.
+- Keep Velvet Hammer in the selected widescreen layout when rendering at native resolution.
+- Smooth ’Mechs, DropShips and moving vehicles in live DOS Satellite View while keeping full hull detail in the native high-detail mode. Remove the dark terrain outlines caused by filtering in Pyre Light.
+- Restore the DOS torso-twist motor sound timing in flight. The motor plays continuously through a reversal and the last sample finishes when twisting stops.
+- Build release packages with development diagnostics disabled. Check both Windows packages for debug metadata and COFF symbol tables.
+
 ## v2.61 (2026-12-12)
 
 - Match DOS reactor startup, shutdown and restart timing. Weapon dispatch now checks the reactor and trigger on the original update, and group fire follows cockpit panel order. Interrupted salvos, final ammunition, weapon recycling and heat dissipation now follow the DOS sequence.

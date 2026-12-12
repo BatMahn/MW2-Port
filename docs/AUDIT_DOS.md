@@ -2889,6 +2889,29 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   resolutions. These six sweeps match 2,241 of 2,244 frames in all.
   The full regression snapshot passed all 570 sequences. The later OpenGL
   upload changes passed eight focused checks and three Adreno smoke checks.
+- **Torso reversal and motor audio.** Both the Firemoth training mission and
+  the Mad Dog in Velvet Hammer match 149 left-to-right controller samples
+  at six ticks per update, within the port trace's 0.005° rounding. The
+  motor requests start on tick 2172 and finish on tick 2496 in both engines.
+  DOS 0x40c90 requests the positional one-shot throughout that interval.
+  The mixer limits TORSLOOP to one active copy and lets the last one finish.
+- **High-refresh map motion.** The live map samples unit translations and
+  moving scenery halfway between simulation updates when they travel at
+  least half a raster pixel. The camera continues to scroll on display
+  frames. At 144 Hz in Iron Piston, the largest sampled frame-to-frame
+  displacement of the green player outline fell from 1.40 to 0.87 pixels.
+  Native high-detail mode draws full hulls and keeps the overhead
+  collision representation independent.
+- **Dark lines in Pyre Light's live map.** The scrolled terrain texture
+  had transparent black in areas that use the map's clear colour.
+  Linear filtering darkened the boundary pixels before compositing.
+  Seeding the padded texture with palette entry 0xef removes the dark
+  outlines in the 1920 × 1080 replay.
+- **Cadet Training lower windows.** The lower pane on Wolf building 7
+  sits two centimetres ahead of its wall. Native depth lost part of the
+  pane from oblique angles at 204 m. The lower outer panes receive a depth
+  bias in the unranked draw, with the gantry still in front. The original
+  DOS resolutions continue to use the authored painter order.
 - **Rotating scenery on the map.** DOS tests a rotated model-space
   normal against the first placed vertex (0x3e209). Deriving the normal
   from rounded world vertices drops a nearly edge-on radar face on Flame

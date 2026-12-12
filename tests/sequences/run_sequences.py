@@ -5379,6 +5379,42 @@ def cadet_outer_windows_stay_in_front(c):
 
 
 @sequence
+def cadet_lower_windows_native_depth(c):
+    """Keep the outer training windows visible at distance, behind the gantry."""
+    import numpy as np
+    from PIL import Image
+
+    config = os.path.join(OUT, c.name, 'full-native.cfg')
+    os.makedirs(os.path.dirname(config), exist_ok=True)
+    with open(config, 'w') as f:
+        f.write('render=full-native\ndos_shading=dithered\n')
+    frames = ' '.join(map(str, range(168, 485, 28)))
+    cases = (
+        ('TNW1SCN1', '0', 160, '-24477,19169', (940, 519, 947, 524)),
+        ('TNW1SCN1', '0', 200, '-10522,19169', (974, 524, 978, 528)),
+        ('TNJ1SCN1', '1', 160, '-24477,19169', (940, 519, 947, 524)),
+        ('TNW1SCN1', '0', 180, '-17500,42000', (960, 531, 968, 538)),
+    )
+    for mission, clan, heading, start, box in cases:
+        run = c.run(f'_{mission}_{heading}', secs=0.8, mission=mission, dos_look=True,
+                    mech=None, size='1920x1080', throttle=0, nostart=True,
+                    env={'MW2_START': start, 'MW2_START_HEADING': str(heading), 'MW2_CLAN': clan,
+                         'MW2_CONFIG': config, 'MW2_TEST_FRAME_TICKS': frames, 'SDL_AUDIODRIVER': 'none'})
+        if not os.path.isfile(run.shots['final']):
+            c(False, f'{mission} produced a window capture at {heading} degrees')
+            continue
+        with Image.open(run.shots['final']) as image:
+            pixels = np.asarray(image.crop(box), dtype=np.int16)
+            glass = (pixels[:, :, 2] > pixels[:, :, 0] + 10) & (pixels[:, :, 2] > 46)
+            c(glass.mean() >= 0.9, f'{mission} draws the lower glass at {heading} degrees',
+              f'{glass.sum()} of {glass.size} glass pixels')
+            if heading == 160:
+                gantry = np.asarray(image.crop((899, 521, 908, 524)))
+                dark = (gantry.max(axis=2) < 26).sum()
+                c(dark >= 18, f'{mission} keeps the foreground gantry in front of the glass', str(dark))
+
+
+@sequence
 def dos_satellite_building_detail(c):
     """Bone Machine's firebase structures use the DOS overhead camera's authored detail level."""
     run = c.run(secs=14.3, throttle=0, dos_look=True, size='640x480', mission='FUCHSCN1',
@@ -5469,6 +5505,39 @@ def dos_satellite_scrolls_between_updates(c):
     c(len(updates) <= 8 and rendered_changes >= 13,
       'map terrain moves on more frames than the DOS simulation updates',
       f'{len(updates)} simulation positions, {rendered_changes} frame changes')
+
+    import numpy as np
+    from PIL import Image
+
+    shots = [((frame + .2) / 144, str(frame)) for frame in range(728, 760)]
+    run = c.run('_hull', secs=5.4, mission='BLONSCN1', dos_look=True, mech='timbrwlf/tbr00std',
+                size='640x480', throttle=1, nostart=True, shots=shots,
+                env={'MW2_TEST_FPS': '144', 'MW2_RADARMODE': '2', 'MW2_SAT_ZOOM': '2', 'SDL_AUDIODRIVER': 'none',
+                     'MW2_TEST_PASSIVE': '1', 'MW2_START': '15000,-25000', 'MW2_START_HEADING': '0'})
+    centres = []
+    for _, label in shots:
+        with Image.open(run.shots[label]) as image:
+            r, g, b = np.moveaxis(np.asarray(image.crop((290, 210, 350, 270)), dtype=np.float32), -1, 0)
+        hull = np.maximum(g - np.maximum(r, b), 0)
+        rows, cols = np.indices(hull.shape)
+        centres.append(((cols * hull).sum() / hull.sum(), (rows * hull).sum() / hull.sum()))
+    steps = np.linalg.norm(np.diff(centres, axis=0), axis=1)
+    c(np.max(steps) < 1.1, 'the moving player hull skips no full map pixels per display frame', str(steps.round(2)))
+
+
+@sequence
+def dos_satellite_filters_ground_edges_without_halos(c):
+    """Pyre Light's live map filters the terrain and clear colour together."""
+    from PIL import Image
+
+    run = c.run('', secs=4.4, mission='YELLSCN1', dos_look=True, mech=None, size='1920x1080',
+                shots=[(4.3, 'map')], throttle=0, nostart=True,
+                env={'MW2_TEST_FPS': '144', 'MW2_RADARMODE': '2', 'MW2_SAT_ZOOM': '0', 'MW2_TEST_PASSIVE': '1',
+                     'MW2_CLAN': '0', 'SDL_AUDIODRIVER': 'none'})
+    with Image.open(run.shots['map']) as image:
+        edge = [image.getpixel((604, y)) for y in range(312, 321)]
+    c(edge == [(125, 109, 73)] * len(edge), 'the filtered edge stays the same colour as the terrain on both sides',
+      str(edge))
 
 
 @sequence
@@ -7812,6 +7881,28 @@ def ultrawide_cockpit(c):
             else:
                 c(left.getbbox() is not None and right.getbbox() is not None,
                   f'{name} fills both sides of the display')
+
+
+@sequence
+def velvet_hammer_native_viewport(c):
+    """Native DOS presentation fills a 16:9 window after the cockpit loads."""
+    from PIL import Image
+
+    frames = ' '.join(map(str, range(168, 1483, 19)))
+    for mode in ('full-native', '640x480'):
+        config = os.path.join(OUT, c.name, mode + '.cfg')
+        os.makedirs(os.path.dirname(config), exist_ok=True)
+        with open(config, 'w') as f:
+            f.write('render=' + mode + '\n')
+        run = c.run('_' + mode, secs=7.9, mission='MAROSCN1', dos_look=True, mech=None, throttle=0,
+                    size='1600x900', shots=[(7.8, 'cockpit')],
+                    env={'MW2_CONFIG': config, 'MW2_TEST_FRAME_TICKS': frames, 'SDL_AUDIODRIVER': 'none'})
+        with Image.open(run.shots['cockpit']) as image:
+            c(image.size == (1600, 900), 'the cockpit is presented at the window size')
+            bounds = image.getbbox()
+            expected = (0, 1600) if mode == 'full-native' else (200, 1400)
+            c(bounds and (bounds[0], bounds[2]) == expected,
+              f'{mode} uses the expected presentation width', str(bounds))
 
 
 @sequence
@@ -11012,6 +11103,12 @@ def torso_loop_gate(c):
     r = c.run('_ext', secs=UP + 6, hold=hold, env=ext, files=settings)
     c(not [x for x in pcm(r) if x[2] > 0 and x[0] >= UP], 'none in the chase view', str(pcm(r)[:3]))
 
+    dos_env = dict(env, MW2_TEST_FRAME_TICKS=' '.join(map(str, range(168, int((UP + 7) * 182), 6))))
+    r = c.run('_dos', secs=UP + 6, dos_look=True, hold=hold, env=dos_env, files=settings)
+    requests = [float(t) for t in re.findall(r'^SFXLOG ([\d.]+) snd 316 vol', r.out, re.M)]
+    c(len(requests) > 1 and min(requests) >= UP + 3.4 and max(requests) < UP + 5,
+      'DOS requests the motor sample each update while the twist is catching up', str(requests[-20:]))
+
 
 def sflx_reference(d):
     """the engine's SFLX block decoder (3Dfx MW2.DLL 0x1003356c with 0x10033803 / 0x100337ab; DOS MW2.EXE 0x41860,
@@ -12062,6 +12159,21 @@ def dos_shell_audio(c):
     transitions = [s for s in samples if s in (13296, 17728)]
     c(transitions == [13296, 17728, 17728, 13296],
       'Ready Room entry and exit each play between the hall door clips', str(samples))
+
+    for clan, mission in ((0, 'TNW1SCN1'), (1, 'TNJ1SCN1')):
+        training = dict(env, MW2_SHELL_SCREEN='14', MW2_SHELL_CLAN=str(clan),
+                        MW2_SHELL_PUSH='4800:520,25', MW2_SIM='echo TRAINING_SIM %s',
+                        MW2_NO_LOADING='1')
+        with subprocess.Popen([shell, game], env=training, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+            try:
+                output, _ = proc.communicate(timeout=8 * TSCALE)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                output, _ = proc.communicate()
+        door = output.find(b'SFXLOG -1.000 pcm 24252 vol')
+        launch = output.find(('TRAINING_SIM ' + mission).encode())
+        c(0 <= door < launch, mission + ' plays the training door sound before starting the simulation',
+          output.decode('latin-1')[-750:])
 
 
 @sequence

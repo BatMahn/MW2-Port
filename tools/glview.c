@@ -1185,9 +1185,9 @@ static void dos_player_gait_sound(void)
             }
         }
     }
-    /* DOS 0x2830f requests the motor sample each controller update. The
-     * mixer uses the sample's rate, but the request advances the combat RNG. */
-    if (player_torso_motor_active()) msim_dos_sound_pitch(&g_sim);
+    /* DOS 0x2830f requests the motor sample each controller update.
+     * The mixer allows one copy to play and lets it finish when the gate closes. */
+    if (player_torso_motor_active()) snd_at(0x13c, g_dos_gait_pos, 0, 1);
 }
 
 /* an effect starts (msim on_effect): pool, then its sound at its position (engine table 0x1025b168) */
@@ -1886,7 +1886,7 @@ static void lowres_present(int ow, int oh)
     if (vw / sw < k) k = vw / sw;
     if (g_frame_320) { if (vh / 240 >= 2) { vh = vh / 240 * 240; vw = vh * 4 / 3; } }   /* 200 lines at 4:3: multiples of 240 */
     else if (k >= 2) { vh = sh * k; vw = sw * k; }   /* whole multiples when at least 2 fit, else the largest 4:3 that fits */
-    if (g_frame_ultrawide_cockpit || (g_edition == PORTCFG_ED_MODERN && !g_render_w)) { vw = sw; vh = sh; }
+    if (!g_render_w) { vw = sw; vh = sh; }
     x0 = (ow - vw) / 2; y0 = (oh - vh) / 2;
     {
         static const float black[4] = {0, 0, 0, 1};
@@ -2935,14 +2935,68 @@ static int sat_cmp(const void *a, const void *b)
 }
 static int64_t g_sat_min_y = -1000;
 static int32_t g_sat_max_y = 20000;
+typedef struct {
+    int32_t prev[3], now[3];
+} sat_motion_point;
+static struct {
+    sat_motion_point *points;
+    const mech3d_part *world;
+    int count, valid, travel;
+    int32_t time;
+} g_sat_motion;
 static struct {
     hud_sprite sprite;
     uint32_t *pixels, palette[256];
     float colours[256][4];
     size_t capacity;
     const mech3d_part *world;
-    int x, z, range, count, now, checked_at, ranked, detail_quality;
+    int x, z, range, count, now, checked_at, ranked, detail_quality, phase;
 } g_sat_ground;
+
+/* The live map has an extra presentation sample between simulation updates.
+ * Record model origins as well as parts moved by world paths. */
+static void sat_motion_sample(void)
+{
+    const int count = g_actor_count + 1 + g_sim.world->part_count;
+    if (count != g_sat_motion.count) {
+        sat_motion_point *points = realloc(g_sat_motion.points, (size_t)count * sizeof *points);
+        g_sat_motion.valid = 0;
+        if (!points) return;
+        g_sat_motion.points = points;
+        g_sat_motion.count = count;
+    }
+    const int same_world = g_sat_motion.world == g_sim.world->parts;
+    if (g_sat_motion.valid && same_world && g_sat_motion.time == g_sim.now) return;
+    const int contiguous = g_sat_motion.valid && same_world && g_sim.now > g_sat_motion.time &&
+                           g_sim.now - g_sat_motion.time <= 50;
+    g_sat_motion.travel = 0;
+    for (int i = 0; i < count; i++) {
+        const int is_unit = i <= g_actor_count;
+        const mech3d_part *part = is_unit ? NULL : &g_sim.world->parts[i - g_actor_count - 1];
+        const int32_t *pos = is_unit ? sat_src(i - 1)->origin : part->pos;
+        sat_motion_point *sample = &g_sat_motion.points[i];
+        const int track = contiguous && (is_unit || part->moving);
+        for (int axis = 0; axis < 3; axis++) {
+            const int32_t prev = track ? sample->now[axis] : pos[axis];
+            sample->prev[axis] = llabs((int64_t)prev - pos[axis]) <= 10000 ? prev : pos[axis];
+            sample->now[axis] = pos[axis];
+            const int travel = abs(sample->prev[axis] - pos[axis]);
+            if (axis != 1 && travel > g_sat_motion.travel) g_sat_motion.travel = travel;
+        }
+    }
+    g_sat_motion.time = g_sim.now;
+    g_sat_motion.world = g_sim.world->parts;
+    g_sat_motion.valid = 1;
+}
+
+static void sat_motion_shift(int slot, int phase, int shift[3])
+{
+    if (!phase) return;
+    /* Phase 1 starts at the previous pose. Phase 2 blends halfway. */
+    const sat_motion_point *p = &g_sat_motion.points[slot];
+    for (int axis = 0; axis < 3; axis++)
+        shift[axis] = (p->prev[axis] - p->now[axis]) / phase;
+}
 
 static int sat_dos_shade(float height)
 {
@@ -3018,6 +3072,7 @@ typedef struct {
     const mech3d_part *part;
     const wtb_object *object;
     int order, raster, colour;
+    int shift[3];
 } sat_shape;
 
 typedef struct {
@@ -3040,7 +3095,7 @@ typedef struct {
 
 typedef struct {
     const float *eye;
-    int width, height, view_width, view_height, pad, scale;
+    int width, height, view_width, view_height, pad, scale, phase;
     int32_t aspect, near_depth;
     int64_t far_depth;
     float north_scale;
@@ -3189,6 +3244,7 @@ static void sat_shape_points(const sat_shape *shape, const wtb_poly *poly, const
             dos_matrix_point(pose, local, placed);
             for (int axis = 0; axis < 3; axis++) points[v][axis] = (float)placed[axis];
         } else sat_vertex(shape->part, vertex, points[v]);
+        for (int axis = 0; axis < 3; axis++) points[v][axis] += (float)shape->shift[axis];
         points[v][1] -= (float)lift;
     }
 }
@@ -3270,6 +3326,7 @@ static int sat_shape_visible(const sat_queue *queue, const sat_shape *shape)
         for (int i = 0; i < 9; i++) pose.r[i] = (int32_t)llround(part->rot[i] * 536870912.0);
     } else pose = dos_matrix_rotation(0, (int32_t)lroundf(part->yaw * 65536.0f), 0);
     memcpy(pose.p, part->pos, sizeof pose.p);
+    for (int axis = 0; axis < 3; axis++) pose.p[axis] += shape->shift[axis];
     if (!part->moving) pose.p[1] -= part->ground_draw_lift;
     dos_matrix_point(&pose, local, centre);
     /* 0x12c70 takes half the range in X. 0x12c84 scales the
@@ -3365,6 +3422,7 @@ static int sat_queue_shape(sat_queue *queue, const sat_shape *shape)
             for (int i = 0; i < 9; ++i) cull_pose.r[i] = (int32_t)llround((double)part->rot[i] * 536870912.0);
             memcpy(cull_pose.p, part->pos, sizeof cull_pose.p);
         }
+        for (int axis = 0; axis < 3; axis++) cull_pose.p[axis] += shape->shift[axis];
     }
     for (int i = 0; i < object->poly_count; i++) {
         const wtb_poly *poly = &object->polys[i];
@@ -3609,21 +3667,25 @@ static int sat_ground_queue(sat_queue *queue, sat_shape *shapes, int count)
      * An outline and a scenery face can share a depth key. */
     for (int i = 0; g_sim.dos_hulls && i <= g_sim.actor_count; i++) {
         const struct msim_dos_hull *hull = &g_sim.dos_hulls[i];
-        const mech3d *model = hull->repr;
-        if (!model) continue;
+        if (!hull->repr) continue;
         const combat_unit *unit = hull->unit < 0 ? &g_sim.player_unit : &g_sim.units[hull->unit];
         const int actor = hull->unit;
         /* DOS leaves unavailable hulls out of the queue entirely. An invisible
          * entry would still change the order of equal-depth scenery. */
         if (unit->destroyed || unit->shutdown ||
             (actor >= 0 && g_sim.powered_down && g_sim.powered_down[actor])) continue;
+        /* The live native-resolution map can draw the full model without
+         * replacing the overhead representation used by collision tests. */
+        const int native_detail = queue->pad && !g_render_w && g_lodq == 1;
+        const mech3d *model = native_detail ? sat_src(actor) : hull->repr;
         const unsigned gone = mech3d_fly_mask(unit->loc_gone);
         const int side = actor < 0 || g_actors[actor].friendly ? 0 : g_actors[actor].alliance == 2 ? 2 : 1;
         for (int j = model->part_count - 1; j >= 0; j--) {
             const mech3d_part *part = &model->parts[j];
             if (part->hidden || !part->model.object_count || !part->model.objects[0].vert_count ||
                 mech3d_fly_loc(model, j, gone)) continue;
-            const sat_shape shape = {part, &part->model.objects[0], hull->sequence, SAT_DRAW_WIRE, SAT_COL[side]};
+            sat_shape shape = {part, &part->model.objects[0], hull->sequence, SAT_DRAW_WIRE, SAT_COL[side], {0}};
+            sat_motion_shift(actor + 1, queue->phase, shape.shift);
             if (!sat_queue_shape(queue, &shape)) return 0;
         }
     }
@@ -3645,7 +3707,7 @@ static int sat_ground_queue(sat_queue *queue, sat_shape *shapes, int count)
         mech3d_part *point = &root_points[i];
         *point = (mech3d_part){0};
         memcpy(point->pos, model->dos_root_pos, sizeof point->pos);
-        const sat_shape shape = {point, &sat_point_object, INT_MIN + i, SAT_DRAW_SHADE, 0};
+        const sat_shape shape = {point, &sat_point_object, INT_MIN + i, SAT_DRAW_SHADE, 0, {0}};
         if (!sat_queue_shape(queue, &shape)) return 0;
     }
     /* Active BTHG objects use the overhead outline material (palette entry 2). */
@@ -3663,7 +3725,7 @@ static int sat_ground_queue(sat_queue *queue, sat_shape *shapes, int count)
         const dos_matrix pose = dos_matrix_rotation(shot->dos_pitch, shot->dos_yaw, 0);
         memcpy(part->dos_rot, pose.r, sizeof pose.r);
         for (int j = 0; j < 9; j++) part->rot[j] = (float)pose.r[j] / 536870912.0f;
-        const sat_shape shape = {part, &model->objects[model->object_count - 1], shot->dos_draw_seq, SAT_DRAW_WIRE, SAT_COL[6]};
+        const sat_shape shape = {part, &model->objects[model->object_count - 1], shot->dos_draw_seq, SAT_DRAW_WIRE, SAT_COL[6], {0}};
         if (!sat_queue_shape(queue, &shape)) return 0;
     }
     /* Tumbling XPLO chunks keep their flat material in the overhead pass. */
@@ -3681,7 +3743,7 @@ static int sat_ground_queue(sat_queue *queue, sat_shape *shapes, int count)
             part->dos_rot[j] = debris->dos_rot[j] * 2;  /* the pool OBJ scale */
             part->rot[j] = (float)part->dos_rot[j] / 536870912.0f;
         }
-        const sat_shape shape = {part, &model->objects[0], debris->dos_draw_seq, SAT_DRAW_FLAT, 0};
+        const sat_shape shape = {part, &model->objects[0], debris->dos_draw_seq, SAT_DRAW_FLAT, 0, {0}};
         if (!sat_queue_shape(queue, &shape)) return 0;
     }
     sat_billboard effects[FX_LIVE];
@@ -3747,7 +3809,7 @@ static int sat_ground_queue(sat_queue *queue, sat_shape *shapes, int count)
 
 static int sat_dos_ground(const sat_item *items, int count, int ground_count, int range, const float centre[3],
                           int width, int height, int view_width, int view_height, int pad,
-                          const float display[2], int now, int reuse, sat_shape *shapes, int shape_count)
+                          const float display[2], int now, int phase, int reuse, sat_shape *shapes, int shape_count)
 {
     const int x = (int)lroundf(centre[0]), z = (int)lroundf(centre[2]), side = (width - view_width) / 2;
     /* DOS uses the overhead camera position for face culling at every zoom. */
@@ -3756,7 +3818,7 @@ static int sat_dos_ground(const sat_item *items, int count, int ground_count, in
     const float north = sat_north_scale(view_width, view_height);
     if (width > 8192 || height > 8192 || scale <= 0) return 0;
 
-    if (!reuse && (g_sat_ground.now != now || g_sat_ground.count != ground_count ||
+    if (!reuse && (g_sat_ground.now != now || g_sat_ground.phase != phase || g_sat_ground.count != ground_count ||
                    !sat_ground_matches(x, z, range, width, height))) {
         const size_t pixel_count = (size_t)width * (size_t)height;
         if (pixel_count > g_sat_ground.capacity) {
@@ -3765,12 +3827,19 @@ static int sat_dos_ground(const sat_item *items, int count, int ground_count, in
             g_sat_ground.pixels = pixels;
             g_sat_ground.capacity = pixel_count;
         }
-        memset(g_sat_ground.pixels, 0, pixel_count * sizeof *g_sat_ground.pixels);
         memcpy(g_sat_ground.colours, g_hp, sizeof g_sat_ground.colours);
         for (int i = 0; i < 256; i++) {
             uint32_t pixel = 0xff000000u;
             for (int c = 0; c < 3; c++) pixel |= (uint32_t)lroundf(HP(i)[c] * 255.0f) << (c * 8);
             g_sat_ground.palette[i] = pixel;
+        }
+        if (pad) {
+            /* The live map filters this texture as it scrolls. Include the
+             * ground clear colour so filtering does not mix in transparent black. */
+            const uint32_t ground = g_sat_ground.palette[0xef];
+            for (size_t i = 0; i < pixel_count; i++) g_sat_ground.pixels[i] = ground;
+        } else {
+            memset(g_sat_ground.pixels, 0, pixel_count * sizeof *g_sat_ground.pixels);
         }
         /* DOS 0x11a0e uses the lower altitude already shifted by 10 m at 0x11632. */
         const int64_t far_depth = 4 * ((int64_t)range - (g_sat_min_y < 0 ? g_sat_min_y : 0));
@@ -3779,6 +3848,7 @@ static int sat_dos_ground(const sat_item *items, int count, int ground_count, in
         queue->width = width;
         queue->height = height;
         queue->pad = pad;
+        queue->phase = phase;
         queue->scale = scale;
         queue->view_width = view_width;
         queue->view_height = view_height;
@@ -3797,7 +3867,7 @@ static int sat_dos_ground(const sat_item *items, int count, int ground_count, in
                 const sat_item *item = &items[i];
                 if (item->side_col != SAT_SHADED) continue;
                 const mech3d_part *part = &g_sim.world->parts[item->part];
-                const sat_shape shape = {part, item->object, 0, SAT_DRAW_SHADE, 0};
+                const sat_shape shape = {part, item->object, 0, SAT_DRAW_SHADE, 0, {0}};
                 sat_ground_face(queue, &shape, &item->object->polys[item->poly], 0);
             }
         }
@@ -3818,6 +3888,7 @@ static int sat_dos_ground(const sat_item *items, int count, int ground_count, in
         g_sat_ground.range = range;
         g_sat_ground.count = ground_count;
         g_sat_ground.now = now;
+        g_sat_ground.phase = phase;
         g_sat_ground.ranked = ranked;
         g_sat_ground.detail_quality = g_lodq;
     }
@@ -4025,8 +4096,15 @@ static void sat_draw(int w, int h, int radar_layout, int readouts, float blend, 
     const int extra_h = fixed_size || g_frame_320 ? 0 : (int)ceilf(fmaxf(0.0f, 640.0f * h / w - 480.0f));
     const int raster_w = view_width + 2 * pad + extra_w;
     const int raster_h = view_height + 2 * pad + extra_h;
-    /* Several display frames can share the same world update. */
+    int phase = 0;
+    if (pad && !retained && g_sim.world) {
+        sat_motion_sample();
+        if (g_sat_motion.valid && g_sat_motion.travel >= scale / 2 && blend < 1.0f)
+            phase = blend < 0.5f ? 1 : 2;
+    }
+    /* Several display frames can share a motion sample. */
     const int reuse_ground = dos && g_sim.world && g_sat_ground.checked_at == g_sim.now &&
+                             g_sat_ground.phase == phase &&
                              sat_ground_matches((int)lroundf(raster_centre[0]), (int)lroundf(raster_centre[2]),
                                                 (int)range, raster_w, raster_h);
     const int reuse_ranked = reuse_ground && g_sat_ground.ranked;
@@ -4104,7 +4182,9 @@ collect_items:
                                    col == SAT_SILHOUETTE ? SAT_DRAW_SILHOUETTE :
                                    col == SAT_OUTLINE ? SAT_DRAW_EDGE : col >= 0 ? SAT_DRAW_WIRE : SAT_DRAW_NONE;
                 /* Authored scenery and DUMMY roots are behind active hulls and effects. */
-                ground_shapes[shape_count++] = (sat_shape){pp, o, INT_MIN / 2 + pp->dos_scene_order, raster, col};
+                sat_shape *shape = &ground_shapes[shape_count++];
+                *shape = (sat_shape){pp, o, INT_MIN / 2 + pp->dos_scene_order, raster, col, {0}};
+                if (pp->moving) sat_motion_shift(g_actor_count + 1 + k, phase, shape->shift);
                 if (raster == SAT_DRAW_BITMAP || (raster != SAT_DRAW_NONE && pp->moving)) ground_moves = 1;
                 if (raster == SAT_DRAW_BITMAP || col != SAT_BITMAP) continue;
             }
@@ -4175,7 +4255,7 @@ collect_items:
                             g_sim.now : -1;
     ground_drawn = dos && g_sim.world ?
         sat_dos_ground(it, n, ground_count, (int)range, raster_centre, raster_w, raster_h, view_width, view_height,
-                       pad, display, ground_time, reuse_ground, ground_shapes, shape_count) : 0;
+                       pad, display, ground_time, phase, reuse_ground, ground_shapes, shape_count) : 0;
     if (ground_shapes && !ground_drawn) {
         /* The HUD fallback needs the complete list if the ranked renderer runs out of memory. */
         ground_shapes = NULL;
@@ -4184,8 +4264,12 @@ collect_items:
     for (i = 0; i < n; i++) {
         const mech3d_part *pp = &sat_src(it[i].part_src)->parts[it[i].part];
         const wtb_object *o = it[i].object;
-        const float map_x = it[i].part_src == -1 ? ex : display[0];
-        const float map_z = it[i].part_src == -1 ? ez : display[1];
+        int shift[3] = {0};
+        if (it[i].part_src >= 0) sat_motion_shift(it[i].part_src + 1, phase, shift);
+        else if (it[i].part_src == -2 && pp->moving)
+            sat_motion_shift(g_actor_count + 1 + it[i].part, phase, shift);
+        const float map_x = (it[i].part_src == -1 ? ex : display[0]) - shift[0];
+        const float map_z = (it[i].part_src == -1 ? ez : display[1]) - shift[2];
         int nt = 0, ns = 0, col = it[i].side_col, edge_col = col, j;
         if (ground_drawn && col == SAT_SHADED) continue;
         const int queued_actor = g_sim.dos_hulls &&
@@ -9488,6 +9572,8 @@ static void classic_flight_cleanup(void)
     hud_sprite_free(&g_sat_ground.sprite);
     free(g_sat_ground.pixels);
     memset(&g_sat_ground, 0, sizeof g_sat_ground);
+    free(g_sat_motion.points);
+    memset(&g_sat_motion, 0, sizeof g_sat_motion);
     free(g_sat_queue.faces);
     free(g_sat_queue.projected);
     free(g_sat_queue.indices);
@@ -10692,13 +10778,7 @@ int main(int argc, char **argv)
                     if (mw2_development_env("MW2_SINK_TRACE")) printf("SINK t=%.3f pan=%.4f tilt=%.4f thr=%.4f twist=%.2f pitch=%.2f dtw=%.2f dpi=%.2f mouse=%d,%d\n", g_sim.now / 1000.0, (double)sp.val, (double)st.val, (double)sth.val,
                                                          (double)g_pl.twist, (double)g_pitch, (double)g_twist_dem, (double)g_pitch_dem, g_im_dev.mouse_x, g_im_dev.mouse_y);   /* tests */
                 }
-                {   /* the torso servo (engine 0x1001a180 end, 0x1001ad3b..0x1001adb2; DOS MW2.EXE 0x282af..0x2830f): sound
-                     * 0x13c (316, TORSLOOP in the DOS, 3Dfx and ATi archives) is called every tick while, and only while,
-                     * the unit is the player's (+4 == 0x1024ac70 / DOS 0x95870), the view is the cockpit (DAT_1024e678 /
-                     * DOS 0x96ef4) and the twist c[3] is more than 2 degrees from the demand c[2] (0x102473d4 = 2.0, strict
-                     * both sides; DOS 0x20000 in 16.16) - the legs turning alone never play it, nor a twist that keeps up
-                     * with its demand. The port holds the 0.29 s sample looping while that gate is open and stops it
-                     * 0.12 s after it closes or at once out of the cockpit (restarting it every tick buzzed) */
+                if (!msim_dos_int) {   /* The 3D editions retain their torso motor loop (0x1001ad3b..0x1001adb2). */
                     static float still = 1.0f;
                     static unsigned char *loop_pcm;
                     static int loop_len, playing;
