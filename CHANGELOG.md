@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.64 (2026-12-12)
+
+- Match DOS keyboard steering when simulation updates arrive at uneven intervals. The turn ramp uses the preceding update's duration, restoring the recorded player route and combat rolls in Golden Spade, Aquiline Fire, Sable Flame, and Umber Wall.
+- Use the DOS integer edge test for terrain and projectile collision. A ray that falls just outside a polygon no longer counts as a hit because of floating-point rounding.
+- Keep both parts of DOS cockpit announcements on one speech channel. Skip unreadable mission and cockpit clips and advance to the next playable line on the same update.
+- Restore DOS Voice slider gain and the separate speech enable flag. Enabled clips still occupy the radio channel when their output is silent. Combat Variables and the in-game Audio menu save the flag when Voice changes and preserve it when editing other settings.
+- Restore DOS sound-effect levels. Apply the Effects slider before capping loud cues, use the original rounding for scenery loops, and play clip edges without an added fade. The half-volume Cadet Training collision cues now match DOS.
+- Verify all five Bone Machine cases and six reconnaissance outcomes across Golden Spade, Blade Splint, and Silver Staff. The Blade Splint failure debrief matches all 2,516 bytes from DOS.
+- Build release packages with development diagnostics disabled. Validate the Windows executables and SDL libraries for debug directories, sections, and COFF symbol tables.
+
 ## v2.63 (2026-12-12)
 
 - Keep the DOS Satellite View scenery model active for line-of-fire checks on the next simulation update. In Blade Splint, the aim ray now hits the same structure as in DOS and sets the arm convergence correctly.

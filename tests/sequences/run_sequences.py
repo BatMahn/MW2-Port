@@ -3023,12 +3023,70 @@ def full_effects_cfg():
     return {'MW2SND.CFG': bytes(snd)}
 
 
-def voice_off_cfg():
-    """MW2SND.CFG with the VOICE slider at 0 (+8): radio lines are not played, so the radio is idle in simulation time
-    (the headless audio otherwise runs on the wall clock)"""
-    snd = bytearray(open(os.path.join(GTEST, 'MW2SND.CFG'), 'rb').read())
-    snd[8:12] = b'\0\0\0\0'
+def dos_voice_cfg(level, enabled):
+    with open(os.path.join(GTEST, 'MW2SND.CFG'), 'rb') as source:
+        snd = bytearray(source.read())
+    struct.pack_into('<I', snd, 8, level)
+    snd[16] = (snd[16] & ~2) | (2 if enabled else 0)
     return {'MW2SND.CFG': bytes(snd)}
+
+
+def voice_off_cfg():
+    return dos_voice_cfg(0, False)
+
+
+@sequence
+def dos_voice_enable_is_independent_of_gain(c):
+    """DOS reserves the voice channel at zero mixer gain when speech is enabled."""
+    frames = ' '.join(map(str, range(168, 1250, 14)))
+    for label, level, enabled in (('zero', 0, True), ('quiet', 256, True), ('disabled', 65536, False)):
+        run = c.run('_' + label, secs=6, mission='YELLSCN1', dos_look=True, throttle=0, twist=0, nostart=True,
+                    dump='/0.1', files=dos_voice_cfg(level, enabled),
+                    env={'MW2_TEST_RADIO': '2:BET10|Follow-up caption', 'MW2_TEST_FRAME_TICKS': frames,
+                         'MW2_TEST_PASSIVE': '1', 'MW2_SFX_SIMCLOCK': '1', 'MW2_SFX_LOG': '1'})
+        voices = re.findall(r'^SFXLOG [\d.]+ snd (\d+) vol (\d+\.\d+) voice$', run.out, re.M)
+        caption = run.msg_time('Follow-up caption')
+        if enabled:
+            c(voices == [('338', '0.00')] and caption is None and ' BET10 id=' not in run.out,
+              label + ' keeps the opening on the channel and the follow-up queued', str((voices, caption)))
+        else:
+            c(not voices and caption is not None,
+              'clearing the voice enable bit bypasses speech at full gain', str((voices, caption)))
+
+
+@sequence
+def dos_audio_menu_preserves_voice_flag(c):
+    """Only changing and accepting Voice should change its enable bit."""
+    config = 'MW2SND.CFG'
+    edits = (
+        ('effects', [(1.4, '2'), (1.6, 'left'), (1.8, '0')], 256, False),
+        ('cancel', [(1.4, '3'), (1.6, 'esc')], 256, False),
+        ('accept', [(1.4, '3'), (1.6, '0')], 256 + 0x199a, True),
+    )
+    for label, adjustments, level, enabled in edits:
+        suffix = '_' + label
+        keys = [(1, 'esc'), (1.2, '3'), *adjustments, (2.2, 'esc')]
+        run = c.run(suffix, secs=3, mission='YELLSCN1', throttle=0, twist=0,
+                    dos_look=True, nostart=True, keys=keys, files=dos_voice_cfg(256, False))
+        with open(os.path.join(OUT, c.name + suffix, 'game', config), 'rb') as f:
+            settings = f.read()
+        saved = (struct.unpack_from('<I', settings, 8)[0], bool(settings[16] & 2))
+        c(run.at(1.3)['menu'] == 2 and run.at(2.8)['menu'] == 0,
+          label + ' opens Audio Ctrl and returns to the mission')
+        c(saved == (level, enabled), label + ' saves the expected Voice level and enable bit', str(saved))
+
+    zero = dos_voice_cfg(0, False)[config][:16]
+    for label, original, levels, flags in (
+        ('missing', None, (65536, 65536, 65536), 0x0f),
+        ('short', zero, struct.unpack_from('<III', zero, 4), 0x0d),
+    ):
+        suffix = '_' + label
+        keys = [(1, 'esc'), (1.2, '4'), (1.4, '0'), (2, 'esc')]
+        c.run(suffix, secs=3, mission='YELLSCN1', throttle=0, twist=0,
+              dos_look=True, nostart=True, keys=keys, files={config: original})
+        with open(os.path.join(OUT, c.name + suffix, 'game', config), 'rb') as f:
+            settings = struct.unpack_from('<IIII', f.read(), 4)
+        c(settings == (*levels, flags), label + ' keeps its audio levels when Combat Variables saves', str(settings))
 
 
 @sequence
@@ -3176,6 +3234,28 @@ def dos_radio_skips_unplayable_entries(c):
         c(missing is not None and int(missing[1]) == next_ms,
           f'{label} speech starts on the visit that retires the missing entry',
           str((missing and missing[1], next_ms)))
+
+
+@sequence
+def dos_radio_suffix_survives_a_long_update(c):
+    """A two-part announcement can finish while the game waits for its next update."""
+    after_stall = 3700
+    ticks = [*range(168, 3151, 14), *range(after_stall, 4200, 14)]
+    run = c.run(secs=22, mission='YELLSCN1', dos_look=True, throttle=0, twist=0,
+                env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, ticks)),
+                     'MW2_TEST_PASSIVE': '1', 'MW2_SFX_SIMCLOCK': '1', 'MW2_SFX_LOG': '1',
+                     'MW2_TEST_RADIO': '17.1:BET10'}, keys=[(1757 / 182, 'a')])
+    voices = re.findall(r'^SFXLOG ([\d.]+) snd (65|80) vol ([\d.]+) voice$', run.out, re.M)
+    mission = re.search(r'^RADIO now=(\d+) BET10 id=', run.out, re.M)
+    resumed_ms = (after_stall * 1000 + 181) // 182
+    c([index for _, index, _ in voices] == ['65', '80']
+      and round(float(voices[0][0]) * 1000) < resumed_ms
+      and mission is not None and int(mission[1]) == resumed_ms,
+      'the queued mission line can begin on the first update after both parts finish',
+      str((voices, mission and mission[1], resumed_ms)))
+    c([volume for _, _, volume in voices] == ['0.79', '0.79']
+      and re.search(r'^SFXLOG [\d.]+ snd 338 vol 0\.79 voice$', run.out, re.M),
+      'both Autopilot parts and the archived opening transmission use the DOS voice gain', str(voices))
 
 
 @sequence
@@ -11233,17 +11313,21 @@ def sflx_interpolated_blocks(c):
 
 @sequence
 def voice_pcm_effects_muted(c):
-    """a KEATING instructor line (PCM through sfx_play_pcm_voice) takes the VOICE slider alone: with EFFECTS at 0
-    (MW2SND.CFG +4 = 0, +8 VOICE full) TNJ1's trn1_01S still plays at full voice volume - the port had divided the
-    EFFECTS gain (0) back out, giving inf x 0 = NaN (the line silent, a NaN in the mixer)"""
+    """A loose KEATING instructor line uses the Voice slider with Effects muted."""
     cfg = bytearray(open(os.path.join(GTEST, 'MW2SND.CFG'), 'rb').read())
-    struct.pack_into('<ii', cfg, 4, 0, 0x10000)
-    r = c.run(secs=3, dump='/0.5', env={'MW2_SFX_LOG': '1', 'MW2_CD_DIR': DISC}, mission='TNJ1SCN1',
-              files={'MW2SND.CFG': bytes(cfg)})
-    pl = re.findall(r'SFXLOG ([\d.]+) pcm (\d+) vol (\S+) voice', r.out)
-    c(pl and pl[0][2] == '1.00', 'trn1_01S at VOICE full with EFFECTS 0', str(pl[:2]))
-    fx = re.findall(r'SFXLOG [\d.]+ snd \d+ vol (\S+)', r.out)
-    c(not fx or all(float(v) == 0 for v in fx if v != 'nan') and 'nan' not in fx, 'effects silent', str(fx[:4]))
+    for label, dos, slider, volume in (
+        ('enhanced-full', False, 0x10000, '1.00'),
+        ('dos-full', True, 0x10000, '0.79'),
+        ('dos-half', True, 0x8000, '0.40'),
+        ('dos-quiet', True, 256, '0.00'),
+    ):
+        struct.pack_into('<ii', cfg, 4, 0, slider)
+        r = c.run('_' + label, secs=3, dump='/0.5', env={'MW2_SFX_LOG': '1', 'MW2_CD_DIR': DISC},
+                  mission='TNJ1SCN1', dos_look=dos, files={'MW2SND.CFG': bytes(cfg)})
+        pl = re.findall(r'^SFXLOG [\d.]+ pcm \d+ vol (\S+) voice$', r.out, re.M)
+        c(pl and pl[0] == volume, label + ' instructor voice gain', str(pl[:2]))
+        fx = re.findall(r'^SFXLOG [\d.]+ snd \d+ vol (\S+)$', r.out, re.M)
+        c(all(float(v) == 0 for v in fx), label + ' effects silent', str(fx[:4]))
 
 
 @sequence
@@ -12088,7 +12172,7 @@ def shell_volume_previews(c):
     work = os.path.join(OUT, c.name)
     config = os.path.join(game, 'MW2SND.CFG')
     audio = bytearray(60)
-    struct.pack_into('<III', audio, 4, 65536, 65536, 65536)
+    struct.pack_into('<IIII', audio, 4, 65536, 65536, 65536, 0x0d)
     with open(config, 'wb') as f:
         f.write(audio)
     env = _shell_env(work, MW2_SHELL_CV=1, MW2_SHELL_SHOT=os.path.join(work, 'volume.ppm'), MW2_SFX_LOG=1,
@@ -12101,8 +12185,14 @@ def shell_volume_previews(c):
     c(run.returncode == 0 and volumes == ['0.19', '0.24', '0.09', '0.05'],
       'a qualifying click or drag previews the row at its own gain', str(volumes))
     with open(config, 'rb') as f:
-        gains = struct.unpack_from('<III', f.read(), 4)
-    c(gains == (16384, 8192, 40960), 'the new levels survive closing the menu', str(gains))
+        settings = struct.unpack_from('<IIII', f.read(), 4)
+    c(settings == (16384, 8192, 40960, 0x0f), 'the menu saves all gains and sets the voice enable bit', str(settings))
+    env['MW2_CV_EVENTS'] = 'l 350,176;u'
+    run = subprocess.run([shell, game], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30 * TSCALE)
+    with open(config, 'rb') as f:
+        settings = struct.unpack_from('<IIII', f.read(), 4)
+    c(run.returncode == 0 and settings == (16384, 0, 40960, 0x0d),
+      'setting Voice to zero clears only its enable bit', str(settings))
 
 
 @sequence
@@ -12923,8 +13013,10 @@ def silver_staff_native_orbit_controls(c):
 def tnj1_native_side_contact_jolt(c):
     """A side-on hit triggers a DOS jolt each time the mech rebounds and closes again."""
     ticks = ' '.join(map(str, range(168, 2451, 14)))
+    settings = bytearray(full_effects_cfg()['MW2SND.CFG'])
+    struct.pack_into('<I', settings, 4, 0x8000)
     run = c.run(secs=13.5, keys=[(1771 / 182, '0')], mission='TNJ1SCN1', dos_look=True,
-                size='640x480', dump='/0.001',
+                size='640x480', dump='/0.001', files={'MW2SND.CFG': bytes(settings)},
                 env={'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'dummy',
                      'MW2_SFX_LOG': '1', 'MW2_SFX_SIMCLOCK': '1',
                      'MW2_START': '13200,9500', 'MW2_START_HEADING': 90, 'MW2_RENDER': '640x480'})
@@ -12953,8 +13045,9 @@ def tnj1_native_side_contact_jolt(c):
     c(not diffs, 'all three contact jolts match the native camera position and pitch', str(diffs))
     c(all(frames.get(t, {}).get('jolt') == 0.0 for t in (2226, 2422)),
       'the camera resets between side contacts')
-    cues = re.findall(r'^SFXLOG (\d+\.\d+) snd 240 ', run.out, re.M)
-    c(cues == ['11.154', '12.231', '13.308'], 'each rebound plays the native collision cue once', str(cues))
+    cues = re.findall(r'^SFXLOG (\d+\.\d+) snd 240 vol (\d+\.\d+)', run.out, re.M)
+    c(cues == [('11.154', '0.55'), ('12.231', '0.54'), ('13.308', '0.54')],
+      'the three collision cues apply the half Effects slider before the native volume cap', str(cues))
 
 
 @sequence
@@ -13426,6 +13519,23 @@ def cold_crescent_native_order_dependencies(c):
 
 
 @sequence
+def golden_spade_native_irregular_steering(c):
+    """Movement uses the keyboard ramp from the preceding DOS update."""
+    ticks = dos_irregular_frames(4240, startup_end=168, steps=(14, 17, 11, 20, 8, 19, 14))
+    run = c.run(secs=ticks[-1] / 182 + 0.01, throttle=-9, twist=0, mission='GOLDSCN1', dos_look=True,
+                mech='maddog/mdg00std', size='640x480', dump='/0.001',
+                keys=[(1765 / 182, '0'), (1882 / 182, 'a'), (3088.5 / 182, 't')],
+                hold=[(3265 / 182, 3749.5 / 182, 'space'), (3912.5 / 182, 4161.5 / 182, 'left')],
+                env={'SDL_AUDIODRIVER': 'none', 'MW2_TEST_FRAME_TICKS': ' '.join(map(str, ticks))})
+    expected = {3938: (20377, -83199, -64.8), 3946: (20318, -83172, -65.1),
+                3965: (20181, -83108, -67.6), 3993: (19981, -83019, -73.1),
+                4152: (18829, -82907, -121.2), 4171: (18700, -82954, -127.5)}
+    actual = {tick: (state['x'], state['z'], state['heading']) for state in run.states
+              if (tick := state['now'] * 182 // 1000) in expected}
+    c(actual == expected, 'the Mad Dog follows the recorded DOS turn through release', str(actual))
+
+
+@sequence
 def golden_spade_native_footstep_range(c):
     """A distant Warhawk's footstep stays outside the original audio range."""
     end = 11069
@@ -13876,11 +13986,9 @@ def wolf_trial_native_enemy_jet_sound(c):
     c(len(landing) == 1, 'the Jenner lands on the recorded update after fuel exhaustion', str(landing))
 
 
-def dos_irregular_frames(end_tick, startup_end=322):
-    from itertools import cycle
-
+def dos_irregular_frames(end_tick, startup_end=322, steps=(13, 21, 9, 26, 14, 17, 22, 11)):
     ticks = list(range(168, startup_end + 1, 14))
-    for step in cycle((13, 21, 9, 26, 14, 17, 22, 11)):
+    for step in cycle(steps):
         ticks.append(ticks[-1] + step)
         if ticks[-1] >= end_tick:
             return ticks

@@ -1176,7 +1176,7 @@ static void dos_player_gait_sound(void)
         if (msim_dos_masc_failure_roll(&g_sim) && !unit->invulnerable && !unit->offline && !unit->shutdown) {
             g_masc = 0;
             g_dos_masc_drive = 0;
-            if (g_sfx) sfx_play(g_sfx, 0xc9, SFX_V64, 0.0f);
+            if (g_sfx) sfx_play(g_sfx, 0xc9, 0x64, 0.0f);
             hud_message_v("MASC malfunction.", 0);
             if (!unit->no_heat) {
                 const float add = unit->heat * 0.25f;
@@ -1219,7 +1219,7 @@ static void on_sound(void *user, int snd, const float pos[3])
         snd = kid;
         if (snd <= 0) return;
     }
-    if (!pos) { if (g_sfx) sfx_play(g_sfx, snd, SFX_V64, 0.0f); return; }   /* not positional: 0x10032b60 (ENEMYFIR 0x6f, 0x1002342f: volume 0x64, priority 0x32) */
+    if (!pos) { if (g_sfx) sfx_play(g_sfx, snd, 0x64, 0.0f); return; }   /* not positional: 0x10032b60 (ENEMYFIR 0x6f, 0x1002342f: volume 0x64, priority 0x32) */
     (void)user;
     /* positional (0x10032bf0): every caller passes the cockpit-view flag DAT_1024e678 as "halve" - footsteps 0x1000b4b9,
      * gait 0x1000b567, KICKCHNK 0x1000bff2 / 0x1000c53a, NONPSTRT 0x1001ac01, landing 0x1001c115 ... - except a unit's
@@ -1340,7 +1340,7 @@ static void obj_sounds(void)
             c = k; ch[c].task = s[i].task; ch[c].pcm = pcm;
         }
         if (msim_dos_int) rate = msim_dos_sound_pitch(&g_sim);
-        sfx_pcm_level(g_sfx, ch[c].pcm, (float)vol / 100.0f * 0.8f * 0.25f, pan);
+        sfx_scenery_level(g_sfx, ch[c].pcm, vol, pan);
         sfx_pcm_rate(g_sfx, ch[c].pcm, rate);
         if (mw2_development_env("MW2_SFX_LOG")) fprintf(stderr, "LOOPLOG %.3f task %d %s run %d vol %d rate %d\n", sfx_log_time, s[i].task, s[i].name, s[i].runs, vol, rate);   /* TEST ONLY */
     }
@@ -1355,11 +1355,11 @@ static void lower_mode_set(int m) { g_vport = m >= 3 ? m - 2 : 0; g_htal = m == 
 static int ui_click(void)
 {
     if (g_sfx && g_sim_ok && !g_sim.player_unit.destroyed && !(g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP")))
-        sfx_play(g_sfx, 0xdc, SFX_V64, 0.0f);
+        sfx_play(g_sfx, 0xdc, 0x64, 0.0f);
     return 1;
 }
 static float g_fade_level = 1.0f;   /* the opening fade: 0 black .. 1 done */
-static int   g_voice_off;   /* the VOICE slider is at zero or audio is unavailable */
+static int   g_voice_off;   /* speech is disabled or audio is unavailable */
 static int   g_radio_qn;    /* radio lines waiting (the msim end sequence waits for none, DAT_1024f6bc) */
 static int   g_radio_waiting;   /* queued mission radio available to the voice dispatcher */
 static int   g_radio_pending;
@@ -1428,7 +1428,7 @@ static int radio_play_next(void)
         printf("RADIO now=%d %s id=%d\n", (int)g_sim.now, line->name, id);
     int played = 0;
     if (id > 0) {
-        if (msim_dos_int || !line->text[0] || sfx_voice_audible(g_sfx, id))
+        if (msim_dos_int || !line->text[0] || sfx_voice_available(g_sfx, id))
             played = sfx_play_voice(g_sfx, id, 1.0f);
     } else if (line->name[0]) {
         /* The training instructor's disc voices are loose KEATING files. */
@@ -1931,7 +1931,7 @@ static void inspect_now(void)
     if (r) {
         g_inspect_res = r; g_inspect_tgt = g_tgt_sel; g_inspect_thing = g_tgt_sel < 0 ? g_tgt_thing : -1;
         g_inspect_until = g_sim.now + 0x16a * 1000 / 182;
-        if (r != 2 && g_sfx) sfx_play(g_sfx, 0xdc, SFX_V64, 0.0f);   /* 0x10020f63: 0x10032b60(0xdc, 0x64, 0x40, 5, 0x32) */
+        if (r != 2 && g_sfx) sfx_play(g_sfx, 0xdc, 0x64, 0.0f);   /* 0x10020f63: 0x10032b60(0xdc, 0x64, 0x40, 5, 0x32) */
     }
     if (mw2_development_env("MW2_STATE_DUMP")) {   /* TEST hook (tests/sequences) */
         const char *t = r ? inspect_text(g_tgt_sel, g_tgt_sel < 0 ? g_tgt_thing : -1) : NULL;
@@ -2108,7 +2108,7 @@ static void player_eject_now(int by_key)   /* DOS 0x265f0 / 3D 0x100174f0 */
     combat_unit *pu = &g_sim.player_unit;
     if (pu->destroyed) return;   /* state 4 / 5: already gone */
     if (by_key) {
-        if (!g_sim.planet.hostile) { pu->ejected = 1; pu->intact_out = 1; if (g_sfx) sfx_play(g_sfx, 0xc5, SFX_V64, 0.0f); }   /* state 5; 0x10017536 / DOS: (0xc5, 0x64, 0x40, 5, 0x32) */
+        if (!g_sim.planet.hostile) { pu->ejected = 1; pu->intact_out = 1; if (g_sfx) sfx_play(g_sfx, 0xc5, 0x64, 0.0f); }   /* state 5; 0x10017536 / DOS: (0xc5, 0x64, 0x40, 5, 0x32) */
         else hud_message_v("Atmosphere hostile : ejection aborted", 63);   /* message 0x20; then an ordinary death */
     }
     pu->destroyed = 1;   /* 0x10016280 ("Ejecting" for state 5: player_upkeep); the mission's end follows (msim) */
@@ -2220,18 +2220,18 @@ static void player_messages(void)
      * so the DOS look plays both, the 3D looks the 3Dfx rule. DOS reaches the warning at any heat from 66 once a
      * sequence is pending (combat_dos): a jump past 80 in one frame gives the sequence's alarm, then the warning's
      * on the next frame of net gain */
-    if (pu->heat_warning) { hud_message_v("Heat level critical", 64); if (combat_dos && g_sfx) sfx_play(g_sfx, 0xe9, SFX_V64, 0.0f); g_sim.player_unit.heat_warning = 0; }
+    if (pu->heat_warning) { hud_message_v("Heat level critical", 64); if (combat_dos && g_sfx) sfx_play(g_sfx, 0xe9, 0x64, 0.0f); g_sim.player_unit.heat_warning = 0; }
     if (pu->auto_shutdown) { hud_message_v("Shutting down", 14); g_sim.player_unit.auto_shutdown = 0; }
     /* 0x10016175: with message 3 the overheat alarm MECOVHW1 0xe9 (0x10032b60: edx 0x64 volume, pan 0x40 centre,
      * 0x50 the channel priority) - only when the sequence starts with the latch 0x1000 clear (combat.c seq_alarm: cleared
      * at or below 65 with no sequence pending, so a sequence restarted before such a frame is silent) */
-    if (pu->seq_alarm) { hud_message_v("Shutdown sequence initiated", 15); if (g_sfx) sfx_play(g_sfx, 0xe9, SFX_V64, 0.0f); g_sim.player_unit.seq_alarm = 0; }   /* message 3 (DOS) */
+    if (pu->seq_alarm) { hud_message_v("Shutdown sequence initiated", 15); if (g_sfx) sfx_play(g_sfx, 0xe9, 0x64, 0.0f); g_sim.player_unit.seq_alarm = 0; }   /* message 3 (DOS) */
     /* 0x1001e4fe: OVERRIDE while a sequence is pending (flag 4, not 8) and not shut down: MECBSOXX 0xcd (0x32) */
-    if (pu->override && !g_last_override) { hud_message_v("Shutdown sequence overridden", 78); if (g_sfx) sfx_play(g_sfx, 0xcd, SFX_V64, 0.0f); }   /* 0x1001e505: volume 0x64 */
+    if (pu->override && !g_last_override) { hud_message_v("Shutdown sequence overridden", 78); if (g_sfx) sfx_play(g_sfx, 0xcd, 0x64, 0.0f); }   /* 0x1001e505: volume 0x64 */
     /* critical hits on the player (0x100167b0 -> 0x100318a0(part)): "Critical hit : " (voice 54, 0x1024f1c4) and
      * the part from table 0x1024f4e8 {voice, text} - both said, the texts joined by a space and a "." (so a double
      * space after the colon, as the engine's strcat) */
-    if (pu->ammo_blown && g_sfx && !pu->shutdown && !pu->offline) sfx_play(g_sfx, 0xd0, SFX_V64, 0.0f);   /* 0x10016afc (state 2): (0xd0, 0x64, 0x40, 5, 0x50) */
+    if (pu->ammo_blown && g_sfx && !pu->shutdown && !pu->offline) sfx_play(g_sfx, 0xd0, 0x64, 0.0f);   /* 0x10016afc (state 2): (0xd0, 0x64, 0x40, 5, 0x50) */
     if (pu->ammo_blown) { hud_message_v2("Critical hit :  internal ammo explosion detected.", 54, 48); g_sim.player_unit.ammo_blown = 0; }   /* entry 1 (0x10016b5d) */
     {
         static const struct { short v; const char *t; } PART[0x24] = {
@@ -2258,7 +2258,7 @@ static void player_messages(void)
                 char line[80];
                 if ((j = parts[np]) < 0) continue;
                 if (np == 1 || parts[1] < 0)   /* the alarm 0x10032b60(0xd0) before the last call, mech up (state 2) */
-                    if (g_sfx && !pu->shutdown && !pu->offline) sfx_play(g_sfx, 0xd0, SFX_V64, 0.0f);   /* volume 0x64, centred (0x10016a46..0x10017097) */
+                    if (g_sfx && !pu->shutdown && !pu->offline) sfx_play(g_sfx, 0xd0, 0x64, 0.0f);   /* volume 0x64, centred (0x10016a46..0x10017097) */
                 snprintf(line, sizeof line, "Critical hit :  %s.", PART[j].t);
                 hud_message_v2(line, 54, PART[j].v);
             }
@@ -4697,7 +4697,7 @@ static void dos_radio_flush_after_result(void)
     const int active_radio = !g_vq_phase && sfx_voice_busy(g_sfx);
     const int interrupted = g_vq_phase && g_vq[0].v1 > 0 && g_vq[0].pri < 0x50;
     if (interrupted) {
-        sfx_stop_voice(g_sfx, g_vq_phase == 2 ? g_vq[0].v2 : g_vq[0].v1);
+        sfx_stop_voice(g_sfx, g_vq[0].v1);
         vq_pop();
     }
     if (!g_vq_n && !g_radio_pending && !active_caption && !active_radio) return;
@@ -4729,16 +4729,12 @@ static void dos_speech_drain(void)
 {
     if (sfx_voice_busy(g_sfx)) return;
     while (g_vq_n || g_radio_pending) {
-        if (g_vq_phase) {
-            if (g_vq_phase == 1 && g_vq[0].v2 > 0 && sfx_play_voice(g_sfx, g_vq[0].v2, 0.9f)) {
-                g_vq_phase = 2;
-                return;
-            }
-            vq_pop();
-        } else if (g_vq_n && (!g_radio_pending || g_vq[0].order < g_radio_queue[0].order)) {
-            const int first = g_vq[0].v1 > 0;
-            if (sfx_play_voice(g_sfx, first ? g_vq[0].v1 : g_vq[0].v2, 0.9f)) {
-                g_vq_phase = first ? 1 : 2;
+        if (g_vq_phase) vq_pop();
+        else if (g_vq_n && (!g_radio_pending || g_vq[0].order < g_radio_queue[0].order)) {
+            const int head = g_vq[0].v1 > 0 ? g_vq[0].v1 : g_vq[0].v2;
+            const int suffix = g_vq[0].v1 > 0 ? g_vq[0].v2 : 0;
+            if (sfx_play_voice_pair(g_sfx, head, suffix, 1.0f)) {
+                g_vq_phase = 1;
                 return;
             }
             vq_pop();
@@ -4768,7 +4764,7 @@ static void vq_drain(void)
         g_vq_n = a;
     }
     if (!g_vq_n || sfx_voice_busy(g_sfx)) return;
-    if (g_vq_phase == 1 && g_vq[0].v2 > 0) { sfx_play_voice(g_sfx, g_vq[0].v2, 0.9f); g_vq_phase = 2; return; }   /* the second line (sample user data 3) */
+    if (!msim_dos_int && g_vq_phase == 1 && g_vq[0].v2 > 0) { sfx_play_voice(g_sfx, g_vq[0].v2, 0.9f); g_vq_phase = 2; return; }   /* the second line (sample user data 3) */
     if (g_vq_phase) vq_pop();
     if (!g_vq_n) return;
     if (g_radio_waiting && g_vq[0].pri < 0x50) return;
@@ -4788,7 +4784,7 @@ static void hud_message_v2(const char *m, int voice, int suffix)
         else printf("MSGV now=%d voice=%d %s\n", (int)g_sim.now, v1, m);
     }
     if (vq_flushed()) return;   /* DAT_1024f6c4: nothing posted once the end sequence has flushed the queue */
-    if (!(v1 || v2) || !sfx_voice_audible(g_sfx, v1 ? v1 : v2)) {
+    if (g_voice_off || !(v1 || v2) || !sfx_voice_available(g_sfx, v1 ? v1 : v2)) {
         /* DOSBox (SB16 on / off, the S key): "Shutting down" is spoken without text when voices play, shown when silent */
         hud_message_ex(txt, v1 || v2 ? 0x712 : 0x16a, 0x32);
         return;
@@ -5099,7 +5095,7 @@ static void player_nav_arrival(int nv, int dos_autopilot)
     if (!g_nav_seen[nv]) {
         g_nav_seen[nv] = 1;
         nav->visited = 1;
-        if (g_sfx) sfx_play(g_sfx, 0xe7, SFX_V64, 0.0f);
+        if (g_sfx) sfx_play(g_sfx, 0xe7, 0x64, 0.0f);
     }
     const int next = nav_step(nv, 1);
     if (dos_autopilot && next < nv) {
@@ -6662,28 +6658,32 @@ static int  g_mm_v[MV_COUNT], g_mm_old[MV_COUNT];   /* the pages' values (slider
 static int  g_mm_eds[PORTCFG_ED_COUNT + 1], g_mm_ned = -1;   /* the renderers the Renderer item offers */
 static int  g_mm_tx_lock = -1;                  /* Textures locked to Original: a DOS mission, or no titanium/ folder */
 static int  g_mm_vol[3] = {-1, -1, -1};         /* music, effects, voice in force (16.16; -1 = not read yet) */
+static int  g_mm_voice_enabled = 1, g_mm_voice_preview;
 static int  g_mm_ed_req = -1, g_mm_tx_req = -1, g_mm_world_dirty, g_mm_quit, g_mm_flee;   /* g_mm_flee: leaving once the self-destruct has ended the mission */
 static void mm_read_volumes(void)
 {
     unsigned char snd[60];
     char p[1100];
     FILE *f;
+    size_t len;
     int k;
     for (k = 0; k < 3; k++) g_mm_vol[k] = 0x10000;
     if (!getenv("MW2_INSTALL_DIR")) return;
     snprintf(p, sizeof p, "%s/MW2SND.CFG", getenv("MW2_INSTALL_DIR"));
     if (!(f = fopen(p, "rb"))) return;
-    if (fread(snd, 1, sizeof snd, f) == sizeof snd)
-        for (k = 0; k < 3; k++) {   /* MW2SND.CFG +0xc music, +4 effects, +8 voice (16.16) */
-            static const int OFS[3] = {12, 4, 8};
-            const unsigned char *q = snd + OFS[k];
-            long v = (long)(q[0] | q[1] << 8 | q[2] << 16 | (unsigned long)q[3] << 24);
-            g_mm_vol[k] = v < 0 ? 0 : v > 0x10000 ? 0x10000 : (int)v;
-        }
+    len = fread(snd, 1, sizeof snd, f);
+    for (k = 0; k < 3; k++) {   /* MW2SND.CFG +0xc music, +4 effects, +8 voice (16.16) */
+        static const size_t OFS[3] = {12, 4, 8};
+        if (len < OFS[k] + 4) continue;
+        const unsigned char *q = snd + OFS[k];
+        int32_t v = (int32_t)(q[0] | q[1] << 8 | q[2] << 16 | (uint32_t)q[3] << 24);
+        g_mm_vol[k] = v < 0 ? 0 : v > 0x10000 ? 0x10000 : (int)v;
+    }
+    g_mm_voice_enabled = len > 16 ? (snd[16] & 2) != 0 : g_mm_vol[2] > 0;
     fclose(f);
 }
 /* MW2SND.CFG: int32 fields at these offsets (the shell's Combat Variables screen and the original keep them there) */
-static void mm_write_cfg(const int *ofs, const int *val, int n)
+static void mm_write_cfg(const int *ofs, const int *val, int n, int voice_enabled)
 {
     unsigned char buf[4096];
     char p[1100];
@@ -6694,18 +6694,31 @@ static void mm_write_cfg(const int *ofs, const int *val, int n)
     snprintf(p, sizeof p, "%s/MW2SND.CFG", getenv("MW2_INSTALL_DIR"));
     memset(buf, 0, sizeof buf);
     if ((f = fopen(p, "rb"))) { len = fread(buf, 1, sizeof buf, f); fclose(f); }
+    const size_t old_len = len;
+    /* Extending a short file must keep the full-volume defaults for absent sliders. */
+    for (k = 4; k <= 12; k += 4) {
+        if (old_len >= (size_t)k + 4) continue;
+        memset(buf + k, 0, 4);
+        buf[k + 2] = 1;
+    }
     for (k = 0; k < n; k++) {
         uint32_t v = (uint32_t)val[k];
         buf[ofs[k]] = (unsigned char)v; buf[ofs[k] + 1] = (unsigned char)(v >> 8); buf[ofs[k] + 2] = (unsigned char)(v >> 16); buf[ofs[k] + 3] = (unsigned char)(v >> 24);
         if ((size_t)ofs[k] + 4 > len) len = (size_t)ofs[k] + 4;
     }
+    if (voice_enabled >= 0 || (old_len <= 16 && len > 16)) {
+        if (old_len <= 16) buf[16] = 0x0f;
+        if (voice_enabled < 0) voice_enabled = buf[8] || buf[9] || buf[10] || buf[11];
+        buf[16] = (buf[16] & ~2) | (voice_enabled ? 2 : 0);
+        if (len < 20) len = 20;
+    }
     if ((f = fopen(p, "wb"))) { fwrite(buf, 1, len, f); fclose(f); }
 }
-static void mm_apply_volumes(const int *mus_fx_vo)
+static void mm_apply_volumes(const int *mus_fx_vo, int voice_enabled)
 {
     if (g_sfx) sfx_set_gains(g_sfx, (float)mus_fx_vo[1] / 65536.0f, (float)mus_fx_vo[2] / 65536.0f);
     if (g_cd) { int v = mus_fx_vo[0] * 255 / 0x10000; sfx_lock(g_sfx); cdaudio_set_volume(g_cd, (uint8_t)v, (uint8_t)v); sfx_unlock(g_sfx); }
-    g_voice_off = mus_fx_vo[2] <= 0;
+    g_voice_off = !g_sfx || (msim_dos_int ? !voice_enabled : mus_fx_vo[2] <= 0);
 }
 static int mm_look(void) { return g_mm_ned > 0 ? g_mm_eds[g_mm_v[MV_VIDEO]] : g_edition; }
 static int mm_tx_locked(void)
@@ -6758,6 +6771,7 @@ static void mm_load_page(int pg)
         g_mm_v[MV_HUDLAYOUT] = !g_hud_wide;
     } else if (pg == MP_AUDIO) {
         if (g_mm_vol[0] < 0) mm_read_volumes();
+        g_mm_voice_preview = g_mm_voice_enabled;
         g_mm_v[MV_MUSIC] = g_mm_vol[0]; g_mm_v[MV_EFFECTS] = g_mm_vol[1]; g_mm_v[MV_VOICE] = g_mm_vol[2];
     } else if (pg == MP_COMBAT) {
         g_mm_v[MV_OBJTEX] = !g_notex_actors; g_mm_v[MV_TERTEX] = !g_notex_world;
@@ -6804,8 +6818,9 @@ static void mm_commit_page(int pg)
     } else if (pg == MP_AUDIO) {
         static const int OFS[3] = {12, 4, 8};
         g_mm_vol[0] = g_mm_v[MV_MUSIC]; g_mm_vol[1] = g_mm_v[MV_EFFECTS]; g_mm_vol[2] = g_mm_v[MV_VOICE];
-        mm_apply_volumes(g_mm_vol);
-        mm_write_cfg(OFS, g_mm_vol, 3);
+        g_mm_voice_enabled = g_mm_voice_preview;
+        mm_apply_volumes(g_mm_vol, g_mm_voice_enabled);
+        mm_write_cfg(OFS, g_mm_vol, 3, g_mm_voice_enabled);
     } else if (pg == MP_COMBAT) {
         static const int OFS[5] = {0x14, 0x18, 0x1c, 0x20, 0x24};
         int val[5], k;
@@ -6819,10 +6834,10 @@ static void mm_commit_page(int pg)
         }
         if (g_sim_ok) g_sim.chunky = g_mm_v[MV_CHUNKS];
         for (k = 0; k < 5; k++) val[k] = g_mm_v[MV_OBJTEX + k] ? 1 : 0;
-        mm_write_cfg(OFS, val, 5);
+        mm_write_cfg(OFS, val, 5, -1);
     }
 }
-static void mm_revert_page(int pg) { if (pg == MP_AUDIO) mm_apply_volumes(g_mm_vol); }   /* 0x10031b50 */
+static void mm_revert_page(int pg) { if (pg == MP_AUDIO) mm_apply_volumes(g_mm_vol, g_mm_voice_enabled); }   /* 0x10031b50 */
 static int mm_open(void)
 {
     if (g_mm_depth) return 0;
@@ -6857,7 +6872,8 @@ static void mm_step(const mm_item *it, int dir)
         g_mm_v[mv] = v < 0 ? 0 : v > 0x10000 ? 0x10000 : v;
         {   /* applied as it moves (0x10031960) */
             int t[3] = {g_mm_v[MV_MUSIC], g_mm_v[MV_EFFECTS], g_mm_v[MV_VOICE]};
-            mm_apply_volumes(t);
+            if (mv == MV_VOICE) g_mm_voice_preview = t[2] > 0;
+            mm_apply_volumes(t, g_mm_voice_preview);
         }
     } else if (it->type == MI_VAL) {
         int n = mm_value_count(mv);
@@ -8326,7 +8342,7 @@ static void dos_movement_contact(const float normal[3], float vz, float x, float
     int32_t speed = (int32_t)(msim_dos_len(g_sim.player_vel[0], g_sim.player_vel[1], vz) * 65536.0f);
     if (speed <= 200000) return;
     int volume = (speed < 1500000 ? speed : 1500000) * 200 / 1500000;
-    sfx_play(g_sfx, cue, SFX_VOL(volume), 0.0f);
+    sfx_play(g_sfx, cue, volume, 0.0f);
     if (g_dos_jolt.active) return;
     int32_t direction[3];
     for (int axis = 0; axis < 3; axis++) direction[axis] = (int32_t)lrintf(normal[axis] * 65536.0f);
@@ -8474,7 +8490,7 @@ static int pl_move(float dt, float top)
                         if (!msim_dos_int && g_sfx && sp > 0.5f) {
                             static int kid = -2;
                             if (kid == -2) { int st = g_ma ? prj_find_type(g_ma, "SNDS") : -1; kid = st >= 0 ? prj_find_id(g_ma, st, "MECBLDC1") : -1; }
-                            if (kid > 0) sfx_play(g_sfx, kid, SFX_VOL((int)((sp > 23.02f ? 23.02f : sp) * 0.04344f * 200.0f)), 0.0f);   /* 0x10019d10: volume min(speed, 23.02) x 0.04344 x 200 (0x102473f8 / 0x102473fc), the mixer clamps it at 127 */
+                            if (kid > 0) sfx_play(g_sfx, kid, (int)((sp > 23.02f ? 23.02f : sp) * 0.04344f * 200.0f), 0.0f);   /* 0x10019d10: volume min(speed, 23.02) x 0.04344 x 200 (0x102473f8 / 0x102473fc), the mixer clamps it at 127 */
                         }
                         g_pl_contact = hit;
                     }
@@ -8575,7 +8591,7 @@ static int pl_move(float dt, float top)
                      * against anything else; AIL volume min(speed, 23.02 cm/tick) x 0.04344 x 200 (0x102473f8 / 0x102473fc:
                      * 200 at 23 cm/tick, clamped at 127 by the mixer - full from 14.6 cm/tick), centred; once per contact
                      * (0x1007c338) */
-                    sfx_play(g_sfx, msim_impact_destructible(&g_sim) ? 0xc8 : 0xe5, SFX_VOL((int)((sp3 > 23.02f ? 23.02f : sp3) * 0.04344f * 200.0f)), 0.0f);
+                    sfx_play(g_sfx, msim_impact_destructible(&g_sim) ? 0xc8 : 0xe5, (int)((sp3 > 23.02f ? 23.02f : sp3) * 0.04344f * 200.0f), 0.0f);
                 }
                 combat_collision(&g_sim.player_unit, sp3, wn[1], atan2f(-wn[0], -wn[2]) * 57.29578f - (g_pl.heading + g_pl.twist), &g_sim.rng);
                 msim_impact_damage(&g_sim, -1, sp3);
@@ -8704,7 +8720,7 @@ static void vision_toggle(int want)
     if (want == 1 && g_sim.player_unit.display_damage[INST_RADAR] > 0 && g_vision != 1) return;
     g_vision = g_vision == want ? 0 : want;
     if (g_vision == 1) {
-        if (g_sfx) sfx_play(g_sfx, 0xb2, SFX_V64, 0.0f);
+        if (g_sfx) sfx_play(g_sfx, 0xb2, 0x64, 0.0f);
         hud_message_v2("Light amplification engaged.", 77, 80);
     } else if (g_vision == 2) hud_message_v2("Image enhancement engaged.", 76, 80);
 }
@@ -9994,10 +10010,13 @@ int main(int argc, char **argv)
         FILE *f;
         snprintf(p, sizeof p, "%s/MW2SND.CFG", getenv("MW2_INSTALL_DIR"));
         if ((f = fopen(p, "rb"))) {
-            if (fread(snd, 1, sizeof snd, f) == sizeof snd) {
-                long fx = (long)(snd[4] | snd[5] << 8 | snd[6] << 16 | (unsigned long)snd[7] << 24), vo = (long)(snd[8] | snd[9] << 8 | snd[10] << 16 | (unsigned long)snd[11] << 24);
+            const size_t len = fread(snd, 1, sizeof snd, f);
+            if (len >= 12) {
+                int32_t fx = (int32_t)(snd[4] | snd[5] << 8 | snd[6] << 16 | (uint32_t)snd[7] << 24);
+                int32_t vo = (int32_t)(snd[8] | snd[9] << 8 | snd[10] << 16 | (uint32_t)snd[11] << 24);
                 sfx_set_gains(g_sfx, fx > 65536 ? 1.0f : (float)fx / 65536.0f, vo > 65536 ? 1.0f : (float)vo / 65536.0f);
-                g_voice_off = vo <= 0;
+                /* DOS 0x41e50 tests the enable flag before submitting speech. */
+                g_voice_off = msim_dos_int && len > 16 ? (snd[16] & 2) == 0 : vo <= 0;
             }
             fclose(f);
         }
@@ -10018,7 +10037,7 @@ int main(int argc, char **argv)
     memcpy(g_card_mission_slot, g_card_slot[0], sizeof g_card_mission_slot);
     if (mw2_development_env("MW2_SFX_TEST")) {   /* debug: play SNDS records at start ("199,75") */
         const char *p = mw2_development_env("MW2_SFX_TEST");
-        while (*p) { sfx_play(g_sfx, atoi(p), 0.9f, 0.0f); while (*p && *p != ',') p++; if (*p) p++; SDL_Delay(700); }
+        while (*p) { sfx_play(g_sfx, atoi(p), 112, 0.0f); while (*p && *p != ',') p++; if (*p) p++; SDL_Delay(700); }
     }
 
     const char *test_frame_ticks = g_auto_on ? mw2_development_env("MW2_TEST_FRAME_TICKS") : NULL;
@@ -10094,11 +10113,11 @@ int main(int argc, char **argv)
             int up = !pu3->destroyed && !pu3->shutdown && !(g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP"));
             if (t_trk < 0) { int st = g_ma ? prj_find_type(g_ma, "SNDS") : -1; t_trk = st >= 0 ? prj_find_id(g_ma, st, "MECBYHLX") : 0; t_lock = st >= 0 ? prj_find_id(g_ma, st, "MECXLOCK") : 0; }
             if (VIEW_IN_COCKPIT) {
-                if (lk & 0x80) { if (!l_lock && up) { l_lock = 1; if (t_lock > 0) sfx_play(g_sfx, t_lock, SFX_V64, sfx_pan(0x5f)); } }
+                if (lk & 0x80) { if (!l_lock && up) { l_lock = 1; if (t_lock > 0) sfx_play(g_sfx, t_lock, 0x64, sfx_pan(0x5f)); } }
                 else {
                     l_lock = 0;
                     if (!(lk & 0x40)) l_trk = 0;
-                    else if (!l_trk && up) { l_trk = 1; if (t_trk > 0) sfx_play(g_sfx, t_trk, SFX_V64, sfx_pan(0x1f)); }
+                    else if (!l_trk && up) { l_trk = 1; if (t_trk > 0) sfx_play(g_sfx, t_trk, 0x64, sfx_pan(0x1f)); }
                 }
             }
         }
@@ -10331,7 +10350,7 @@ int main(int argc, char **argv)
                     else if (g_camode == 1) hud_message_v("External camera engaged.", 66);
                     /* both ways the satellite descriptor's sound (0x1024a6d0 +0xc on, +0x10 off: 0xe8 MECOMBEP) through
                      * 0x10032b60 at volume 0x64, centred (0x10003521 / 0x100035c0) */
-                    if (g_sfx) sfx_play(g_sfx, 0xe8, SFX_V64, 0.0f);
+                    if (g_sfx) sfx_play(g_sfx, 0xe8, 0x64, 0.0f);
                 }
                 else if (g_world && ((A("TOGGLE_REAR_VIEW") && ui_click()) || (A("TOGGLE_DOWN_VIEW") && ui_click()) || (A("TOGGLE_WEAPON_DISPLAY") && ui_click()))) {
                     int want = A("TOGGLE_REAR_VIEW") ? 3 : A("TOGGLE_DOWN_VIEW") ? 4 : 5;   /* (the same mode as F5 / F6) */
@@ -10399,12 +10418,12 @@ int main(int argc, char **argv)
                      * 0x10031870(0x1f, 0) - suffix 0 posts nothing (0x10031872); MASC on: MECBMAON 0xcb and "MASC" (61)
                      * "engaged" (80). (The port had the two sounds swapped and said "MASC disengaged") */
                     if (!combat_has_masc(&g_sim.player_unit)) hud_message_v("Not equipped with MASC.", 0);
-                    else { g_masc = !g_masc; if (g_sfx) sfx_play(g_sfx, g_masc ? 0xcb : 0xca, SFX_V64, 0.0f);   /* 0x1001af1e / 0x1001af4e: volume 0x64, centred */ if (g_masc) hud_message_v2("MASC engaged.", 61, 80); }
+                    else { g_masc = !g_masc; if (g_sfx) sfx_play(g_sfx, g_masc ? 0xcb : 0xca, 0x64, 0.0f);   /* 0x1001af1e / 0x1001af4e: volume 0x64, centred */ if (g_masc) hud_message_v2("MASC engaged.", 61, 80); }
                 }
                 else if (g_world && g_sim_ok && A("JETTISON_AMMO")) {
                     /* engine 0x10044220: the selected weapon's ammunition, if it has any: sound 0xb3, the message */
                     if (combat_jettison(&g_sim.player_unit, g_sel_weapon)) {
-                        if (g_sfx) sfx_play(g_sfx, 0xb3, SFX_V64, 0.0f);   /* 0x10044271 / 0x100442ae: volume 0x64 */
+                        if (g_sfx) sfx_play(g_sfx, 0xb3, 0x64, 0.0f);   /* 0x10044271 / 0x100442ae: volume 0x64 */
                         hud_message_v("Ammo for current weapon jettisoned.", 0);
                     }
                 }   /* engine: zoom_factor_reset -> 1 (DOS Ctrl+Z) */
@@ -10425,7 +10444,7 @@ int main(int argc, char **argv)
                      * pilot_pan_reset, zoom_factor_reset (0x10159e32 / 35 / 48) */
                     if (g_camode == 0 && g_cockpit && !g_satmap) g_camode = 1;
                     else {
-                        if (g_satmap) { g_satmap = 0; if (g_sfx) sfx_play(g_sfx, 0xe8, SFX_V64, 0.0f); }   /* 0x10004000: as F3 off (MECOMBEP) */
+                        if (g_satmap) { g_satmap = 0; if (g_sfx) sfx_play(g_sfx, 0xe8, 0x64, 0.0f); }   /* 0x10004000: as F3 off (MECOMBEP) */
                         g_camode = 0; g_cockpit = 1;
                         g_eye_pan = g_eye_tilt = 0; g_zoom = 1.0f;
                     }
@@ -10692,7 +10711,7 @@ int main(int argc, char **argv)
                     if (g_pl_speed > 1.0f && masc_t >= 181.0f) {
                         masc_t = 0;
                         if (rand() % 60 == 12 && !g_sim.player_unit.invulnerable && !g_sim.player_unit.shutdown) {
-                            g_masc = 0; if (g_sfx) sfx_play(g_sfx, 0xc9, SFX_V64, 0.0f);   /* 0x1001a9de: (0xc9, 0x64, 0x40, 5, 0x50) */ hud_message_v("MASC malfunction.", 0);
+                            g_masc = 0; if (g_sfx) sfx_play(g_sfx, 0xc9, 0x64, 0.0f);   /* 0x1001a9de: (0xc9, 0x64, 0x40, 5, 0x50) */ hud_message_v("MASC malfunction.", 0);
                             if (!g_sim.player_unit.no_heat) {   /* straight into the heat, not the frame's gain */
                                 float add = g_sim.player_unit.heat * 0.25f;
                                 g_sim.player_unit.heat += add; g_sim.player_unit.heat_mark += add;
@@ -10956,7 +10975,7 @@ int main(int argc, char **argv)
                         float ax = g_sim.navs[nv].x - (float)g_pl.origin[0], az = g_sim.navs[nv].z - (float)g_pl.origin[2];
                         if (sqrtf(ax * ax + az * az) < g_sim.navs[nv].radius) {
                             int nx = nav_step(nv, 1);
-                            if (!g_nav_seen[nv]) { g_nav_seen[nv] = 1; g_sim.navs[nv].visited = 1; if (g_sfx) sfx_play(g_sfx, 0xe7, SFX_V64, 0.0f); }   /* 0x10015cb4: the one flag 0x20 */
+                            if (!g_nav_seen[nv]) { g_nav_seen[nv] = 1; g_sim.navs[nv].visited = 1; if (g_sfx) sfx_play(g_sfx, 0xe7, 0x64, 0.0f); }   /* 0x10015cb4: the one flag 0x20 */
                             if (nx < nv) { g_autopilot = 0; g_throttle = 0; g_nav_sel = -1; nv = -2; }   /* 0x10015d4f: no message call */
                             else g_nav_sel = nv = nx;
                         }
@@ -11002,10 +11021,18 @@ int main(int argc, char **argv)
                 }
                 {   /* keyboard turning builds up (legs_pan_delta's key ramp, see key_ramp) and stops on release */
                     static key_ramp_t rl;
+                    static int previous_turn_ticks;
                     const int plus = H("legs_pan_plus"), minus = H("legs_pan_minus");
                     if (msim_dos_int) {
-                        /* DOS 0x486e0 applies a single ramp step per simulation update. */
-                        rl.val = dos_delta_key(g_pl_reset_legs ? 0.0f : rl.val, plus, minus, 7, dos_ticks);
+                        /* DOS 0x486e0 steps the input after movement. The
+                         * following movement uses that sample, so its
+                         * ramp belongs to the previous update interval. */
+                        if (reload) previous_turn_ticks = 0;
+                        if (dos_ticks > 0) {
+                            rl.val = dos_delta_key(g_pl_reset_legs ? 0.0f : rl.val, plus, minus, 7,
+                                                   previous_turn_ticks > 0 ? previous_turn_ticks : dos_ticks);
+                            previous_turn_ticks = dos_ticks;
+                        }
                     } else key_ramp(&rl, plus, minus, 7, 1, dt, dos_ticks);
                     if (msim_dos_int) dos_turn_command += rl.val * 1024.0f;
                     else g_pl.heading += turn * rl.val * dt;
@@ -11373,7 +11400,7 @@ int main(int argc, char **argv)
                              * frame that crosses the low-fuel warning threshold. */
                             float fuel = g_sim.player_unit.jet_fuel;
                             if (fuel < 455.0f && fuel + dos_ticks > 455.0f)
-                                sfx_play(g_sfx, 0xde, SFX_V64, 0.0f);
+                                sfx_play(g_sfx, 0xde, 0x64, 0.0f);
                             else snd_at(0xdf, pos, 0, snd_cockpit());
                         }
                     }
@@ -11410,7 +11437,7 @@ int main(int argc, char **argv)
                             if (mw2_development_env("MW2_TEST_NAVSEEN")) { const char *q = mw2_development_env("MW2_TEST_NAVSEEN"); while (*q) { int k = atoi(q); if (k >= 0 && k < 256) { g_nav_seen[k] = 1; if (k < g_sim.nav_count) g_sim.navs[k].visited = 1; } while (*q && *q != ',') q++; if (*q) q++; } }   /* TEST ONLY: navs already visited */
                         }
                         for (nv = 0; nv < g_sim.nav_count && nv < 256; nv++)
-                            if (g_sim.navs[nv].visited && !seen[nv]) { seen[nv] = 1; if (g_sfx) sfx_play(g_sfx, 0xe7, SFX_V64, 0.0f); }   /* 0x10009b80: (0xe7, 0x64, 0x40, 5, 0x50) */
+                            if (g_sim.navs[nv].visited && !seen[nv]) { seen[nv] = 1; if (g_sfx) sfx_play(g_sfx, 0xe7, 0x64, 0.0f); }   /* 0x10009b80: (0xe7, 0x64, 0x40, 5, 0x50) */
                         /* The DOS controller checks autopilot arrival after the move
                          * (0x24d50). The selector also checks a manually selected point. */
                         const int dos_arrival = msim_dos_int && dos_ticks > 0 && g_autopilot;
@@ -11420,7 +11447,7 @@ int main(int argc, char **argv)
                         static float prev_fuel = -1;
                         float fuel = g_sim.player_unit.jet_fuel;
                         if (g_sim.player_unit.jet_on && g_sfx && !sfx_playing(g_sfx, 0xdf)) { float p3[3]; snd_player_pos(p3); snd_at(0xdf, p3, 0, snd_cockpit()); }   /* 0x1001c090: at the mech (the mech minus the camera; level 100 = 0.8), halved in the cockpit */
-                        if (prev_fuel >= 452.0f && fuel < 452.0f && g_sfx) sfx_play(g_sfx, 0xde, SFX_V64, 0.0f);   /* 0x1001c06a: 0x10032b60(0xde, 0x64, 0x40, 5, 0x50) */
+                        if (prev_fuel >= 452.0f && fuel < 452.0f && g_sfx) sfx_play(g_sfx, 0xde, 0x64, 0.0f);   /* 0x1001c06a: 0x10032b60(0xde, 0x64, 0x40, 5, 0x50) */
                         prev_fuel = fuel;
                     }
                 }
@@ -11471,7 +11498,7 @@ int main(int argc, char **argv)
                             if (!controls_paused && now_on && !was[q] && !g_sim.ending && (q < 3 || targeting_online())) {
                                 switch (q) {
                                 case 0: if (g_sim.player_unit.weapon_count > 0) g_sel_weapon = weapon_next(&g_sim.player_unit, g_sel_weapon, 0, 0);   /* panel order (0x10044030) */
-                                        if (g_sfx) sfx_play(g_sfx, 0xfd, SFX_VOL(0x32), 0.0f);   /* engine 0x1001adf0: the selector click (0x1001ae5a / 0x1001ae96: volume 0x32, centred) */
+                                        if (g_sfx) sfx_play(g_sfx, 0xfd, 0x32, 0.0f);   /* engine 0x1001adf0: the selector click (0x1001ae5a / 0x1001ae96: volume 0x32, centred) */
                                         break;
                                 case 1: group_next(); break;   /* weapon_cycle_group: as NEXT_WEAPON_GROUP */
                                 case 2: g_group_fire = !g_group_fire; hud_message_v2(g_group_fire ? "Group fire engaged." : "Chain fire engaged.", g_group_fire ? 19 : 18, 80); break;   /* as \ (0x100437d4) */
@@ -11507,7 +11534,7 @@ int main(int argc, char **argv)
                             const combat_weapon *cw2 = &pu2->weapons[g_sel_weapon];
                             if (!g_fire_was && !(g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP")) &&
                                 !(cw2->state == CW_READY && cw2->ammo != 0 && !pu2->shutdown && !pu2->loc_gone[cw2->location]) && g_sfx)
-                                sfx_play(g_sfx, 0x149, SFX_V64, 0.0f);   /* 0x100439c7: (0x149, 0x64, 0x40, 5, 0x32) */
+                                sfx_play(g_sfx, 0x149, 0x64, 0.0f);   /* 0x100439c7: (0x149, 0x64, 0x40, 5, 0x32) */
                             mask |= 1u << g_sel_weapon;
                         }
                         g_fire_was = 1;
@@ -12744,7 +12771,7 @@ int main(int argc, char **argv)
              * zoomed cockpit, the ordnance camera and coming back all sound it */
             static float last_zoom = 1.0f;
             const float zoom = g_camode == 0 && g_cockpit ? g_zoom : g_cam_zoom;
-            if (g_world && zoom != last_zoom && g_sfx) sfx_play(g_sfx, 0x147, SFX_V64, 0.0f);
+            if (g_world && zoom != last_zoom && g_sfx) sfx_play(g_sfx, 0x147, 0x64, 0.0f);
             last_zoom = zoom;
         }
         v.ortho_w = 0;
@@ -12847,7 +12874,7 @@ int main(int argc, char **argv)
              * at the frame the full HUD appears; SB16 per channel L 0.579 R 0.789 (MECTURX2 0.785 both): volume 0x64,
              * pan 0x2f. Like the lock tones these state sounds come only in the cockpit view (0x1001e6c0 / DOS 0x33030
              * skip them, the state still recorded, while DAT_1024e678 is 0) */
-            if (prev_st == 1 && st == 2 && g_sfx && VIEW_IN_COCKPIT) sfx_play(g_sfx, 0xce, SFX_V64, sfx_pan(0x2f));
+            if (prev_st == 1 && st == 2 && g_sfx && VIEW_IN_COCKPIT) sfx_play(g_sfx, 0xce, 0x64, sfx_pan(0x2f));
             /* a restart (shut down -> starting: the s key, 0x1001adf0 "Powering up..." -> state 0, or the heat restart
              * 0x10015f50 -> state 0) passes state 0 -> 1 again (0x1001ab71), which sounds the player's MECTURX2 0xf7 at
              * the mech as at the mission start (0x10032bf0; alliance-1 path 0x104 not the player's). DOSBox YELLSCN1 (SB16
@@ -13113,7 +13140,7 @@ int main(int argc, char **argv)
              * (dos_time_of_day) */
 
             /* 0x1001732e: a location's armour used up for the first time: MECRDWA1 0xec (0x50) */
-            if (pu->breach_sound) { if (g_sfx) sfx_play(g_sfx, 0xec, SFX_V64, 0.0f);   /* 0x10017335: volume 0x64 */ g_sim.player_unit.breach_sound = 0; }
+            if (pu->breach_sound) { if (g_sfx) sfx_play(g_sfx, 0xec, 0x64, 0.0f);   /* 0x10017335: volume 0x64 */ g_sim.player_unit.breach_sound = 0; }
             {   /* 0x10031e30: every 0x389 ticks (from the program's start) - the player not destroyed - a unit in state 2 /
                  * 3 (target / attack) whose target is the player within 1500 m (+0xc4): MISLTRCK 0x100 (0x32), once */
                 static float trk_next = 0;
@@ -13127,7 +13154,7 @@ int main(int argc, char **argv)
                         float ddx = (float)g_actors[q].mech.origin[0] - (float)g_pl.origin[0], ddz = (float)g_actors[q].mech.origin[2] - (float)g_pl.origin[2];
                         if (!g_sim.armed[q] || g_sim.units[q].destroyed || !mq->targets_player || (mq->state != AI_TARGET && mq->state != AI_ATTACK)) continue;
                         if (ddx * ddx + ddz * ddz > 150000.0f * 150000.0f) continue;
-                        if (g_sfx) sfx_play(g_sfx, 0x100, SFX_V64, 0.0f);   /* 0x10031ed8: volume 0x64, priority 0x32 */
+                        if (g_sfx) sfx_play(g_sfx, 0x100, 0x64, 0.0f);   /* 0x10031ed8: volume 0x64, priority 0x32 */
                         break;
                     }
                 }
@@ -14381,7 +14408,7 @@ static void on_shot(void *u, int weapon, int owner, int first, float x, float z)
             /* The direct cockpit path uses the same DOS rate draw as a
              * positional shot (0x287f0 -> 0x40c90). */
             if (msim_dos_int) msim_dos_sound_pitch(&g_sim);
-            sfx_play(g_sfx, snd, SFX_VOL(0x32), sfx_pan(lc == 2 || lc == 5 ? 0x4f : lc == 4 || lc == 6 ? 0x2f : 0x40));
+            sfx_play(g_sfx, snd, 0x32, sfx_pan(lc == 2 || lc == 5 ? 0x4f : lc == 4 || lc == 6 ? 0x2f : 0x40));
         } else {
             float p3[3];
             snd_player_pos(p3);

@@ -1927,6 +1927,14 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   destroyed flag at either point. After the download, the same flag
   completes the destruction objective. Port checks exercise the three
   paths using the normal Inspect action and controlled wreck damage.
+- In Golden Spade and Blade Splint, destroying the Palace Complex or
+  Power Converter before inspection fails the reconnaissance objective and
+  the mission on the destruction update. Inspecting first closes the protection
+  order and lets destruction complete its own objective. In Silver Staff,
+  losing the warehouses before inspection leaves reconnaissance open. Losing
+  them after inspection fails the warehouse defence objective while the mission
+  continues. Paired captures verify all six branches. The Blade Splint failure
+  also writes the same 2,516-byte mission report as DOS.
 - Bronze Anvil's Staff failure requires all four convoy vehicles to be destroyed before
   all four are identified. In the original and port, a partial loss leaves the mission
   running. Destroying the unidentified convoy on tick 2100 runs the failure order on
@@ -2191,6 +2199,42 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   and the recorded target position on each frame. The port reproduced the selected contact
   and final horizontal position to the centimetre in all 78 cases. The full-run divergence
   remains with the state feeding the contact calculation or with cases outside that sample.
+- The DOS polygon crossing divides the full signed 64-bit edge product
+  before comparing it with the contact coordinate (0x1cb57 and 0x1cb59).
+  For a projected edge from (0, 0) to (8193, 8192), the intersection at
+  row 8191 rounds down to column 8191. The port's float product had
+  rounded it up to 8192, accepting a projectile one centimetre outside
+  the triangle. The DOS ground and projectile face queries now use the
+  integer quotient. The six added edge cases exercise both windings and
+  the neighbouring columns. The expanded native comparison passes
+  12,473 face, contact and projectile checks across two seeds.
+- Under the irregular Golden Spade update schedule, DOS samples the
+  keyboard turn after movement (0x27d70). The movement at tick 3938
+  therefore consumes the demand generated on the preceding 11-tick
+  update. The port previously used the current 20-tick interval for
+  the keyboard ramp, requesting −240 instead of −132 and changing
+  the initial heading by an extra 0.238°. Reusing the preceding
+  interval matches all 22 sampled fixed-point headings, including
+  the held turn and the final movement before releasing the key.
+  In the longer paired replays using the same irregular schedule,
+  Golden Spade and Aquiline Fire each match all 698 paired positions
+  and headings through tick 10435. The height comparison accounts for
+  the Mad Dog's 550 cm offset from the feet to the DOS object centre.
+  Their combat draws also match through that tick, 3,923 in Golden
+  Spade and 984 in Aquiline Fire. The earlier Golden Spade replay
+  diverged at draw 1,539.
+  Two additional Mad Dog replays use the same cadence in Sable Flame
+  and Umber Wall. Each matches all 698 positions and headings through
+  tick 10435, including autopilot departure, manual turns and weapon
+  fire. The combat stream matches all 100 draws in Sable Flame and
+  all 207 in Umber Wall.
+  The separate full Sable Flame autopilot replay with a stock Timber
+  Wolf matches all 1,448 combat draws through tick 32748 and stops at
+  the recorded coordinates (−46103, 48560).
+  The post-change executable comparison passes all 84 groups and
+  53,815 assertions with seed 593. The production OpenGL build also
+  passes the Sable Flame third-wave and Umber Wall Star 2 regressions,
+  plus all five Bone Machine sequences.
 - Native traces recorded positional sound draws between startup and live AI decisions.
   The positional wrapper (0x40bc0 → 0x40c90) draws a pitch for in-range events before sample
   allocation, even when allocation fails. The one-shot mixer (0x409b0) uses the configured
@@ -2207,22 +2251,100 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
 - The original SFLX decoder at 0x41854 and the port produced identical lengths
   and PCM bytes for all 337 SFLX records in the DOS archive and all 51 loose
   `KEATING` clips, totalling 19,780,736 samples with fresh decoder state for
-  each clip. The other 28 non-empty sound records in the archive are RIFF
-  files. The original loader also rejects those headers at 0x402a3, which
+  each clip. All 388 clips begin with a self-contained mode-0 block, so
+  their output is independent of the preceding clip's decoder history.
+  The other 28 non-empty sound records in the archive are RIFF files. The original loader also rejects those headers at 0x402a3, which
   requires `SFLX`. Live captures in Pyre Light, Maroon Flower and the first
   Cadet Training lesson passed 11,025 Hz to the DOS sample driver. The
-  Pyre Light opening line supplied all 177,152 samples to that driver. Its
-  completion spanned 2,800 mission ticks and 18.016 seconds on the host's
-  monotonic clock in one instrumented emulator run. A repeat under concurrent
-  replay load still fed all 177,152 samples at the requested 11,025 Hz, but
-  the DOS clock advanced only 2,767 ticks over 80.374 host seconds. The port
-  consumed the same 177,152 samples in 16.007 seconds with SDL's real-time
-  dummy device, close to the nominal 16.068 seconds. A direct trace of
-  the emulated Sound Blaster also confirms 11,025 Hz for the mission
-  audio DMA. On an emulator capture using virtual PIC time, the radio
-  handler observed the end of the opening line 15.220 virtual seconds
-  after it started. The difference from the port's nominal PCM duration
-  still needs tracing through the DOS driver's buffering.
+  Pyre Light opening line supplied all 177,152 samples to that driver.
+  With DOSBox's adaptive host mixer running, one virtual PIC-time trace
+  reported completion in 15.246 seconds. Its emulated 1,024-byte Sound
+  Blaster blocks arrived every 43.954 ms on average. The mixer adjusts
+  sample production per emulated tick to keep the host audio buffer fed.
+  With the host callback disabled, traces at both 22,050 and 44,100 Hz
+  output measure 46.439 ms per block, matching 1,024 stereo bytes at
+  11,025 Hz. The mission retires the opening clip after 16.090 virtual
+  seconds and starts the next entry on the same update (tick 3092).
+  The expected PCM duration is 16.068 seconds. The port consumes the
+  same samples in 16.007 host seconds on SDL's dummy audio device.
+  On the recorded DOS update schedule using the port's PCM sample clock,
+  Autopilot starts on tick 3087, one update earlier. In the DOS trace,
+  346 complete DMA periods elapse between the first interrupt after
+  the line was queued and the interrupt that lets the dispatcher
+  retire it. In Maroon Flower the 188,416-sample opening line takes
+  368 complete periods after that first interrupt. Its next line
+  starts at tick 3281 in both DOS and the port on the recorded update
+  schedule. The first Jade Falcon Cadet Training instructor clip
+  supplies 451,840 samples (40.983 seconds of PCM) and retires after
+  41.014 virtual seconds. The queued Autopilot line starts at tick
+  7833 in DOS and tick 7828 in the matched port replay. These comparisons
+  isolate a handoff timing gap with the correct samples and rate.
+- DOS registers the sample completion callback at 0x40420. That callback
+  reuses the Miles sample handle for an Autopilot suffix (0x4058a) and
+  clears the radio handle after the final part (0x405b5). The game retires
+  the entry and starts the next one when its dispatcher sees the cleared
+  handle (0x41dd0). With a fixed Sound Blaster 16 mixer clock, both branches
+  of the callback ran within 5 ms of a DMA interrupt. The dispatcher
+  visited 0.27 to 51.46 virtual ms after the callback across the two
+  Pyre Light replays.
+  With DOSBox configured for 100,000 cycles, the two queued Autopilot
+  announcements switch to each of their parts at mission ticks 3091,
+  3306, 3468 and 3687. The frame-dispatched port on the same PCM-clock
+  replay started them at 3086, 3301, 3463 and 3677. At 40,000 cycles, the
+  corresponding DOS ticks are 3115, 3350, 3513 and 3736, while the port
+  started at 3103, 3315, 3479 and 3702. A constant adjustment to the
+  reported duration would not reproduce both cadences. The port now
+  starts the suffix from its mixer on the same channel and keeps the
+  mission dispatcher waiting until the full pair ends. An SDL callback
+  check advances to the suffix with the game thread idle. Mixer checks
+  also cover interruption of either part, pausing and muting. In a
+  Pyre Light replay with a gap in game updates, the following mission
+  line starts on the first update back at 20,330 ms. The old port began
+  the suffix on that update and reached the mission line at 21,253 ms.
+  Exact Sound Blaster buffer and interrupt timing remain unmodeled.
+- Capturing the original stereo DMA bytes separately from the
+  callbacks shows which differences reach the audio output. In the
+  40,000-cycle Pyre Light run the opening transmission and Autopilot
+  head are separated by 1,024 silent frames. The engaged suffix follows
+  its head after 512 silent frames, and the disengaged suffix follows
+  its head with no intervening frames. In the 100,000-cycle run the
+  opening, Autopilot head and engaged suffix are contiguous. There is
+  no fixed inter-clip silence to copy across the two cadences.
+- With Effects muted and Voice full, all 420,608 matched source frames
+  from both raw DMA captures equal the original SFLX bytes centered
+  at zero, scaled by 101/128 and rounded down to an 8-bit sample.
+  The first 50,000 samples each of the half-volume Pyre Light and
+  Jade Falcon Cadet Training recordings match the same calculation
+  with 51/128. DOS 0x40ad6 rounds 100 times the Voice
+  slider to the Miles level, and 0x79159 adds one to any nonzero level.
+  DOS mission, instructor and cockpit speech now use that gain in
+  the port's mixer. Changes to the Voice slider also reach speech
+  already playing, as in DOS 0x42230.
+- DOS applies the Effects slider to the requested level at 0x40ad6,
+  then clamps the result in Miles at 0x79110. The scenery loop rounds
+  the scaled level before dividing by four at 0x40fcb. A positive
+  one-shot request reserves a channel even when its scaled level is
+  zero. The port reproduces these rules for indexed effects and
+  scenery loops. An executable comparison matched 11,700 stereo
+  checks against the native gain tables. Three Cadet Training
+  collision cues at half Effects volume now match 0.55, 0.54 and 0.54
+  in the port's gain trace. The previous build reported 0.50 each.
+- DOS 0x41e50 tests bit 1 of the flags word at MW2SND.CFG +0x10
+  independently of the Voice slider. With the bit set and raw Voice
+  values 0 or 256, Pyre Light started sample 338 at tick 170 and held
+  the speech channel while outputting silence. With that bit cleared
+  and Voice at full, the same opening line reserved no speech handle.
+  The DOS mixer and caption queue now follow the flag, and adjusting
+  Voice in the menus synchronizes it with the new slider value.
+- All 28 opening samples of Pyre Light's Autopilot Disengaged suffix
+  match the unfaded source at the native gain. Applying the port's
+  2.5 ms edge fade matches 12 of those samples and changes one by
+  38 units on the 8-bit scale. The DOS mixer now plays the clip edges
+  at the configured gain. A callback check exercises the transition
+  from a silent head to a suffix and restores gain while it is active.
+  The voice-flag candidate passes 30 focused OpenGL sequences, including
+  all five Bone Machine cases and the Sable Flame third wave. Seven
+  radio, training and menu checks also pass after removing the DOS fade.
 - The DOS dispatcher (0x41dd0) retires an entry that fails to play and
   visits the next entry immediately. In Pyre Light a trace inserted an
   empty entry ahead of the two-part Autopilot announcement. DOS attempted

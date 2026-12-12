@@ -6903,7 +6903,7 @@ static void cpoly_fill(cpoly_t *c, const mech3d_part *wp, const wtb_poly *pg, co
  * 0x1001941a. The bounds test uses [min, max) on each axis. Visit the
  * edges in reverse order, stopping at the first crossing on each side
  * or rejecting a second crossing on the same side. */
-static int cpoly_in(const cpoly_t *p, int a, int b, float x, float y)
+static int cpoly_in(const cpoly_t *p, int a, int b, float x, float y, int integer_grid)
 {
     int k, bits = 0, left = 0, right = 0;
     const float *Q;
@@ -6929,8 +6929,15 @@ static int cpoly_in(const cpoly_t *p, int a, int b, float x, float y)
         if (P[a] < x && Q[a] < x) side = -1;
         else if (x < P[a] && x < Q[a]) side = 1;
         else {
-            float delta;
-            if (msim_dos_int) {
+            double delta;
+            if (integer_grid) {
+                /* DOS 0x1cb57 multiplies to 64 bits before the signed
+                 * division. A float quotient can round up to a false edge. */
+                const int64_t dx = (int64_t)Q[a] - (int64_t)P[a];
+                const int64_t dy = (int64_t)Q[b] - (int64_t)P[b];
+                const int64_t from_p = (int64_t)y - (int64_t)P[b];
+                delta = (double)(dx * from_p / dy + (int64_t)P[a] - (int64_t)x);
+            } else if (msim_dos_int) {
                 float xi = truncf((Q[a] - P[a]) * (y - P[b]) / (Q[b] - P[b])) + P[a];
                 delta = xi - x;
             } else {
@@ -6956,7 +6963,7 @@ static int dos_cpoly_in(const cpoly_t *p, int a, int b, float x, float y)
         rounded.v[i][a] = roundf(p->v[i][a]);
         rounded.v[i][b] = roundf(p->v[i][b]);
     }
-    return cpoly_in(&rounded, a, b, roundf(x), roundf(y));
+    return cpoly_in(&rounded, a, b, roundf(x), roundf(y), 1);
 }
 
 /* the quadtree of a type 5 object (0x1000c550 / 0x1000c640): the root is the vertex box and always splits; a child takes
@@ -7446,7 +7453,7 @@ static int qt_ground(const terrain_t *t, int ni, float x, float z, float *h, con
         for (k = 0; k < q->np; k++) {
             const cpoly_t *p = &t->cp[t->qidx[q->p0 + k]];
             if (p->nrm[1] <= 0.0f) continue;
-            const int inside = msim_dos_int ? dos_cpoly_in(p, 0, 2, x, z) : cpoly_in(p, 0, 2, x, z);
+            const int inside = msim_dos_int ? dos_cpoly_in(p, 0, 2, x, z) : cpoly_in(p, 0, 2, x, z, 0);
             if (inside) {
                 if (msim_dos_int) {
                     /* DOS 0x1c090 / 0x3a3aa divides the signed plane
@@ -7526,7 +7533,7 @@ static int eseg_poly(const cpoly_t *p, eseg_t *g, float n[3])
     Q[0] = g->p[0] + g->u[0] * t; Q[1] = g->p[1] + g->u[1] * t; Q[2] = g->p[2] + g->u[2] * t;
     {
         float ax = fabsf(p->nrm[0]), ay = fabsf(p->nrm[1]), az = fabsf(p->nrm[2]);
-        int in = ax < ay && az < ay ? cpoly_in(p, 0, 2, Q[0], Q[2]) : az < ax ? cpoly_in(p, 1, 2, Q[1], Q[2]) : cpoly_in(p, 0, 1, Q[0], Q[1]);
+        int in = ax < ay && az < ay ? cpoly_in(p, 0, 2, Q[0], Q[2], 0) : az < ax ? cpoly_in(p, 1, 2, Q[1], Q[2], 0) : cpoly_in(p, 0, 1, Q[0], Q[1], 0);
         if (!in) return 0;
     }
     eseg_len(g, t);

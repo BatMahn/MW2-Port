@@ -4333,6 +4333,7 @@ static void menu_slider(uint8_t *snd, int offset, int x)
     value = (value < 0 ? 0 : value > 256 ? 256 : value) << 8;
     if (old == value) return;
     wr32(snd + offset, value);
+    if (offset == 0x08) snd[0x10] = (snd[0x10] & ~2) | (value > 0 ? 2 : 0);
     menu_audio_levels(snd);
     if (abs((int)(menu_volume(old) * 65536.0f) - value) >= 0xa00) {
         /* 0x25551 plays the 0x66 sample using the gain of the slider being moved. */
@@ -4372,9 +4373,15 @@ static int combat_variables(SDL_Renderer *rd, SDL_Texture *tx, int headless)
     int tx_lock;
     memset(snd, 0, sizeof snd); memset(dif, 0, sizeof dif);
     wr32(snd + 0x0c, 65536); wr32(snd + 0x04, 65536); wr32(snd + 0x08, 65536);
+    snd[0x10] = 0x0f;
     for (i = 0x14; i <= 0x24; i += 4) wr32(snd + i, 1);
     dif[3] = 1; dif[4] = 1; dif[5] = 1;
-    snprintf(p, sizeof p, "%s", gpath("MW2SND.CFG")); if ((f = fopen(p, "rb"))) { if (fread(snd, 1, sizeof snd, f)) {} fclose(f); }
+    snprintf(p, sizeof p, "%s", gpath("MW2SND.CFG"));
+    if ((f = fopen(p, "rb"))) {
+        size_t len = fread(snd, 1, sizeof snd, f);
+        if (len >= 12 && len <= 16 && rd32(snd + 0x08) == 0) snd[0x10] &= ~2;
+        fclose(f);
+    }
     snprintf(p, sizeof p, "%s", gpath("MW2DIF.CFG")); if ((f = fopen(p, "rb"))) { if (fread(dif, 1, sizeof dif, f)) {} fclose(f); }
     portcfg_load(g_dir, &pc);
     mm0 = pc.menu_music;

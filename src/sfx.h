@@ -15,20 +15,10 @@ typedef struct sfx_s sfx;
 /* Opens an SDL audio device (SDL_INIT_AUDIO must be initialised). NULL if unavailable. */
 sfx *sfx_create(prj_archive *a, int dos);
 void sfx_destroy(sfx *s);
-/* Play SNDS record `index` (1-based PRJ index). volume 0..1, pan -1 (left) .. 1 (right). */
-void sfx_play(sfx *s, int index, float volume, float pan);
-/* Engine levels. Every sound, positional or not, reaches the mixer as an AIL volume 0..127 (0x100328e0 / DOS 0x409b0:
- * +0x468 = volume x the effects level 0x10000 >> 16) and pan 0..127 (+0x428; -1 = positional, 0x10032c10). The DOS
- * mixer (MW2.EXE's AIL, 0x79110) scales a channel by (volume + 1) / 128 and the pan by table 0xa42e0 T[i] = 2i (i <= 62)
- * else 128, / 128: the right channel by T[127 - pan], the left by T[pan] - a centred sound is at full level on both
- * sides. The port's scale is the positional one: level 100 = 0.8 (sfx_play_at_h). SFX_VOL(v): AIL volume v (clamped
- * at 127 = 1.0); SFX_V64 = volume 0x64 (0x10032b60 / DOS 0x40c50: edx = the volume, the first stack word the pan, then
- * the rate-table index - an unused argument of 0x100328e0 - and a channel priority 0x50 / 0x32, not a level).
- * DOSBox YELLSCN1 (SB16, each channel fitted on its own - DOSBox's right channel lags two samples, so a mono sum
- * cancels high frequencies, which had read as 0.42-0.62x and IREDMODE 1.1-1.6x): MECTURX2 (positional, 0 m) 0.785 /
- * 0.784, MECOMBEP 0.790 / 0.789, IREDMODE 0.70-0.78 (noisy), MECBSYRX (pan 0x2f) L 0.579 R 0.789 = 101/128 x 94/128 */
-#define SFX_VOL(v) ((v) >= 127 ? 1.0f : (float)(v) * 0.008f)
-#define SFX_V64 SFX_VOL(0x64)
+/* Play SNDS record index (1-based PRJ index) at the requested engine level.
+ * Pan ranges from -1 (left) to 1 (right). The DOS mixer clamps after
+ * scaling by the Effects slider, including requests above level 127. */
+void sfx_play(sfx *s, int index, int level, float pan);
 /* an engine pan (0..127, 0x40 centre) as the port's pan (-1 left .. 1 right: the far side scaled by 1 - |pan|):
  * pan < 0x40 turns the left channel down (DOSBox: 0x2f right of centre), > 0x40 the right (0x4f: R 0.75) */
 static inline float sfx_pan(int p)
@@ -40,9 +30,11 @@ static inline float sfx_pan(int p)
  * by voice instead. */
 void sfx_set_gains(sfx *s, float effects, float voice);
 int sfx_play_voice(sfx *s, int index, float volume);
+/* Play both parts on one voice, with the mixer advancing to the suffix. */
+int sfx_play_voice_pair(sfx *s, int index, int suffix, float volume);
 /* Play the alert now and resume any other speech after it finishes. */
 void sfx_play_priority_voice(sfx *s, int index, float volume);
-int  sfx_voice_audible(sfx *s, int index);   /* the VOICE slider up and the clip present */
+int  sfx_voice_available(sfx *s, int index);   /* clip available for speech playback */
 /* Play at a world position relative to the listener (cm; listener facing yaw degrees). */
 void sfx_play_at(sfx *s, int index, float dx, float dz, float listener_yaw);
 /* the same; half = 1: the level halved (the engine's cockpit-view flag, 0x10032ad0 edx). Both start the sample
@@ -82,6 +74,7 @@ void sfx_stop_pcm(sfx *s, const unsigned char *pcm);
 int sfx_pcm_playing(sfx *s, const unsigned char *pcm);
 /* set the volume (EFFECTS-scaled) and pan of every voice playing this buffer (a positional loop) */
 void sfx_pcm_level(sfx *s, const unsigned char *pcm, float volume, float pan);
+void sfx_scenery_level(sfx *s, const unsigned char *pcm, int level, float pan);
 /* set the playback rate (Hz) of every voice playing this buffer (AIL_set_sample_playback_rate) */
 void sfx_pcm_rate(sfx *s, const unsigned char *pcm, int rate);
 /* Music: called from the audio thread to add `frames` stereo float frames into out. */

@@ -176,7 +176,7 @@ int shim_projected_face(const float *vertices, int count, int a, int b, float x,
 {
     cpoly_t face = {.n = count};
     memcpy(face.v, vertices, (size_t)count * sizeof face.v[0]);
-    return cpoly_in(&face, a, b, x, y);
+    return msim_dos_int ? dos_cpoly_in(&face, a, b, x, y) : cpoly_in(&face, a, b, x, y, 0);
 }
 
 void shim_dos_splash_lifetime(int type, const int *frames, int count, int *applied, int *active)

@@ -3330,8 +3330,8 @@ def seg_poly(rep, rnd, n):
     rep.notes.append(f'Floating-point intersection differs on {floating_differences} tilted cases')
     # edge inputs: axis-aligned faces (a wall, a floor) with integer corners, hit straight on at a corner, on an edge, just
     # inside / outside them (the DOS crossing rules count a point on an edge or a corner as inside)
+    edge_cases = []
     for case in range(n * 20):
-        e = emu()
         axis = rnd.randint(0, 2); sgn = rnd.choice([1, -1])
         a1, a2 = [k for k in range(3) if k != axis]
         x0, z0 = rnd.randint(-5000, 5000), rnd.randint(-5000, 5000)
@@ -3358,6 +3358,19 @@ def seg_poly(rep, rnd, n):
         d0, d1 = rnd.randint(1, 2000), rnd.randint(1, 2000)
         p0 = list(h); p0[axis] = lvl + sgn * d0
         p1 = list(h); p1[axis] = lvl - sgn * d1
+        edge_cases.append((f'{case} ({pick}, axis {axis})', verts, nrm, p0, p1))
+
+    # 8193 * 8191 / 8192 is just below 8192. A float product rounds
+    # up before the crossing test and incorrectly puts x=8192 on the face.
+    long_edge = [(0, 0, 0), (8193, 0, 8192), (0, 0, 8192)]
+    for verts in (long_edge, long_edge[::-1]):
+        for x in (8190, 8191, 8192):
+            edge_cases.append((f'long projected edge at x={x}', verts, (0, 1, 0),
+                               (x, 64, 8191), (x, -64, 8191)))
+
+    for label, verts, nrm, p0, p1 in edge_cases:
+        e = emu()
+        nv = len(verts)
         N = [int(round(c * (1 << 29))) for c in nrm]
         poly = e.alloc(0x60); vb = e.alloc(0x2c * nv); seg = e.alloc(0x40)
         e.w16(poly + 2, nv); e.w32(poly + 4, 0x40)
@@ -3376,7 +3389,7 @@ def seg_poly(rep, rnd, n):
         dos_length = e.rs32(seg + 0x30) if dh else 0x7fffffff
         dos_point = [e.rs32(seg + 12 + 4 * k) for k in range(3)]
         rep.check(length == dos_length and (not dh or list(out) == dos_point),
-                  f'edge case {case} ({pick}, axis {axis}): DOS {dos_length} {dos_point}, port {length} {list(out)}')
+                  f'edge case {label}: DOS {dos_length} {dos_point}, port {length} {list(out)}')
 
 
 
