@@ -370,7 +370,7 @@ void sfx_destroy(sfx *s)
     free(s);
 }
 
-static void sfx_play_g(sfx *s, int index, float volume, float pan, double delay, int start_tick);
+static int sfx_play_g(sfx *s, int index, float volume, float pan, double delay, int start_tick);
 void sfx_set_gains(sfx *s, float effects, float voice)
 {
     if (!s) return;
@@ -389,7 +389,14 @@ int sfx_voice_audible(sfx *s, int index)
     return c->data && c->len > 0;
 }
 void sfx_play(sfx *s, int index, float volume, float pan) { if (s) sfx_play_g(s, index, volume * gain_of(s->gain_fx), pan, 0, 0); }
-void sfx_play_voice(sfx *s, int index, float volume) { if (s) { s->next_is_voice = SFX_SPEECH; sfx_play_g(s, index, volume * gain_of(s->gain_voice), 0.0f, 0, 0); s->next_is_voice = 0; } }
+int sfx_play_voice(sfx *s, int index, float volume)
+{
+    if (!s) return 0;
+    s->next_is_voice = SFX_SPEECH;
+    const int played = sfx_play_g(s, index, volume * gain_of(s->gain_voice), 0.0f, 0, 0);
+    s->next_is_voice = 0;
+    return played;
+}
 void sfx_play_priority_voice(sfx *s, int index, float volume)
 {
     if (!s || sfx_playing(s, index)) return;
@@ -431,14 +438,14 @@ static void sfx_log(const char *what, int index, float volume, int voice, float 
     if (delay > 0) fprintf(stderr, "SFXLOG %.3f %s %d vol %.2f delay %.3f%s\n", sfx_log_time, what, index, (double)volume, delay, pn);
     else fprintf(stderr, "SFXLOG %.3f %s %d vol %.2f%s%s\n", sfx_log_time, what, index, (double)volume, voice ? " voice" : "", pn);
 }
-static void sfx_play_g(sfx *s, int index, float volume, float pan, double delay, int start_tick)
+static int sfx_play_g(sfx *s, int index, float volume, float pan, double delay, int start_tick)
 {
     clip *c;
     int k, best = -1;
     if (s && index > 0) sfx_log("snd", index, volume, s->next_is_voice, pan, delay);   /* TEST ONLY */
-    if (!s || index <= 0 || index >= SFX_CACHE || volume <= 0.01f) return;
+    if (!s || index <= 0 || index >= SFX_CACHE || volume <= 0.01f) return 0;
     c = &s->cache[index];
-    if (!c->data) { c->len = sfx_decode(s->a, index, &c->data); if (c->len <= 0) return; }
+    if (!c->data) { c->len = sfx_decode(s->a, index, &c->data); if (c->len <= 0) return 0; }
     s->plays++;
     SDL_LockAudioStream(s->stream);
     {   /* the engine (0x10032ad0 -> 0x10032000): a sound at its playing cap (the table's) does not start; else a free
@@ -448,7 +455,7 @@ static void sfx_play_g(sfx *s, int index, float volume, float pan, double delay,
         snd_rule(index, &prio, &cap);
         if (s->dos && index >= 303 && index <= 306) prio = 80;   /* TAN_* entries in the DOS table */
         for (k = 0; k < SFX_VOICES; k++) if (s->v[k].c && s->v[k].index == index) same++;
-        if (cap >= 0 && same >= cap) { SDL_UnlockAudioStream(s->stream); return; }
+        if (cap >= 0 && same >= cap) { SDL_UnlockAudioStream(s->stream); return 0; }
         if (s->dos) {
             best = dos_oneshot_channel(s, s->next_is_voice, prio);
         } else {
@@ -461,7 +468,7 @@ static void sfx_play_g(sfx *s, int index, float volume, float pan, double delay,
                 for (k = 0; k < SFX_VOICES; k++) if (!s->v[k].c) { best = k; break; }
             } else best = steal;
         }
-        if (best < 0) { SDL_UnlockAudioStream(s->stream); return; }
+        if (best < 0) { SDL_UnlockAudioStream(s->stream); return 0; }
         s->v[best].index = index; s->v[best].prio = prio;
     }
     if (pan < -1) pan = -1;
@@ -481,6 +488,7 @@ static void sfx_play_g(sfx *s, int index, float volume, float pan, double delay,
     s->v[best].l = volume * (pan <= 0 ? 1.0f : 1.0f - pan);
     s->v[best].r = volume * (pan >= 0 ? 1.0f : 1.0f + pan);
     SDL_UnlockAudioStream(s->stream);
+    return 1;
 }
 
 void sfx_play_at(sfx *s, int index, float dx, float dz, float listener_yaw) { sfx_play_at3(s, index, dx, 0.0f, dz, listener_yaw, 0); }

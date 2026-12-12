@@ -1374,6 +1374,7 @@ static struct radio_line {
     int priority, sound_id;
     uint32_t order;
 } g_radio_queue[DOS_RADIO_SLOTS];
+static unsigned char *g_radio_pcm;
 
 static int dos_radio_order(int sound_id, int suffix, int priority, uint32_t *order);
 
@@ -1419,6 +1420,41 @@ static int radio_has_file(const char *name)
     return 1;
 }
 
+static int radio_play_next(void)
+{
+    const struct radio_line *line = &g_radio_queue[0];
+    const int id = radio_sound_id(line->name);
+    if (mw2_development_env("MW2_STATE_DUMP"))
+        printf("RADIO now=%d %s id=%d\n", (int)g_sim.now, line->name, id);
+    int played = 0;
+    if (id > 0) {
+        if (msim_dos_int || !line->text[0] || sfx_voice_audible(g_sfx, id))
+            played = sfx_play_voice(g_sfx, id, 1.0f);
+    } else if (line->name[0]) {
+        /* The training instructor's disc voices are loose KEATING files. */
+        char path[32];
+        unsigned char *raw;
+        size_t size;
+        snprintf(path, sizeof path, "KEATING/%.11s.SFL", line->name);
+        if (dp_read_file(path, &raw, &size) == 0) {
+            unsigned char *decoded = NULL;
+            int len = sfx_decode_sflx(raw, size, &decoded);
+            if (len > 0) {
+                sfx_stop_pcm(g_sfx, g_radio_pcm);
+                free(g_radio_pcm);
+                g_radio_pcm = decoded;
+                played = sfx_play_pcm_voice(g_sfx, g_radio_pcm, len, 11025, 1.0f) == 0;
+            } else {
+                free(decoded);
+            }
+            free(raw);
+        }
+    }
+    if (!msim_dos_int && !played && line->text[0]) hud_message_ex(line->text, 1820, 50);
+    memmove(g_radio_queue, g_radio_queue + 1, (size_t)--g_radio_pending * sizeof g_radio_queue[0]);
+    return played;
+}
+
 /* mission radio messages (mtbl node start / finish SNDS names): on the voice channel, one at a time - a message that
  * arrives while another plays waits for it */
 static void on_radio(void *user, const char *name, const char *text)
@@ -1426,7 +1462,6 @@ static void on_radio(void *user, const char *name, const char *text)
     struct radio_line *const queue = g_radio_queue;
     static int flushed;
     static int32_t t_free = -100000;
-    static unsigned char *pcm;
     (void)user;
     if (name && msim_dos_int && g_dos_radio_flushed) return;
     if (msim_dos_int && g_sim_ok && g_voice_off) {
@@ -1464,8 +1499,8 @@ static void on_radio(void *user, const char *name, const char *text)
         g_dos_radio_rejected_slots = g_dos_radio_flushed = 0;
         g_dos_caption_at = -1;
         t_free = -100000;
-        free(pcm);
-        pcm = NULL;
+        free(g_radio_pcm);
+        g_radio_pcm = NULL;
         return;
     }
     g_radio_qn = g_radio_pending + sfx_voice_busy(g_sfx);
@@ -1477,40 +1512,11 @@ static void on_radio(void *user, const char *name, const char *text)
         g_radio_pending = a;
         flushed = 1;
     }
-    if (!name) {   /* drain: start the next queued line when the voice channel is free */
-        int st, id;
+    if (!name) {
+        if (msim_dos_int) return;   /* DOS shares the cockpit's dispatch below. */
         int32_t now = g_sim.now;
-        /* DOS 0x41df5 advances as soon as the voice channel clears. */
         if (sfx_voice_busy(g_sfx)) { t_free = now; return; }
-        if (!g_radio_pending || !g_ma || (!msim_dos_int && now - t_free < 1200)) return;
-        st = prj_find_type(g_ma, "SNDS");
-        id = st >= 0 && queue[0].name[0] ? prj_find_id(g_ma, st, queue[0].name) : -1;
-        if (mw2_development_env("MW2_STATE_DUMP")) printf("RADIO now=%d %s id=%d\n", (int)g_sim.now, queue[0].name, id);   /* TEST hook (tests/sequences) */
-        int played = 0;
-        if (id > 0) {
-            played = msim_dos_int || !queue[0].text[0] || sfx_voice_audible(g_sfx, id);
-            if (played) sfx_play_voice(g_sfx, id, 1.0f);
-        } else if (queue[0].name[0]) {   /* not in the archive: the disc's voice files - KEATING\<name>.SFL (the training instructor) */
-            char path[32];
-            unsigned char *raw;
-            size_t size;
-            snprintf(path, sizeof path, "KEATING/%.11s.SFL", queue[0].name);
-            if (dp_read_file(path, &raw, &size) == 0) {
-                unsigned char *decoded = NULL;
-                int len = sfx_decode_sflx(raw, size, &decoded);
-                if (len > 0) {
-                    sfx_stop_pcm(g_sfx, pcm);
-                    free(pcm);
-                    pcm = decoded;
-                    played = sfx_play_pcm_voice(g_sfx, pcm, len, 11025, 1.0f) == 0;
-                } else {
-                    free(decoded);
-                }
-                free(raw);
-            }
-        }
-        if (!msim_dos_int && !played && queue[0].text[0]) hud_message_ex(queue[0].text, 1820, 50);
-        memmove(queue, queue + 1, (size_t)--g_radio_pending * sizeof queue[0]);
+        if (g_radio_pending && g_ma && now - t_free >= 1200) radio_play_next();
         return;
     }
     /* With DOS speech enabled, the radio dispatcher tries the sound.
@@ -3994,7 +4000,8 @@ static void sat_waypoints(int h, int selected)
         sat_marker_xy(g_sim.navs[i].x, g_sim.navs[i].z, &x, &y);
         const int visited = i < 256 && g_nav_seen[i];
         const hud_sprite *sprite = i == selected ? &g_hs_rtnp[visited] : &g_hs_rnp[visited];
-        if (x < left || x > right || y < 0 || y > bottom) {
+        /* DOS 0x13130 tests the marker centre against the last pixel. */
+        if (x < left || x >= right || y < 0 || y >= bottom) {
             if (i != selected) continue;
             sprite = &g_hs_rtof[0];
             sat_marker_edge(sprite, left, right, bottom, &x, &y);
@@ -4049,7 +4056,8 @@ static void sat_draw(int w, int h, int radar_layout, int readouts, float blend, 
     else if (dos) {
         player_render_eye(centre);   /* DOS 0x119e7 uses the placed eye's horizontal coordinates. */
         centre[1] = range;
-        if (!mw2_development_env("MW2_HULL_FULL")) msim_dos_satellite_lods(&g_sim, centre, detail_scale);
+        if (!mw2_development_env("MW2_HULL_FULL"))
+            msim_dos_satellite_lods(&g_sim, centre, detail_scale, view_width, view_height);
     }
     const float ex = centre[0], ez = centre[2];
     float display[2] = {ex, ez};
@@ -4715,6 +4723,29 @@ static void dos_radio_flush_after_result(void)
     g_vq_n = keep;
 }
 
+/* DOS 0x41dd0 walks the shared queue until a message starts. Unplayable
+ * entries are retired on that same visit, even across the two sources. */
+static void dos_speech_drain(void)
+{
+    if (sfx_voice_busy(g_sfx)) return;
+    while (g_vq_n || g_radio_pending) {
+        if (g_vq_phase) {
+            if (g_vq_phase == 1 && g_vq[0].v2 > 0 && sfx_play_voice(g_sfx, g_vq[0].v2, 0.9f)) {
+                g_vq_phase = 2;
+                return;
+            }
+            vq_pop();
+        } else if (g_vq_n && (!g_radio_pending || g_vq[0].order < g_radio_queue[0].order)) {
+            const int first = g_vq[0].v1 > 0;
+            if (sfx_play_voice(g_sfx, first ? g_vq[0].v1 : g_vq[0].v2, 0.9f)) {
+                g_vq_phase = first ? 1 : 2;
+                return;
+            }
+            vq_pop();
+        } else if (radio_play_next()) return;
+    }
+}
+
 /* once a frame: 0x100313d0 - the head done (its lines said) -> the next one starts */
 static void vq_drain(void)
 {
@@ -4722,6 +4753,10 @@ static void vq_drain(void)
     if (g_sim.now < last_now) { g_vq_n = 0; g_vq_phase = 0; }   /* a new mission's clock: the old queue goes */
     last_now = g_sim.now;
     if (!g_sfx) return;
+    if (msim_dos_int && !g_voice_off) {
+        dos_speech_drain();
+        return;
+    }
     if (!msim_dos_int && vq_flushed() && g_vq_flush_done != g_sim.end_flush_at) {   /* 0x10031640(1) */
         int a = 0, b;
         g_vq_flush_done = g_sim.end_flush_at;
@@ -4736,9 +4771,7 @@ static void vq_drain(void)
     if (g_vq_phase == 1 && g_vq[0].v2 > 0) { sfx_play_voice(g_sfx, g_vq[0].v2, 0.9f); g_vq_phase = 2; return; }   /* the second line (sample user data 3) */
     if (g_vq_phase) vq_pop();
     if (!g_vq_n) return;
-    if (msim_dos_int && !g_voice_off && g_radio_pending) {
-        if (g_vq[0].order > g_radio_queue[0].order) return;
-    } else if (g_radio_waiting && g_vq[0].pri < 0x50) return;
+    if (g_radio_waiting && g_vq[0].pri < 0x50) return;
     if (g_vq[0].v1 > 0) { sfx_play_voice(g_sfx, g_vq[0].v1, 0.9f); g_vq_phase = 1; }
     else { sfx_play_voice(g_sfx, g_vq[0].v2, 0.9f); g_vq_phase = 2; }
 }
@@ -4796,7 +4829,9 @@ static void hud_message_v2(const char *m, int voice, int suffix)
     g_vq[at].order = order;
     g_vq_n++;
     g_sim.radio_busy = 1;   /* posted inside a sim step (a kill): the mission's end waits for it this step too (0x1000a9b0) */
-    vq_drain();   /* an empty queue starts it at once (0x10031150 -> 0x10031440) */
+    /* An empty queue starts the message at once. Otherwise DOS retires
+     * the old head on the dispatch visit. */
+    if (!msim_dos_int || (g_vq_n == 1 && !g_radio_pending)) vq_drain();
 }
 /* a message with one voice line (0 = none: a plain acknowledgement, 0x16a ticks at 0x32) */
 static void hud_message_v(const char *m, int voice)

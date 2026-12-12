@@ -2873,6 +2873,7 @@ static void unit_messages(msim *s)
 static void collision_lods(msim *s, const float eye[3], float scale);
 static void dos_sync_hull_order(msim *s);
 static void dos_prepare_scenery(msim *s, const msim_camera *camera);
+static void dos_prepare_satellite_scenery(msim *s, const float eye[3], float detail_scale, int half_z);
 static int test_floor(const msim *s, float x, float z, float *lo, float *hi);
 static void mission_status_step(msim *s, const mtbl_world *w)
 {
@@ -4797,20 +4798,25 @@ void msim_dos_target_display_lod(msim *s, int actor)
     dos_sync_hull_order(s);
 }
 
-void msim_dos_satellite_lods(msim *s, const float eye[3], float detail_scale)
+void msim_dos_satellite_lods(msim *s, const float eye[3], float detail_scale, int width, int height)
 {
+    if (width <= 0 || height <= 0) return;
+    const int half_z = ((int)eye[1] / width) * height / 2;
     /* DOS runs 0x37580 again at 0x11a68 with the overhead camera.
      * These are the shapes the next simulation update sees. */
     s->player_cockpit = 0;
     s->player_external = 1;
     /* Presentation can draw several frames between simulation updates. */
     if (s->dos_map_lods_valid && s->dos_map_lods_at == s->now && s->dos_map_lods_scale == detail_scale &&
+        s->dos_map_lods_half_z == half_z &&
         !memcmp(s->dos_map_lods_eye, eye, sizeof s->dos_map_lods_eye)) return;
     collision_lods(s, eye, detail_scale);
     dos_sync_hull_order(s);
+    dos_prepare_satellite_scenery(s, eye, detail_scale, half_z);
     s->dos_map_lods_valid = 1;
     s->dos_map_lods_at = s->now;
     s->dos_map_lods_scale = detail_scale;
+    s->dos_map_lods_half_z = half_z;
     memcpy(s->dos_map_lods_eye, eye, sizeof s->dos_map_lods_eye);
 }
 /* the engine's tick clock (DAT_1024ab44) */
@@ -7289,6 +7295,29 @@ static void dos_prepare_scenery(msim *s, const msim_camera *camera)
         }
         if (!dos_scenery_visible(point, radius, camera->near_clip, far, focal, normal)) continue;
         state->model = 1 + dos_scenery_level(&t->scenery_faces[c->lod_first], c->lod_count, point[2], scale);
+    }
+}
+
+static void dos_prepare_satellite_scenery(msim *s, const float eye[3], float detail_scale, int half_z)
+{
+    terrain_t *t = s->terrain;
+    if (!t || !t->dos_scenery || !s->world) return;
+    const int x = (int)lrintf(eye[0]), range = (int)eye[1], z = (int)lrintf(eye[2]);
+    const int half_x = range / 2;
+    const int32_t scale = (int32_t)(detail_scale * 65536.0f);
+    /* The overhead draw also installs the selected type-7 mesh (0x3ce25).
+     * Its posed faces stay active for ray tests on the next update. */
+    for (int i = 0; i < t->nco; i++) {
+        const cobj_t *c = &t->co[i];
+        if (c->type != 7 || !c->lod_count || s->world->parts[c->part].hidden) continue;
+        scenery_state *state = &t->dos_scenery[c->part];
+        if (c->lod_count == 1 && state->model) continue;
+        const int32_t radius = state->radius;
+        const int32_t depth = range - state->centre[1];
+        if (abs(state->centre[0] - x) > half_x + radius ||
+            abs(state->centre[2] - z) > half_z + radius ||
+            depth < -radius || state->centre[1] + radius < -1000) continue;
+        state->model = 1 + dos_scenery_level(&t->scenery_faces[c->lod_first], c->lod_count, depth, scale);
     }
 }
 

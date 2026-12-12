@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.63 (2026-12-12)
+
+- Keep the DOS Satellite View scenery model active for line-of-fire checks on the next simulation update. In Blade Splint, the aim ray now hits the same structure as in DOS and sets the arm convergence correctly.
+- Clip unselected Satellite View waypoints as soon as their center leaves the drawable area. Selected waypoints still use the inset marker when off-screen.
+- Skip mission and cockpit speech that cannot play and start the next playable line on the same update. Both sources share the DOS queue order.
+- Compare 1,584 paired Satellite View frames across 44 scenarios at all three original resolutions. All sampled frames match DOS pixel for pixel. Three extended combat replays also match all 1,458 sampled player poses and 2,149 combat random draws.
+- Disable development diagnostics in release builds and check both Windows packages for debug metadata and COFF symbol tables.
+
 ## v2.62 (2026-12-12)
 
 - Stabilize the large lower windows on the Wolf and Jade Falcon Cadet Training buildings. The panes stay visible during turns beyond 180 m, and foreground gantries still cover the glass. The original 640 × 480 draw order matches the previous build pixel for pixel in the training replay.

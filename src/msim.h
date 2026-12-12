@@ -348,7 +348,7 @@ typedef struct {
         int unit, sequence;
         unsigned char camera_repr;
     } *dos_hulls;                 /* current collision representations in newest-first order */
-    int          dos_map_lods_valid;
+    int          dos_map_lods_valid, dos_map_lods_half_z;
     int32_t      dos_map_lods_at;
     float        dos_map_lods_eye[3], dos_map_lods_scale;
 } msim;
@@ -498,7 +498,7 @@ typedef struct {
 void msim_dos_initial_lods(msim *s, float lod_scale);
 void msim_camera_lods(msim *s, const msim_camera *camera);
 void msim_dos_target_display_lod(msim *s, int actor);
-void msim_dos_satellite_lods(msim *s, const float eye[3], float detail_scale);
+void msim_dos_satellite_lods(msim *s, const float eye[3], float detail_scale, int width, int height);
 int  msim_scenery_draw_lods(const msim *s, mech3d *world, const msim_camera *camera);
 int  msim_dos_model_lod(const mech3d_part *part, const msim_camera *camera);
 int  msim_unit_repr(const msim *s, int k);

@@ -656,6 +656,11 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   Temper Edge, Iron Piston, and Velvet Hammer. Visible and hidden
   maps share marker selection and clipping. The widescreen replay
   retains the two-pixel inset on both edges after toggling the HUD.
+- In the XGA Armor Veil turning replay, the unselected waypoint remains
+  visible with its centre on row 767 at tick 2800. At tick 2814 the
+  centre reaches row 768, and the DOS projector rejects it (0x132c4).
+  Testing the centre against the drawable bounds removes the stray
+  pixel while keeping the selected off-map waypoint inset.
 - Armor Veil's default view has two outline faces with consecutive
   corners that project to the same pixel. DOS 0x59180 walks the
   polygon's edge chains through those corners and fills four black
@@ -2208,8 +2213,22 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   Cadet Training lesson passed 11,025 Hz to the DOS sample driver. The
   Pyre Light opening line supplied all 177,152 samples to that driver. Its
   completion spanned 2,800 mission ticks and 18.016 seconds on the host's
-  monotonic clock in the instrumented emulator run. Comparing completion
-  timing still requires a paired capture on a common clock.
+  monotonic clock in one instrumented emulator run. A repeat under concurrent
+  replay load still fed all 177,152 samples at the requested 11,025 Hz, but
+  the DOS clock advanced only 2,767 ticks over 80.374 host seconds. The port
+  consumed the same 177,152 samples in 16.007 seconds with SDL's real-time
+  dummy device, close to the nominal 16.068 seconds. A direct trace of
+  the emulated Sound Blaster also confirms 11,025 Hz for the mission
+  audio DMA. On an emulator capture using virtual PIC time, the radio
+  handler observed the end of the opening line 15.220 virtual seconds
+  after it started. The difference from the port's nominal PCM duration
+  still needs tracing through the DOS driver's buffering.
+- The DOS dispatcher (0x41dd0) retires an entry that fails to play and
+  visits the next entry immediately. In Pyre Light a trace inserted an
+  empty entry ahead of the two-part Autopilot announcement. DOS attempted
+  both entries on tick 2928 and started Autopilot on that tick. The port
+  now uses one ordered dispatcher for mission and cockpit speech and
+  continues until a clip starts or the queue is empty.
 - The DOS mixer (0x407b0) feeds a delayed positional one-shot on the first
   simulation update at or after its due tick. Nine executable comparisons
   cover updates just before, exactly at, and stepping past the deadline. The
@@ -2887,6 +2906,22 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   The stationary high-detail sweep matches all 264 frames at 320 × 200
   and 1024 × 768. Low detail matches all 396 frames across the three
   resolutions. These six sweeps match 2,241 of 2,244 frames in all.
+  The v2.62 follow-up matches the Rust Heart forward replay and, after
+  the waypoint clipping fix, all three Armor Veil XGA turning frames.
+  In Blade Splint, the overhead draw installs the second mesh of the
+  nearby structure (0x3ce25). The next aim ray hits that mesh at 2020 cm
+  on tick 2814. The port retained the cockpit mesh, which that ray
+  missed. Keeping the overhead selection for ray tests restores the
+  2105 cm convergence, the Mad Dog's right-arm position and rotation,
+  and the outline at (327, 239). All three Blade Splint turning frames
+  match DOS pixel for pixel. The four rerun profiles (forward, turning,
+  reversing, and firing) match all 1,584 frames across 44 scenarios
+  and the three original resolutions.
+  Three additional VGA combat replays open the overhead map during
+  live fire, change zoom and instruments, then return to the cockpit.
+  Through tick 6972 in Bone Machine, Blade Splint and Sable Flame, all
+  1,458 sampled horizontal player poses and headings and all 2,149
+  combat random draws match the original.
   The full regression snapshot passed all 570 sequences. The later OpenGL
   upload changes passed eight focused checks and three Adreno smoke checks.
 - **Torso reversal and motor audio.** Both the Firemoth training mission and

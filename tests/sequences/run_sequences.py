@@ -3157,6 +3157,28 @@ def dos_radio_plays_next_when_channel_clears(c):
 
 
 @sequence
+def dos_radio_skips_unplayable_entries(c):
+    """DOS retires an unreadable radio line and starts the next entry on the same visit."""
+    frames = ' '.join(map(str, range(168, 4100, 14)))
+    for label, script, keys in (('mission', '2:ZZNOSPEECH,2:BET10', []),
+                                ('cockpit', '2:ZZNOSPEECH', [(1757 / 182, 'a')])):
+        run = c.run('_' + label, secs=22, mission='YELLSCN1', dos_look=True, throttle=0, twist=0,
+                    env={'MW2_TEST_RADIO': script, 'MW2_TEST_FRAME_TICKS': frames,
+                         'MW2_TEST_PASSIVE': '1', 'MW2_SFX_SIMCLOCK': '1', 'MW2_SFX_LOG': '1'},
+                    keys=keys)
+        missing = re.search(r'^RADIO now=(\d+) ZZNOSPEECH id=-1$', run.out, re.M)
+        if label == 'mission':
+            next_line = re.search(r'^RADIO now=(\d+) BET10 id=', run.out, re.M)
+            next_ms = int(next_line[1]) if next_line else None
+        else:
+            next_line = re.search(r'^SFXLOG ([\d.]+) snd 65 .* voice$', run.out, re.M)
+            next_ms = round(1000 * float(next_line[1])) if next_line else None
+        c(missing is not None and int(missing[1]) == next_ms,
+          f'{label} speech starts on the visit that retires the missing entry',
+          str((missing and missing[1], next_ms)))
+
+
+@sequence
 def dos_radio_keeps_queued_instructor_speech(c):
     """The DOS end-of-mission flush preserves pending mission speech."""
     run = c.run(secs=62, mission='TNJ1SCN1', dos_look=True, throttle=0, nostart=True,
@@ -5426,6 +5448,42 @@ def dos_satellite_building_detail(c):
     dark = count_px(run.shots['map'], lambda r, g, b: (r < 25) & (g < 25) & (b < 25),
                     (295 / 640, 359 / 480, 304 / 640, 368 / 480))
     c(dark >= 72, 'the firebase uses its simpler overhead silhouette at 500 m', str(dark))
+
+
+@sequence
+def dos_satellite_structure_convergence(c):
+    """The map's active building mesh sets the Mad Dog's arm convergence."""
+    from PIL import Image
+
+    frames = ' '.join(map(str, range(168, 2870, 14)))
+    run = c.run(secs=15.6, mission='TEALSCN1', dos_look=True, size='640x480', mech='maddog/mdg00std',
+                keys=[(1463 / 182, '5'), (1729 / 182, 'f3'), (2051 / 182, 'x'), (2555 / 182, 'f11')],
+                hold=[(1561 / 182, 1687 / 182, 'right'), (2121 / 182, 2191 / 182, 'left')],
+                shots=[(2793 / 182, 'map')], env={'MW2_RENDER': '640x480', 'MW2_TEST_FRAME_TICKS': frames,
+                                                   'MW2_CLAN': '0', 'SDL_AUDIODRIVER': 'none'})
+    with Image.open(run.shots['map']) as image:
+        color = image.getpixel((327, 239))
+    c(color == (0, 211, 0), 'the right arm outline reaches its DOS position', str(color))
+
+
+@sequence
+def dos_satellite_clips_waypoint_center(c):
+    """Clip an unselected waypoint as soon as its centre leaves the DOS map."""
+    from PIL import Image
+
+    frames = ' '.join(map(str, range(168, 2870, 14)))
+    r = c.run(secs=15.6, mission='PUCESCN1', dos_look=True, size='1024x768', mech='maddog/mdg00std',
+              keys=[(1463 / 182, '5'), (1729 / 182, 'f3'), (2051 / 182, 'x'), (2555 / 182, 'f11')],
+              hold=[(1561 / 182, 1687 / 182, 'right'), (2121 / 182, 2191 / 182, 'left')],
+              shots=[(2779 / 182, 'visible'), (2793 / 182, 'outside')],
+              env={'MW2_RENDER': '1024x768', 'MW2_TEST_FRAME_TICKS': frames,
+                   'MW2_CLAN': '1', 'SDL_AUDIODRIVER': 'none'})
+    with Image.open(r.shots['visible']) as image:
+        pixel = image.getpixel((611, 767))
+        c(pixel == (255, 207, 0), 'the waypoint can draw through the last visible row', str(pixel))
+    with Image.open(r.shots['outside']) as image:
+        pixel = image.getpixel((611, 767))
+        c(pixel == (0, 81, 121), 'the waypoint disappears when its centre reaches row 768', str(pixel))
 
 
 @sequence
