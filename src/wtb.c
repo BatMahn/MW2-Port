@@ -30,6 +30,18 @@ int wtb_dos_lod_index(const wtb_model *model, int64_t depth, int32_t scale)
     return nearest == 0 || reached < 0 ? first : selected;
 }
 
+int wtb_dos_lod_first_switch(const wtb_model *model)
+{
+    int first = INT_MAX, next = INT_MAX;
+    for (int i = 0; i < model->object_count; i++) {
+        const int distance = wtb_dos_lod_distance(&model->objects[i]);
+        if (distance <= 0) return 0;
+        if (distance < first) { next = first; first = distance; }
+        else if (distance > first && distance < next) next = distance;
+    }
+    return next < INT_MAX ? next : 0;
+}
+
 static float rdf64(const uint8_t *p)
 {
     uint64_t v = 0;

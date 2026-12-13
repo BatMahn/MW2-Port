@@ -100,5 +100,7 @@ void wtb_free(wtb_model *m);
 /* A scenery model's DOS LOD threshold, or -1 for an ordinary object. */
 int  wtb_dos_lod_distance(const wtb_object *object);
 int  wtb_dos_lod_index(const wtb_model *model, int64_t depth, int32_t scale);
+/* Authored distance of the first reduction in detail, or zero when there is no switch. */
+int  wtb_dos_lod_first_switch(const wtb_model *model);
 
 #endif

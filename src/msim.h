@@ -493,6 +493,7 @@ typedef struct {
     float eye[3], yaw, pitch, lod_scale, far_clip;
     int32_t near_clip, focal_x, focal_y;
     int terrain_only;
+    int32_t scenery_detail_floor;   /* minimum depth in cm for the first visual LOD switch */
 } msim_camera;
 
 void msim_dos_initial_lods(msim *s, float lod_scale);

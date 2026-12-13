@@ -1392,6 +1392,23 @@ def masc_not_fitted(c):
 
 
 @sequence
+def masc_hud_shows_both_states(c):
+    """A fitted MASC unit shows its active and inactive state on the non-DOS HUD."""
+    import numpy as np
+    from PIL import Image
+    run = c.run(secs=4.2, nostart=True, size='640x480', mech='firemoth/frm00std',
+                throttle=0, twist=0, keys=[(2.1, 'v'), (3.1, 'v')],
+                shots=[(2, 'off'), (3, 'on'), (4, 'off_again')])
+    def label(name):
+        with Image.open(run.shots[name]) as frame:
+            pixels = np.asarray(frame.crop((460, 451, 548, 464))).astype(np.int16)
+            red, green, blue = pixels.transpose(2, 0, 1)
+            return (green > np.maximum(red, blue) + 30).tobytes()
+    off, on, off_again = (label(name) for name in ('off', 'on', 'off_again'))
+    c(off != on and off == off_again, 'the MASC label changes on engagement and reverts on disengagement')
+
+
+@sequence
 def gamekey_actions_unhandled(c):
     """GAMEKEY.MAP actions the original has: PAUSE_GAME (Alt+p / Pause) pauses the simulation; EJECT (Ctrl+Alt+e) ends
     the mission; SELF_DESTRUCT (Ctrl+Alt+x) destroys the mech. F1 (MFD_CYCLE), F10 (ORDINANCE_VIEW), / (RESET_INPUTS):
@@ -11410,28 +11427,34 @@ def dos_native_chase_clipping(c):
 
 @sequence
 def dos_scenery_draws_selected_detail(c):
-    """Silver Staff's Chemical Plant switches to its first model just inside 170 m."""
-    r = c.run(secs=0.37, nostart=True, size='640x480', dos_look=True, mission='SILVSCN1',
-              throttle=0, twist=0, env={'MW2_START': '-1315,-19500', 'MW2_START_HEADING': 0,
-                                        'MW2_TEST_SKY_STILL': '1', 'MW2_NO_FAR_CULL': '1'})
-    path = r.shots['final']
-    # Measure the ground exposed along the plant's silhouette. The lighting
-    # ramp can give either model the same shade on some faces.
+    """High detail extends the Chemical Plant's visual LOD. Low still uses the DOS threshold."""
+    with open(os.path.join(GTEST, 'MW2SND.CFG'), 'rb') as f:
+        settings = bytearray(f.read())
     box = (265 / 640, 297 / 480, 378 / 640, 338 / 480)
-    ground = count_px(path, lambda red, green, blue: (red == 28) & (green == 28) & (blue == 4), box)
-    c(2350 < ground < 2600, 'camera sees the plant with its reduced silhouette', '%d ground pixels' % ground)
+    ground = []
+    for mode, high in (('high', 1), ('low', 0)):
+        settings[0x1c:0x20] = high.to_bytes(4, 'little')
+        run = c.run('_' + mode, secs=0.37, nostart=True, size='640x480', dos_look=True, mission='SILVSCN1',
+                    throttle=0, twist=0, files={'MW2SND.CFG': bytes(settings)},
+                    env={'MW2_START': '-1315,-19500', 'MW2_START_HEADING': 0,
+                         'MW2_TEST_SKY_STILL': '1', 'MW2_NO_FAR_CULL': '1'})
+        ground.append(count_px(run.shots['final'],
+                              lambda red, green, blue: (red == 28) & (green == 28) & (blue == 4), box))
+    c(2350 < ground[1] < 2600 and abs(ground[0] - ground[1]) > 200,
+      'High extends the detailed plant silhouette beyond the original boundary', f'ground pixels {ground}')
 
-    # The DOS sight sits 188 cm behind the Mad Dog. The three matching plant
-    # parts have centre Z=2401, so these starts put them at 17000 and 16999 cm.
+    # The DOS sight sits 188 cm behind the Mad Dog. Low uses the original
+    # 8500 cm threshold for the parts centred on Z=2401 at 640 x 480.
     import numpy as np
     images = []
-    for z in (-14411, -14410):
+    for z in (-5911, -5910):
         edge = c.run(f'_{z}', secs=0.37, nostart=True, size='640x480', dos_look=True, mission='SILVSCN1',
                      mech='maddog/mdg00std', throttle=0, twist=0,
+                     files={'MW2SND.CFG': bytes(settings)},
                      env={'MW2_START': f'-1315,{z},0', 'MW2_START_HEADING': 0,
                           'MW2_TEST_SKY_STILL': '1', 'MW2_RENDER': '640x480'})
         w, h, pixels = ppm(edge.shots['final'])
-        images.append(np.frombuffer(pixels, dtype=np.uint8).reshape(h, w, 3)[233:259, 248:360])
+        images.append(np.frombuffer(pixels, dtype=np.uint8).reshape(h, w, 3)[180:290, 175:415])
     changed = np.count_nonzero((images[0] != images[1]).any(axis=2))
     c(changed > 700, 'the full plant silhouette returns one centimetre inside the DOS threshold',
       f'{changed} changed pixels')
@@ -11442,7 +11465,11 @@ def dos_umber_wall_mountain_detail(c):
     """Umber Wall's opening view matches the mountain mesh, texels and lighting from DOS."""
     tick = 812
     frames = ' '.join(map(str, range(168, tick + 43, 14)))
+    with open(os.path.join(GTEST, 'MW2SND.CFG'), 'rb') as f:
+        settings = bytearray(f.read())
+    settings[0x1c:0x20] = bytes(4)
     run = c.run(secs=5, throttle=0, mission='UMBESCN1', dos_look=True, size='640x480',
+                files={'MW2SND.CFG': bytes(settings)},
                 shots=[((tick - 21) / 182, 'mountain')], env={'MW2_TEST_FRAME_TICKS': frames})
     box = (16 / 640, 240 / 480, 32 / 640, 256 / 480)
     # Count both adjacent shades so texture sampling at the edge does not
@@ -12423,6 +12450,45 @@ def lab_creates_numbered_copies_and_moves_weapon_selection(c):
     source, _, copy = previous.values()
     c(struct.unpack_from('<I', copy, 16)[0] == struct.unpack_from('<I', source, 16)[0] - 2,
       'a second Delete Weapon click removes the newly selected top weapon')
+
+
+@sequence
+def lab_armor_add_updates_mass_and_saves(c):
+    """An armor arrow buys a half-ton when the Mad Dog has no unallocated points."""
+    from pathlib import Path
+    from PIL import Image
+    d = Path(OUT) / c.name
+    game = d / 'game'
+    mek_dir = game / 'mek'
+    mek_dir.mkdir(parents=True, exist_ok=True)
+    disc = Path(GAME).parent / 'MECH2'
+    for name, source in (('DATABASE.MW2', disc), ('MW2.PRJ', disc), ('SMK', Path(DISC))):
+        target = game / name
+        if not target.is_symlink():
+            target.symlink_to(source / name)
+    shell = Path(REPO) / 'mw2shell'
+    if not shell.is_file():
+        c.note('mw2shell not built: skipped')
+        return
+
+    def edit(name, loadout='mdg00std', clicks=''):
+        path = d / (name + '.ppm')
+        env = _shell_env(str(d), MW2_SHELL_LAB_EDIT=loadout, MW2_LAB_LOC=4, MW2_LAB_PAGE=6,
+                         MW2_SHELL_FRAMES=3, MW2_SHELL_SHOT=path, MW2_LAB_CLICKS=clicks)
+        subprocess.run([shell, game], env=env, check=True, capture_output=True, timeout=20 * TSCALE)
+        with Image.open(path) as frame:
+            return frame.crop((544, 108, 620, 119)).tobytes(), frame.crop((98, 229, 145, 240)).tobytes()
+
+    before = edit('before')
+    added = edit('added', clicks='551,168')
+    c(all(a != b for a, b in zip(before, added)), 'armor mass and used mass both update')
+    edit('save', clicks='551,168;20,185;229,86;230,223;65,429')
+    variant = mek_dir / 'mdg00usr.mek'
+    if c(variant.is_file(), 'save the modified Mad Dog'):
+        armor = struct.unpack_from('<I', variant.read_bytes(), 24 + 4 * 40)[0]
+        c(armor == 17, 'the extra armor point is saved', str(armor))
+        reloaded, _ = edit('reload', 'mdg00usr')
+        c(reloaded == added[0], 'the reloaded armor keeps its added half-ton')
 
 
 @sequence

@@ -2640,11 +2640,19 @@ static double engine_std_tons(int r)
     if (k >= (int)(sizeof T / sizeof T[0])) k = (int)(sizeof T / sizeof T[0]) - 1;
     return T[k];
 }
-/* armour tons as MW2SHELL (0x314a4): points x 100 / 16 (/ 19.2 Ferro) truncated, then to the NEAREST half ton */
-static double armor_tons(int pts, int ferro)
+static int armor_capacity(int halftons, int ferro)
+{
+    return ((int)lround(halftons * 50.0 * (ferro ? 19.2 : 16.0)) + 49) / 100;
+}
+/* Keep the original rounding for stock designs. A saved user design records
+ * its fitted points, so restore enough half-ton increments to cover them. */
+static int armor_halftons(int pts, int ferro, const char *config_name)
 {
     int x = (int)(pts * (ferro ? 1 / 19.2 : 0.0625) * 100.0);
-    return ((2 * x + 50) / 100) * 0.5;
+    int halftons = (2 * x + 50) / 100;
+    if (strncmp(config_name, "User Variant #", 14) == 0 && armor_capacity(halftons, ferro) < pts)
+        halftons++;
+    return halftons;
 }
 static int masc_tons(int tonnage) { return (tonnage * 4 + 50) / 100; }   /* 0x31661: tons / 25 rounded half up (tons and slots) */
 typedef struct { double engine, gyro, cockpit, sinks, jets, internal, armor, weapons, ammo, equip, used; int rating, xl, nsinks, dissip, njets, endo, ferro, dbl; } mek_mass;
@@ -2679,7 +2687,7 @@ static void mek_masses(const mek_def *d, mek_mass *m)
     m->njets = (int)d->jump_mp;
     m->jets = m->njets * (d->tonnage <= 55 ? 0.5 : d->tonnage <= 85 ? 1.0 : 2.0);
     m->internal = m->endo ? d->tonnage / 20.0 : d->tonnage / 10.0;   /* exact, as the shell */
-    m->armor = armor_tons(pts, m->ferro);
+    m->armor = armor_halftons(pts, m->ferro, d->config_name) * 0.5;
     for (k = 0; k < d->item_count; k++) {
         int w = (int)(d->items[k].id / 100);
         if (d->items[k].id >= 5000 || w >= mek_weapon_count) continue;
@@ -2748,7 +2756,6 @@ static const int TABLE_W[TABLE_N] = {22, 23, 24, 21, 25, 26, 27, 11, 12, 13, 14,
 static const int TABLE_Y[TABLE_N] = {86, 97, 108, 119, 130, 141, 152, 174, 185, 196, 207, 218, 229, 240, 251, 262, 273, 295, 306, 317, 328, 339, 350, 361, 372, 383, 394};
 
 static int ed_rating(const medit *e) { return (int)(e->d.walk_mp * e->d.tonnage); }
-static double ed_ppt(const medit *e, int ferro) { (void)e; return ferro ? 19.2 : 16.0; }
 static int ed_count(const medit *e, uint16_t id)   /* slots holding id, placed or pooled */
 {
     int n = 0, l, k;
@@ -2800,7 +2807,7 @@ static int ed_ferro(const medit *e) { return ed_has_base(e, 9000); }
 static int ed_endo(const medit *e) { return ed_has_base(e, 8000); }
 static int ed_factor(const medit *e)   /* points the bought armour gives (0x2bbd0): (round(tons x 100 x 16 or 19.2) + 49) / 100 */
 {
-    return ((int)lround(e->halftons * 50.0 * ed_ppt(e, ed_ferro(e))) + 49) / 100;
+    return armor_capacity(e->halftons, ed_ferro(e));
 }
 static void ed_trim_armor(medit *e)   /* FUN_0002bbd0: take points off until the allocation fits, round-robin from a
                                         * remembered location, front then rear in each */
@@ -2820,13 +2827,11 @@ static int ed_loc_max(const medit *e, int l) { return l == MEK_HEAD ? 9 : 2 * (i
 static void ed_split_links(medit *e);
 static void ed_init(medit *e, const mek_def *d)
 {
-    int k;
     memset(e, 0, sizeof *e);
     e->d = *d;
-    e->halftons = (int)(armor_tons(ed_armor_alloc(e), ed_ferro(e)) * 2.0 + 0.5);   /* as the shell's load (nearest half ton) */
+    e->halftons = armor_halftons(ed_armor_alloc(e), ed_ferro(e), d->config_name);
     e->sel_fit = e->sel_table = e->sel_pool = -1;
     e->crit_loc = MEK_HEAD;
-    for (k = 0; k < MEK_LOC_COUNT; k++) {}
     if (ed_count(e, 5001)) e->masc = masc_tons((int)e->d.tonnage);
     ed_split_links(e);
     { mek_mass mm; mek_masses(&e->d, &mm); e->dbl = mm.dbl; }
@@ -3328,10 +3333,15 @@ static int run_customize(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fr
                         }
                         if (y >= 141 && y < 152) e->halftons++;                                                  /* ADD (0x2e6b9): no cap */
                         if (y >= 152 && y < 163 && e->halftons > 0) { e->halftons--; ed_trim_armor(e); }          /* DELETE: half a ton, the allocation trimmed */
-                        if (y >= 163 && y < 180) {   /* the up arrows (0x2fd90): a free point, else one moved over from the other face */
-                            int full = (int)(L->armor + L->rear_armor) >= ed_loc_max(e, loc), nofree = alloc >= ed_factor(e);
-                            if (!full && !nofree) { if (x < 566) L->armor++; else if (torso) L->rear_armor++; }
-                            else if (torso) { if (x < 566 && L->rear_armor > 0) { L->rear_armor--; L->armor++; } else if (x >= 566 && L->armor > 0) { L->armor--; L->rear_armor++; } }
+                        if (y >= 163 && y < 180 && (x < 566 || torso)) {
+                            if ((int)(L->armor + L->rear_armor) < ed_loc_max(e, loc)) {
+                                while (alloc >= ed_factor(e)) e->halftons++;
+                                if (x < 566) L->armor++;
+                                else L->rear_armor++;
+                            } else if (torso) {
+                                if (x < 566 && L->rear_armor > 0) { L->rear_armor--; L->armor++; }
+                                else if (x >= 566 && L->armor > 0) { L->armor--; L->rear_armor++; }
+                            }
                         }
                         if (y >= 197 && y < 212) { if (x < 566 && L->armor > 0) L->armor--; else if (x >= 566 && torso && L->rear_armor > 0) L->rear_armor--; }
                     } else if ((pg == 7 || pg == 8)) {

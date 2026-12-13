@@ -11855,6 +11855,9 @@ int main(int argc, char **argv)
                     .near_clip = 1 + (int32_t)(((int64_t)zoom * half_width) >> 17),
                     .terrain_only = map_only && g_sim.now == last_map_lods && !mw2_development_env("MW2_HULL_FULL")
                 };
+#if !defined(MW2_CLASSIC_MAC) && !defined(MW2_SDL2)
+                if (g_lodq == 1) camera.scenery_detail_floor = 100000;
+#endif
                 /* DOS selects the cockpit models before selecting the
                  * overhead models. Repeat both passes on simulation updates. */
                 msim_camera_lods(&g_sim, &camera);
@@ -13792,12 +13795,20 @@ int main(int argc, char **argv)
                                              * colour (0xe) while the player's autopilot (controller +0xbc) is 1 or 2; DOSBox
                                              * YELLSCN1 a: caps 177-240 x 732-742 at 1024x768, gone once a turn cancels it */
                 { HUD_SIDE(-1); hud_text(g_hud, 110.0f, 456.0f, "AUTOPILOT", green); HUD_SIDE(0); }   /* bottom left: left-hand */
-            if (!hud_dead && g_masc && msim_dos_int) {   /* DOS MW2.EXE instrument 18 (0x321b0, slot 0xfe188): "MASC" (0x90cc0) in
+            if (!hud_dead && g_masc && g_tex_kind == 3) {   /* DOS MW2.EXE instrument 18 (0x321b0, slot 0xfe188): "MASC" (0x90cc0) in
                                                            * the HUD font's colour while MASC is engaged (0x961f8), at its window's
                                                            * corner - (250,188)-(273,199) in table 0x968e0, text point (0, 0) - left
                                                            * of the kph readout (the GBL port's DOSBox check; MW2.EXE the same) */
                 const hud_win msw = hud_window(250, 188, 273, 199, 0, 0);
                 HUD_SIDE(1); hud_text(g_hud, (float)msw.x0 * msw.ux, (float)msw.y0 * msw.uy, "MASC", green); HUD_SIDE(0);
+            }
+            if (!hud_dead && g_tex_kind != 3 && combat_has_masc(pu)) {
+                const hud_win msw = hud_window(250, 188, 273, 199, 0, 0);
+                const char *status = g_masc ? "MASC ON" : "MASC OFF";
+                HUD_SIDE(1);
+                hud_text(g_hud, (float)msw.x1 * msw.ux - hud_text_width(g_hud, status),
+                         (float)msw.y0 * msw.uy, status, green);
+                HUD_SIDE(0);
             }
             if (!hud_dead) {   /* the instruments (dark while shut down) */
             /* tall bar, right edge of CPIT rect 1 (engine 0x1001c5b0, geometry 0x1001c250): the THROTTLE SETTING, its

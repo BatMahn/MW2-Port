@@ -6739,13 +6739,13 @@ typedef struct cobj {
     int part, type, moving;
     float box[6], sph[4], lsph[4];
     int p0, np, root;
-    int unposed_first, unposed_count, lod_first, lod_count;
+    int unposed_first, unposed_count, lod_first, lod_count, lod_first_switch;
 } cobj_t;
 
 typedef struct scenery_faces { int first, count, distance; } scenery_faces;
 typedef struct scenery_state {
     int32_t centre[3], radius;
-    int model, in_range;
+    int model, draw_model, in_range;
 } scenery_state;
 
 /* the engine's face normal through three model vertices (0x10030410): -((P2 - P1) x (P3 - P2)), normalised; returns the
@@ -7071,6 +7071,7 @@ static void clist_scenery_lods(terrain_t *t, const mech3d *w, cobj_t *c, const m
 
     c->lod_first = t->scenery_count;
     c->lod_count = count;
+    c->lod_first_switch = wtb_dos_lod_first_switch(&part->model);
     mech3d_part pose = *part;
     /* DOS transforms the model's integer bounding centre into world space
      * before the camera projects it. */
@@ -7234,7 +7235,7 @@ static int dos_scenery_visible(const int32_t point[3], int32_t radius, int32_t n
 }
 
 /* 0x3cda0 walks the thresholds in ascending order. Equality selects the new model. */
-static int dos_scenery_level(const scenery_faces *models, int count, int32_t depth, int32_t scale)
+static int dos_scenery_level(const scenery_faces *models, int count, int64_t depth, int32_t scale)
 {
     int first = 0, selected = -1;
     for (int i = 0; i < count; i++) {
@@ -7246,6 +7247,16 @@ static int dos_scenery_level(const scenery_faces *models, int count, int32_t dep
     }
     if (models[first].distance == 0 || selected < 0) return first;
     return selected;
+}
+
+static int64_t dos_scenery_draw_depth(int64_t depth, int first_switch, int32_t scale, int32_t floor)
+{
+    if (floor > 0 && first_switch > 0) {
+        const int64_t threshold = ((int64_t)first_switch * scale + 32768) >> 16;
+        /* Shift all visual thresholds by the same amount to retain the intermediate meshes. */
+        if (threshold < floor) return depth - (floor - threshold);
+    }
+    return depth;
 }
 
 int msim_dos_model_lod(const mech3d_part *part, const msim_camera *camera)
@@ -7261,8 +7272,12 @@ int msim_dos_model_lod(const mech3d_part *part, const msim_camera *camera)
     for (int i = 0; i < 3; i++)
         dot += (int64_t)axes.r[i * 3 + 2] *
                ((int32_t)centre[i] - (int32_t)lrintf(camera->eye[i]));
-    const int64_t depth = (dot + (1 << 28)) >> 29;
-    return wtb_dos_lod_index(&part->model, depth, (int32_t)(camera->lod_scale * 65536.0f));
+    int64_t depth = (dot + (1 << 28)) >> 29;
+    const int32_t scale = (int32_t)(camera->lod_scale * 65536.0f);
+    if (camera->scenery_detail_floor > 0)
+        depth = dos_scenery_draw_depth(depth, wtb_dos_lod_first_switch(&part->model), scale,
+                                       camera->scenery_detail_floor);
+    return wtb_dos_lod_index(&part->model, depth, scale);
 }
 
 static void dos_prepare_scenery(msim *s, const msim_camera *camera)
@@ -7301,7 +7316,12 @@ static void dos_prepare_scenery(msim *s, const msim_camera *camera)
             point[axis] = (int32_t)((dot + (1 << 28)) >> 29);
         }
         if (!dos_scenery_visible(point, radius, camera->near_clip, far, focal, normal)) continue;
-        state->model = 1 + dos_scenery_level(&t->scenery_faces[c->lod_first], c->lod_count, point[2], scale);
+        const scenery_faces *models = &t->scenery_faces[c->lod_first];
+        const int64_t draw_depth = dos_scenery_draw_depth(point[2], c->lod_first_switch, scale,
+                                                         camera->scenery_detail_floor);
+        state->model = 1 + dos_scenery_level(models, c->lod_count, point[2], scale);
+        state->draw_model = draw_depth == point[2] ? state->model :
+                            1 + dos_scenery_level(models, c->lod_count, draw_depth, scale);
     }
 }
 
@@ -7338,7 +7358,7 @@ int msim_scenery_draw_lods(const msim *s, mech3d *world, const msim_camera *came
     if (t->dos_scenery) {
         for (int i = 0; i < t->nco; i++) {
             const cobj_t *c = &t->co[i];
-            const int model = t->dos_scenery[c->part].model;
+            const int model = t->dos_scenery[c->part].draw_model;
             if (!c->lod_count || !model) continue;
             mech3d_part *p = &world->parts[c->part];
             if (model > p->model.object_count || p->dos_draw_object == model - 1) continue;
@@ -9291,6 +9311,7 @@ void msim_set_world(msim *s, const mech3d *world)
          * computed by the rebuild. A newly exposed wreck had no old bounds. */
         for (int part = 0; part < count; part++) {
             terrain->dos_scenery[part].model = previous->dos_scenery[part].model;
+            terrain->dos_scenery[part].draw_model = previous->dos_scenery[part].draw_model;
             terrain->dos_scenery[part].in_range = previous->dos_scenery[part].in_range;
         }
     }

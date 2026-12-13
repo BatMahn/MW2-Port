@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.65 (2026-12-12)
+
+- On modern builds, High Display Detail keeps DOS scenery at its most detailed level until at least 1 km. This moves Blade Splint's close-range transitions farther out and preserves later transitions, including Garstedt's mountain detail. Low Display Detail retains the original behavior. The change affects flight rendering and preserves the authored sight limit, collision meshes, and Satellite View.
+- Adding armor in the MechLab buys the next half-ton when available points run out. Armor and total weight update immediately. Saved variants retain the weight required for their fitted armor.
+- Non-DOS renderers show MASC ON or MASC OFF beside the speed instruments on ’Mechs equipped with MASC.
+- Includes the DOS keyboard steering, collision, cockpit announcement, and audio fixes from v2.64 and the Satellite View fixes from the preceding releases.
+- Build with development diagnostics disabled. Check the Windows executables and bundled SDL libraries for debug metadata and COFF symbols.
+
 ## v2.64 (2026-12-12)
 
 - Match DOS keyboard steering when simulation updates arrive at uneven intervals. The turn ramp uses the preceding update's duration, restoring the recorded player route and combat rolls in Golden Spade, Aquiline Fire, Sable Flame, and Umber Wall.
