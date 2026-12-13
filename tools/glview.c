@@ -9766,6 +9766,7 @@ int main(int argc, char **argv)
     g_tex_kind = ati;
     mech3d_dos_hips = ati == 3;   /* the DOS edition's unit placement */
 
+    mw2_sdl_release_logging();
     if (!SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); exit_code = 1; goto cleanup; }
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) fprintf(stderr, "audio unavailable: %s\n", SDL_GetError());
     {   /* MW2PORT.CFG (install dir): resolution desktop (native fullscreen, default) / window / WxH; aa samples; gpu.

@@ -149,7 +149,9 @@ bool MidiStreamParserImpl::processStatusByte(Bit8u &status) {
 		// First byte isn't status, try running status
 		if (runningStatus < 0x80) {
 			// No running status available yet
+#ifndef MW2_RELEASE
 			midiReporter.printDebug("processStatusByte: No valid running status yet, MIDI message ignored");
+#endif
 			return false;
 		}
 		status = runningStatus;
@@ -188,6 +190,7 @@ Bit32u MidiStreamParserImpl::parseShortMessageDataBytes(const Bit8u stream[], Bi
 			streamBuffer[streamBufferSize++] = dataByte;
 		} else if (dataByte < 0xF8) {
 			// Discard invalid bytes and start over
+#ifndef MW2_RELEASE
 			char s[128];
 #ifdef MT32EMU_WITH_STD_SNPRINTF
 			snprintf(
@@ -199,6 +202,7 @@ Bit32u MidiStreamParserImpl::parseShortMessageDataBytes(const Bit8u stream[], Bi
 				"parseShortMessageDataBytes: Invalid short message: status %02x, expected length %i, actual %i -> ignored", *streamBuffer, shortMessageLength, streamBufferSize
 			);
 			midiReporter.printDebug(s);
+#endif
 			streamBufferSize = 0; // Clear streamBuffer
 			return parsedLength;
 		} else {
@@ -238,7 +242,9 @@ Bit32u MidiStreamParserImpl::parseSysex(const Bit8u stream[], const Bit32u lengt
 				break;
 			}
 			// Illegal status byte in SysEx message, aborting
+#ifndef MW2_RELEASE
 			midiReporter.printDebug("parseSysex: SysEx message lacks end-of-sysex (0xf7), ignored");
+#endif
 			// Continue parsing from that point
 			return sysexLength - 1;
 		}
@@ -273,7 +279,9 @@ Bit32u MidiStreamParserImpl::parseSysexFragment(const Bit8u stream[], const Bit3
 		}
 		if (nextByte != 0xF7) {
 			// Illegal status byte in SysEx message, aborting
+#ifndef MW2_RELEASE
 			midiReporter.printDebug("parseSysexFragment: SysEx message lacks end-of-sysex (0xf7), ignored");
+#endif
 			// Clear streamBuffer and continue parsing from that point
 			streamBufferSize = 0;
 			--parsedLength;
@@ -287,7 +295,9 @@ Bit32u MidiStreamParserImpl::parseSysexFragment(const Bit8u stream[], const Bit3
 			break;
 		}
 		// Encountered streamBuffer overrun
+#ifndef MW2_RELEASE
 		midiReporter.printDebug("parseSysexFragment: streamBuffer overrun while receiving SysEx message, ignored. Max allowed size of fragmented SysEx is 32768 bytes.");
+#endif
 		streamBufferSize = 0; // Clear streamBuffer
 		break;
 	}

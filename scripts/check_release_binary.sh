@@ -26,4 +26,8 @@ for binary do
         printf '%s contains debug or sanitizer metadata:\n%s\n' "$binary" "$matches" >&2
         exit 1
     fi
+    if matches=$(printf '%s\n' "$contents" | grep -E 'Partial Usage:|^(processStatusByte|parseShortMessageDataBytes|parseSysex(Fragment)?|playSysexWithout(Framing|Header)):'); then
+        printf '%s contains MT-32 development diagnostics:\n%s\n' "$binary" "$matches" >&2
+        exit 1
+    fi
 done

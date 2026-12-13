@@ -426,4 +426,16 @@ MW2C SDL_JoystickID *SDL_GetJoysticks(int *count)
 static inline bool SDL_HideCursor(void) { return SDL_ShowCursor(SDL_DISABLE) >= 0; }
 
 #endif /* MW2_SDL2 */
+
+static inline void mw2_sdl_release_logging(void)
+{
+#if defined(MW2_RELEASE) && defined(_WIN32)
+#ifdef MW2_SDL2
+    SDL_LogSetAllPriority(SDL_LOG_PRIORITY_WARN);
+#else
+    SDL_SetLogPriorities(SDL_LOG_PRIORITY_WARN);
+#endif
+#endif
+}
+
 #endif

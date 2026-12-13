@@ -162,6 +162,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y g++-mingw-w64-x86-64 pkg-config zip
           curl -sSfL -o sdl3.tar.gz https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VERSION}/SDL3-devel-${SDL3_VERSION}-mingw.tar.gz
+          echo "049b9dd711e3fb3f8d84feb998dfec54a75e17cf539c4a80ff4d058d839771cf  sdl3.tar.gz" | sha256sum --check --strict
           tar xzf sdl3.tar.gz
           echo "SDL=$PWD/SDL3-${SDL3_VERSION}/x86_64-w64-mingw32" >> $GITHUB_ENV
 
@@ -204,6 +205,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y g++-mingw-w64-i686 pkg-config zip
           curl -sSfL -o sdl2.tar.gz https://github.com/libsdl-org/SDL/releases/download/release-${SDL2_VERSION}/SDL2-devel-${SDL2_VERSION}-mingw.tar.gz
+          echo "83a5d74012311edc3c0d40ea6faecbe57ad692aa033fa5dc273cc937e3938ff2  sdl2.tar.gz" | sha256sum --check --strict
           tar xzf sdl2.tar.gz
           echo "SDL2_PREFIX=$PWD/SDL2-${SDL2_VERSION}/i686-w64-mingw32" >> $GITHUB_ENV
 

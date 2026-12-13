@@ -252,14 +252,22 @@ private:
 	void reset();
 	void dispose();
 
+#ifdef MW2_RELEASE
+	void printPartialUsage(Bit32u = 0) {}
+#else
 	void printPartialUsage(Bit32u sampleOffset = 0);
+#endif
 
 	void rhythmNotePlayed() const;
 	void voicePartStateChanged(Bit8u partNum, bool activated) const;
 	void newTimbreSet(Bit8u partNum) const;
 	const char *getSoundGroupName(const Part *part) const;
 	const char *getSoundGroupName(Bit8u timbreGroup, Bit8u timbreNumber) const;
+#ifdef MW2_RELEASE
+	void printDebug(const char *, ...) {}
+#else
 	void printDebug(const char *fmt, ...);
+#endif
 
 	// partNum should be 0..7 for Part 1..8, or 8 for Rhythm
 	const Part *getPart(Bit8u partNum) const;

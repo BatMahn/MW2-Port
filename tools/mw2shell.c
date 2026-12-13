@@ -6822,6 +6822,7 @@ int main(int argc, char **argv)
         printf("%d designs, %d over their tonnage\n", cnt, over);
         return over != 0;
     }
+    mw2_sdl_release_logging();
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) && !SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
     g_sfx = sfx_create(NULL, 0);
     {

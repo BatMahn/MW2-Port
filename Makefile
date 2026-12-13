@@ -170,7 +170,7 @@ glshot: tools/glshot.c $(GL3D_SRC) $(HDRS)
 CXX ?= c++
 MT32_SRC = $(wildcard third_party/mt32emu/*.cpp) $(wildcard third_party/mt32emu/sha1/*.cpp) third_party/mt32emu/c_interface/c_interface.cpp third_party/mt32emu/srchelper/InternalResampler.cpp $(wildcard third_party/mt32emu/srchelper/srctools/src/*.cpp)
 MT32_OBJ = $(patsubst third_party/mt32emu/%.cpp,build/mt32emu/%.o,$(MT32_SRC))
-build/mt32emu/%.o: third_party/mt32emu/%.cpp build/.mw2-build-mode
+build/mt32emu/%.o: third_party/mt32emu/%.cpp third_party/mt32emu/Synth.h build/.mw2-build-mode
 	@mkdir -p $(dir $@)
 	$(CXX) -O2 -w $(LEGACY_FLAGS) $(RELEASE_DEFS) -DMT32EMU_WITH_INTERNAL_RESAMPLER=1 -Ithird_party/mt32emu -c $< -o $@
 build/libmt32emu.a: $(MT32_OBJ)

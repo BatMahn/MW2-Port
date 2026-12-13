@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.66 (2026-12-13)
+
+- Compile the remaining MT-32 debug traces out of release builds. Windows release builds limit SDL diagnostic output to warnings and errors.
+- Verify the Windows SDL downloads against the upstream SHA-256 digests before building. Check the packaged executables for development diagnostics and check all Windows binaries for debug metadata and symbol tables.
+
 ## v2.65 (2026-12-12)
 
 - On modern builds, High Display Detail keeps DOS scenery at its most detailed level until at least 1 km. This moves Blade Splint's close-range transitions farther out and preserves later transitions, including Garstedt's mountain detail. Low Display Detail retains the original behavior. The change affects flight rendering and preserves the authored sight limit, collision meshes, and Satellite View.

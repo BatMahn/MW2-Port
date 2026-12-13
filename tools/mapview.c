@@ -1024,6 +1024,7 @@ int main(int argc, char **argv)
         size_t l = strlen(argv[i]);
         if (l == 8 && strcasecmp(argv[i] + 4, "SCN1") == 0) want = argv[i]; else hint = argv[i];
     }
+    mw2_sdl_release_logging();
     if (!SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
     base = SDL_GetBasePath();
     portcfg_defaults(&cfg);

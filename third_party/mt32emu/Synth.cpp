@@ -440,6 +440,7 @@ const char *Synth::getSoundGroupName(Bit8u timbreGroup, Bit8u timbreNumber) cons
 	}
 }
 
+#ifndef MW2_RELEASE
 #define MT32EMU_PRINT_DEBUG \
 	va_list ap; \
 	va_start(ap, fmt); \
@@ -458,6 +459,7 @@ void Synth::printDebug(const char *fmt, ...) {
 #endif
 	MT32EMU_PRINT_DEBUG
 }
+#endif
 
 #undef MT32EMU_PRINT_DEBUG
 
@@ -2709,6 +2711,7 @@ void RendererImpl<Sample>::produceStreams(const DACOutputStreams<Sample> &stream
 	updateDisplayState();
 }
 
+#ifndef MW2_RELEASE
 void Synth::printPartialUsage(Bit32u sampleOffset) {
 	unsigned int partialUsage[9];
 	partialManager->getPerPartPartialUsage(partialUsage);
@@ -2718,6 +2721,7 @@ void Synth::printPartialUsage(Bit32u sampleOffset) {
 		printDebug("Partial Usage: 1:%02d 2:%02d 3:%02d 4:%02d 5:%02d 6:%02d 7:%02d 8:%02d R: %02d  TOTAL: %02d", partialUsage[0], partialUsage[1], partialUsage[2], partialUsage[3], partialUsage[4], partialUsage[5], partialUsage[6], partialUsage[7], partialUsage[8], getPartialCount() - partialManager->getFreePartialCount());
 	}
 }
+#endif
 
 bool Synth::hasActivePartials() const {
 	if (!opened) {
