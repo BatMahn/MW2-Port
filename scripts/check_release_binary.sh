@@ -30,4 +30,12 @@ for binary do
         printf '%s contains MT-32 development diagnostics:\n%s\n' "$binary" "$matches" >&2
         exit 1
     fi
+    case "$binary" in
+        */mw2.exe|mw2.exe)
+            if matches=$(printf '%s\n' "$contents" | grep -E '^\[(WASAPI|WinMM)\]'); then
+                printf '%s contains unused miniaudio device diagnostics:\n%s\n' "$binary" "$matches" >&2
+                exit 1
+            fi
+            ;;
+    esac
 done

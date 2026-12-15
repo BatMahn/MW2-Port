@@ -142,6 +142,17 @@ build/miniaudio.o: third_party/miniaudio.c third_party/miniaudio.h build/.mw2-bu
 	@mkdir -p build
 	$(CC) -O2 -w $(LEGACY_FLAGS) $(RELEASE_DEFS) -c $< -o $@
 
+# The Windows game plays CD tracks through SDL. Keep the decoder and leave
+# miniaudio's separate device backends and diagnostics to the standalone tools.
+MW2_AUDIO_OBJ = build/miniaudio.o
+ifeq ($(WINDOWS)$(MW2_RELEASE),11)
+MW2_AUDIO_OBJ = build/miniaudio_decode.o
+MW2_AUDIO_DEFS = -DMA_NO_DEVICE_IO -DMA_NO_ENGINE -DMA_NO_RESOURCE_MANAGER -DMA_NO_NODE_GRAPH -DMW2_CD_SDL_DEVICE
+endif
+build/miniaudio_decode.o: third_party/miniaudio.c third_party/miniaudio.h Makefile
+	@mkdir -p build
+	$(CC) -O2 -w $(LEGACY_FLAGS) $(RELEASE_DEFS) $(MW2_AUDIO_DEFS) -c $< -o $@
+
 xmiplay: tools/xmiplay.c src/gusmid.c src/shelldb.c src/gusmid.h src/shelldb.h
 	$(CC) $(CFLAGS) -Isrc $(filter %.c,$^) -o $@ -lm
 
@@ -186,12 +197,12 @@ build/libnsc55.a: $(NSC55_OBJ)
 	$(AR) rcs $@ $^
 
 # mw2: one executable - the shell, and with --sim the simulation (glview built in, its main renamed)
-mw2: $(WINRES) build/libmt32emu.a $(SC55_LIB) $(SC55_SRC) src/mt32mid.c tools/mw2shell.c tools/glview.c src/gusmid.c src/shelldb.c src/smk.c src/vidfx.c src/lance.c src/ttext.c src/cockpitcfg.c src/sfx.c src/portcfg.c src/cdaudio.c src/cddrive.c build/miniaudio.o $(GL3D_SRC) $(WINSRC) $(HDRS)
+mw2: $(WINRES) build/libmt32emu.a $(SC55_LIB) $(SC55_SRC) src/mt32mid.c tools/mw2shell.c tools/glview.c src/gusmid.c src/shelldb.c src/smk.c src/vidfx.c src/lance.c src/ttext.c src/cockpitcfg.c src/sfx.c src/portcfg.c src/cdaudio.c src/cddrive.c $(MW2_AUDIO_OBJ) $(GL3D_SRC) $(WINSRC) $(HDRS)
 	$(SDL3_CHECK)
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc -Ithird_party $(SDL3_CFLAGS) -DSDL_MAIN_HANDLED -c tools/glview.c -Dmain=glview_main -o build/glview_sim.o
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc -Ithird_party -Ithird_party/mt32emu -DMW2_ONE_BINARY -c tools/mw2shell.c $(SDL3_CFLAGS) -o build/mw2shell_one.o
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc -Ithird_party/mt32emu -c src/mt32mid.c -o build/mt32mid.o
-	$(CC) $(CFLAGS) -Wno-conversion -Isrc -Ithird_party $(SDL3_CFLAGS) build/mw2shell_one.o build/glview_sim.o build/mt32mid.o $(sort $(filter-out src/mt32mid.c,$(filter src/%.c,$^))) build/miniaudio.o build/libmt32emu.a $(SC55_LIB) $(WINRES) $(WINSTRIP) $(RELEASE_STRIP) -o $@ $(SDL3_LIBS) $(RB_LIBS) -lm -lpthread $(DLLIB) $(CXXLIB) $(WINLIBS)
+	$(CC) $(CFLAGS) $(MW2_AUDIO_DEFS) -Wno-conversion -Isrc -Ithird_party $(SDL3_CFLAGS) build/mw2shell_one.o build/glview_sim.o build/mt32mid.o $(sort $(filter-out src/mt32mid.c,$(filter src/%.c,$^))) $(MW2_AUDIO_OBJ) build/libmt32emu.a $(SC55_LIB) $(WINRES) $(WINSTRIP) $(RELEASE_STRIP) -o $@ $(SDL3_LIBS) $(RB_LIBS) -lm -lpthread $(DLLIB) $(CXXLIB) $(WINLIBS)
 
 mw2shell: build/libmt32emu.a $(SC55_LIB) $(SC55_SRC) src/mt32mid.c tools/mw2shell.c src/sfx.c src/gusmid.c src/shelldb.c src/smk.c src/vidfx.c src/lance.c src/mek.c src/prj.c src/portcfg.c src/ttext.c src/datapath.c src/shp.c src/cockpitcfg.c src/bwd.c
 	$(SDL3_CHECK)

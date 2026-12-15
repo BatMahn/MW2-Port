@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.67 (2026-12-14)
+
+- The Windows x64 and 32-bit Legacy releases use miniaudio for file decoding only. This removes its unused WASAPI and WinMM device backends and their diagnostic messages from `mw2.exe`. SDL still handles CD music playback.
+- The Windows release audit now rejects `mw2.exe` if those device diagnostics are present. Both packages still check for debug metadata and COFF symbols, and the 32-bit package checks its imports for Windows XP compatibility.
+
 ## v2.66 (2026-12-13)
 
 - Compile the remaining MT-32 debug traces out of release builds. Windows release builds limit SDL diagnostic output to warnings and errors.

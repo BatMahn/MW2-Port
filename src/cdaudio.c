@@ -3,10 +3,12 @@
 #include "development.h"
 
 #include "../third_party/miniaudio.h"
+#if defined(MW2_CLASSIC_MAC) || defined(MW2_CD_SDL_DEVICE)
+#include "sdlcompat.h"
+#endif
 #ifdef MW2_CLASSIC_MAC
 /* classic Mac OS / Carbon: miniaudio decodes only (MA_NO_DEVICE_IO, MA_NO_THREADING); the music plays through the
  * SDL subset's stream, whose callback runs on the main thread with the rest of the game - no lock needed */
-#include <SDL3/SDL.h>
 typedef int cd_lock;
 #define ma_mutex cd_lock
 #define ma_mutex_init(m) (*(m) = 0, MA_SUCCESS)
@@ -63,7 +65,7 @@ struct cdaudio {
     int        decoder_track;              /* track the decoder has open, 0 = none */
     uint64_t   decoder_frame;              /* decoder read position within that track */
 
-#ifdef MW2_CLASSIC_MAC
+#if defined(MW2_CLASSIC_MAC) || defined(MW2_CD_SDL_DEVICE)
     SDL_AudioStream *stream;
 #else
     ma_device  device;
@@ -793,7 +795,7 @@ size_t cdaudio_render(cdaudio *cd, float *out, size_t frames)
     return done;
 }
 
-#ifdef MW2_CLASSIC_MAC
+#if defined(MW2_CLASSIC_MAC) || defined(MW2_CD_SDL_DEVICE)
 static void SDLCALL stream_callback(void *user, SDL_AudioStream *stream, int additional, int total)
 {
     float buf[1024 * 2];
