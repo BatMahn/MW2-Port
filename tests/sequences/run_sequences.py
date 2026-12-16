@@ -5714,6 +5714,30 @@ def dos_satellite_native_hull_edges(c):
 
 
 @sequence
+def dos_satellite_native_vehicle_motion(c):
+    """Even a 640 × 480 native window draws full vehicles between DOS updates."""
+    import numpy as np
+    from PIL import Image
+
+    shots = [((frame + .2) / 144, str(frame)) for frame in range(180, 204)]
+    run = c.run(secs=1.5, throttle=0, nostart=True, dos_look=True, mission='UMBESCN1',
+                size='640x480', shots=shots,
+                env={'MW2_TEST_FPS': 144, 'MW2_RADARMODE': 2, 'MW2_SAT_ZOOM': 3,
+                     'MW2_TEST_AIM': '5,1500,0', 'MW2_TEST_STRAFE': '5,1000,0.4,1.5',
+                     'SDL_AUDIODRIVER': 'none'})
+    outlines = []
+    for _, label in shots:
+        with Image.open(run.shots[label]) as image:
+            pixels = np.asarray(image.crop((195, 130, 476, 335)))
+        red, green, blue = np.moveaxis(pixels, -1, 0)
+        outlines.append((red >= 120) & (green < 24) & (blue < 24))
+    changes = sum((a != b).any() for a, b in zip(outlines, outlines[1:]))
+    c(min(mask.sum() for mask in outlines) > 600 and changes >= 17,
+      'the gunship keeps the detailed outline and moves between updates',
+      f'{outlines[-1].sum()} outline pixels, {changes} changed frames')
+
+
+@sequence
 def dos_satellite_radar_damage(c):
     """Radar damage can interrupt Satellite View independently of target display static."""
     from PIL import Image
@@ -5723,8 +5747,11 @@ def dos_satellite_radar_damage(c):
     run = c.run(secs=18.1, mission='YELLSCN1', dos_look=True, mech='jenner/jnr00std',
                 size='640x480', throttle=0, nostart=True, shots=shots,
                 keys=[(0.5, 'f3'), (1.0, 'shift+x')],
-                env={'MW2_TEST_DISPLAY': '1.5:13:3,3.0:0:1', 'MW2_TEST_PASSIVE': '1',
+                env={'MW2_TEST_DISPLAY': '1.5:13:3', 'MW2_TEST_PHIT': '3:2:11:4',
                      'MW2_CLAN': '0', 'SDL_AUDIODRIVER': 'none'})
+    damaged = run.at(4.0)
+    c(damaged['gone'] & 2 and int(damaged['lvl'].split(',')[0]) > 0,
+      "damage destroys the Jenner's left torso and hits the radar", str((damaged['gone'], damaged['lvl'])))
     with Image.open(run.shots['target_damage']) as image:
         normal = image.getpixel((48, 180))
     c(max(normal) > 40, 'target display damage leaves the radar picture full size', str(normal))
@@ -6831,6 +6858,61 @@ def airborne_press_face_drops(c):
       str([(s['t'], s['y']) for s in falling[:8]]))
 
 
+
+
+@sequence
+def dos_warhawk_torso_reversal(c):
+    """The stock Warhawk follows the captured DOS servo and motor at two game cadences."""
+    from bisect import bisect_left
+
+    cases = (
+        (6, 2196, 2520, ((2250, -80.3767), (2310, -53.2924), (2400, 23.9014), (2520, 87.9438))),
+        (14, 2212, 2632, ((2240, -87.3056), (2310, -74.6358), (2548, 54.2473), (2632, 87.9528))),
+    )
+    for step, first, last, samples in cases:
+        ticks = list(range(168, 2820, step))
+        def after_key(tick):
+            i = bisect_left(ticks, tick)
+            return (ticks[i] + ticks[i + 1]) / 364.0
+        r = c.run('_%d' % step, secs=ticks[-1] / 182, throttle=0, mech='warhawk/whk00std',
+                  mission='TNJ1SCN1', dos_look=True, files=full_effects_cfg(),
+                  hold=[(after_key(1440), after_key(1950), 'comma'),
+                        (after_key(2166), after_key(2700), 'period')],
+                  env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, ticks)), 'MW2_SINK_TRACE': '1',
+                       'MW2_SFX_LOG': '1', 'MW2_SFX_SIMCLOCK': '1', 'MW2_CLAN': '1'})
+        pose = {round(float(t) * 182): float(a)
+                for t, a in re.findall(r'^SINK t=([.\d]+).*? twist=([-.\d]+)', r.out, re.M)}
+        motors = [round(float(t) * 182) for t in re.findall(r'^SFXLOG ([.\d]+) snd 316 vol', r.out, re.M)
+                  if round(float(t) * 182) > 2166]
+        c(all(t in pose and abs(pose[t] - a) <= 0.01 for t, a in samples),
+          f'{step} ticks per update: torso crosses the original angles',
+          str([(t, pose.get(t), a) for t, a in samples]))
+        c(motors == list(range(first, last + 1, step)),
+          f'{step} ticks per update: motor requests start and end on the same DOS ticks', str(motors))
+
+
+@sequence
+def dos_cockpit_turns_between_updates(c):
+    """At 144 Hz steering and torso input move the world between DOS updates."""
+    from PIL import Image
+
+    fps = 144
+    for key in ('right', 'period'):
+        shots = [((frame + .2) / fps, str(frame)) for frame in range(460, 483)]
+        r = c.run('_' + key, secs=3.5, throttle=0, nostart=True, dos_look=True,
+                  mission='BLONSCN1', mech='warhawk/whk00std', size='480x360',
+                  hold=[(2.7, 3.5, key)], shots=shots, dump='/0.00694',
+                  env={'MW2_TEST_FPS': str(fps), 'MW2_TEST_SKY_STILL': '1',
+                       'MW2_TEST_PASSIVE': '1', 'SDL_AUDIODRIVER': 'none'})
+        frames = []
+        for _, label in shots:
+            with Image.open(r.shots[label]) as image:
+                frames.append(image.crop((131, 105, 341, 150)).tobytes())
+        changes = sum(a != b for a, b in zip(frames, frames[1:]))
+        updates = {state['now'] for state in r.states if shots[0][0] <= state['t'] <= shots[-1][0]}
+        c(len(updates) <= 7 and changes >= 15,
+          f'{key} moves the cockpit scenery between simulation updates',
+          f'{changes} changed frames across {len(updates)} simulation poses')
 
 
 @sequence
@@ -11713,12 +11795,11 @@ def dos_iron_piston_boundary_dither(c):
                 keys=[(980 / 182, '5')], hold=[(2044 / 182, 2170 / 182, 'kp7')],
                 env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_RENDER': '640x480',
                      'MW2_CLAN': '1', 'SDL_AUDIODRIVER': 'none'})
-    if 'gpu: OpenGL' in run.out:
-        width, _, pixels = ppm(run.shots['wall'])
-        for x, y, shade in ((94, 225, 16), (95, 225, 0), (105, 228, 16), (104, 228, 0)):
-            offset = (y * width + x) * 3
-            sample = tuple(pixels[offset:offset + 3])
-            c(sample == (shade,) * 3, f'Iron Piston matches the DOS dither phase at ({x}, {y})', str(sample))
+    width, _, pixels = ppm(run.shots['wall'])
+    for x, y, shade in ((94, 225, 16), (95, 225, 0), (105, 228, 16), (104, 228, 0)):
+        offset = (y * width + x) * 3
+        sample = tuple(pixels[offset:offset + 3])
+        c(sample == (shade,) * 3, f'Iron Piston matches the DOS dither phase at ({x}, {y})', str(sample))
 
 
 @sequence

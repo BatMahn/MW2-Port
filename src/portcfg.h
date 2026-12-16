@@ -80,7 +80,7 @@ typedef struct {
     int vsync;
     int render_w, render_h;   /* 0 = native */
     int render_full_native;   /* native with exact DOS Gouraud spans */
-    float speed;              /* game speed: 1.0 = real time (speed= in the file; default 0.85) */
+    float speed;              /* 1.0 = real time; zero selects the simulation default */
     char game[PORTCFG_PATH], install[PORTCFG_PATH], cd[PORTCFG_PATH], music[PORTCFG_PATH], ultrasnd[PORTCFG_PATH], mt32[PORTCFG_PATH];
     char sc55[PORTCFG_PATH];         /* the Roland SC-55 ROM dumps (the game folder's sc55/) */
     int  menu_music;          /* menu_music=: PORTCFG_MM_* (the menu music's device; auto by default) */

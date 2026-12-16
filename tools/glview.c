@@ -4095,7 +4095,7 @@ static void sat_draw(int w, int h, int radar_layout, int readouts, float blend, 
     const int fixed_size = dos && g_render_w == w && g_render_h == h;
     int native_hulls = 0;
 #if !defined(MW2_CLASSIC_MAC) && !defined(MW2_SDL2)
-    native_hulls = pad && !g_render_w && g_lodq == 1 && w > 640 && h > 480;
+    native_hulls = pad && !g_render_w && g_lodq == 1;
 #endif
     const int view_width = fixed_size ? w : 640, view_height = fixed_size ? h : 480;
     const int scale = (int)range / view_width;
@@ -9809,6 +9809,7 @@ int main(int argc, char **argv)
     glr_view v;
     int ati, mi = 0, ni = 0, camo = 0, clan = 0, running = 1, dragging = 0, msaa = 1, w, h, exit_code = 0;
     glr_dos_gouraud dos_gouraud;
+    float configured_speed;
     const char *rec = argc > 4 ? argv[4] : MECHS[0], *mission = argc > 5 ? argv[5] : MISSIONS[0];
 
 #ifdef MW2_CLASSIC_MAC
@@ -9834,6 +9835,12 @@ int main(int argc, char **argv)
         const char *drv = SDL_GetCurrentVideoDriver();
         int test = mw2_development_env("MW2_SIZE") || (drv && strcmp(drv, "offscreen") == 0) || mw2_development_env("MW2_AUTOPILOT");
         portcfg_load(getenv("MW2_INSTALL_DIR"), &pc);
+        configured_speed = pc.speed;
+        const char *speed_override = mw2_development_env("MW2_SPEED");
+        if (speed_override) {
+            const float speed = (float)atof(speed_override);
+            configured_speed = speed >= 0.5f && speed <= 1.5f ? speed : 1.0f;
+        }
         if (mw2_development_env("MW2_SIZE")) sscanf(mw2_development_env("MW2_SIZE"), "%dx%d", &ww, &wh);   /* e.g. 1024x768 to compare with DOS */
         if (!test) {
             const SDL_DisplayMode *dm = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
@@ -10104,12 +10111,18 @@ int main(int argc, char **argv)
     Uint64 drop_fade_t0 = 0;
     int drop_fading = 0, drop_music_started = 0;
     float sat_blend = -1.0f;
+    struct {
+        int valid;
+        int32_t time;
+        float previous[2], current[2];
+    } cockpit_pose = {0};
 #ifndef MW2_RB_GL12
     int modern_single_sample = 0;
 #endif
     while (running) {
         SDL_Event e;
         int reload = 0;
+        float cockpit_draw_offset[2] = {0};
         int exit_probe_single_sample = 0;
         const int32_t frame_start = g_sim.now;
         perf_frame_start();
@@ -10586,16 +10599,10 @@ int main(int argc, char **argv)
             Uint64 now = SDL_GetTicks();
             float dt = aprev ? (float)(now - aprev) / 1000.0f : 0;
             if (g_auto_on) dt = g_auto_dt;
-            else {   /* the game speed (mw2port.cfg speed=, default 0.85): the original ran slower than real time on its
-                      * period hardware (a Pentium MMX), and the port's pace felt quick */
-                static float speed = -1;
-                if (speed < 0) {
-                    portcfg pc;
-                    portcfg_load(NULL, &pc);
-                    speed = mw2_development_env("MW2_SPEED") ? (float)atof(mw2_development_env("MW2_SPEED")) : pc.speed;
-                    if (speed < 0.5f || speed > 1.5f) speed = 1.0f;
-                }
-                dt *= speed;
+            else {
+                /* DOS's 182 Hz clock advances in real time. Keep the port's historical
+                 * pace for other simulations and honor explicit speed settings. */
+                dt *= configured_speed > 0.0f ? configured_speed : msim_dos_int ? 1.0f : 0.85f;
             }
             if (g_world && g_sim_ok) dt *= g_time_expand * g_time_compress;   /* the cheats' time expansion / compression (0x1000c337 / 0x1000c36f) */
             if (g_auto_on && mw2_development_env("MW2_TEST_HITCH")) {   /* TEST ONLY: "every_s,ms[,jitter_ms]" - one long frame of ms every
@@ -10632,16 +10639,19 @@ int main(int argc, char **argv)
             float view_dt = dt;
             if (!msim_dos_int || !g_sim_ok || reload) dos_pending = 0.0f;
             if (reload || !g_satmap || !msim_dos_int || !g_sim_ok) sat_blend = -1.0f;
+            float dos_draw_blend = -1.0f;
+            const float dos_step = 1.0f / 30.0f;
             if (msim_dos_int && g_sim_ok && dt > 0.0f) {
                 /* DOS rounds movement to centimetres on each game update. At high display refresh rates,
                  * use the same 30 Hz update interval for both members of a contact. */
-                const float step = 1.0f / 30.0f;
                 dos_pending += dt;
-                if (dt >= step) dt = dos_pending;
-                else dt = dos_pending + 1e-6f >= step ? step : 0.0f;
+                if (dt >= dos_step) dt = dos_pending;
+                else dt = dos_pending + 1e-6f >= dos_step ? dos_step : 0.0f;
                 dos_pending -= dt;
-                if (g_satmap && !test_frame_ticks && (!g_auto_on || g_auto_dt < step))
-                    sat_blend = view_dt < step ? fminf(1.0f, fmaxf(0.0f, dos_pending / step)) : 1.0f;
+            }
+            if (msim_dos_int && g_sim_ok && !test_frame_ticks && (!g_auto_on || g_auto_dt < dos_step)) {
+                dos_draw_blend = view_dt < dos_step ? fminf(1.0f, fmaxf(0.0f, dos_pending / dos_step)) : 1.0f;
+                if (g_satmap) sat_blend = dos_draw_blend;
             }
             int32_t frame_ms = g_sim_ok && ((g_pl_ok && g_pilot) || g_patrol) ? sim_ms(dt) : 0;
             if (test_frame_ticks && g_sim_ok) {
@@ -11863,6 +11873,30 @@ int main(int argc, char **argv)
                 g_sim.player_external = g_camode != 0 && !mw2_development_env("MW2_HULL_FULL");
                 g_sim.player_cockpit = g_camode == 0 && !mw2_development_env("MW2_HULL_FULL");
             }
+            if (msim_dos_int && g_pl_ok && g_pilot && VIEW_IN_COCKPIT && !g_satmap &&
+                !mw2_development_env("MW2_TEST_SCENE_CAMERA")) {
+                /* Interpolate only steering and torso aim in the displayed camera. Head look
+                 * has its own display-rate control, and aiming and collision use the real pose. */
+                const float pose[2] = {g_pl.heading + g_pl.twist, 0.5f * g_pitch};
+                const int32_t elapsed = g_sim.now - cockpit_pose.time;
+                if (!cockpit_pose.valid || reload || elapsed < 0 || elapsed > 50 ||
+                    (dos_draw_blend < 0.0f && elapsed > 0)) {
+                    memcpy(cockpit_pose.previous, pose, sizeof pose);
+                    memcpy(cockpit_pose.current, pose, sizeof pose);
+                } else if (elapsed > 0) {
+                    memcpy(cockpit_pose.previous, cockpit_pose.current, sizeof pose);
+                    memcpy(cockpit_pose.current, pose, sizeof pose);
+                }
+                cockpit_pose.valid = 1;
+                cockpit_pose.time = g_sim.now;
+                if (dos_draw_blend >= 0.0f) {
+                    float yaw = cockpit_pose.previous[0] - pose[0];
+                    if (yaw > 180.0f) yaw -= 360.0f;
+                    if (yaw < -180.0f) yaw += 360.0f;
+                    cockpit_draw_offset[0] = yaw * (1.0f - dos_draw_blend);
+                    cockpit_draw_offset[1] = (cockpit_pose.previous[1] - pose[1]) * (1.0f - dos_draw_blend);
+                }
+            } else cockpit_pose.valid = 0;
             all.parts = NULL;
             g_pit_first = -1;
             if (g_sim_ok) {   /* leave destroyed pieces out; add the player's mech (not in the cockpit) */
@@ -12211,6 +12245,24 @@ int main(int argc, char **argv)
                     int q;
                     const unsigned fly = mech3d_fly_mask(g_sim.player_unit.loc_gone);
                     if (g_plpit_ok && g_cockpit_frame == 0) {
+                        const int interpolate = cockpit_draw_offset[0] != 0.0f || cockpit_draw_offset[1] != 0.0f;
+                        dos_matrix cockpit_draw_rotation;
+                        int32_t eye[3];
+                        if (interpolate) {
+                            dos_matrix inverse = dos_matrix_rotation((int32_t)lrintf(-v.look_pitch * 65536.0f),
+                                                                      (int32_t)lrintf(v.look_yaw * 65536.0f), 0);
+                            const dos_matrix draw = dos_matrix_rotation(
+                                (int32_t)lrintf(-(v.look_pitch + cockpit_draw_offset[1]) * 65536.0f),
+                                (int32_t)lrintf((v.look_yaw + cockpit_draw_offset[0]) * 65536.0f), 0);
+                            for (int a = 0; a < 3; a++)
+                                for (int b = 0; b < a; b++) {
+                                    int32_t element = inverse.r[a * 3 + b];
+                                    inverse.r[a * 3 + b] = inverse.r[b * 3 + a];
+                                    inverse.r[b * 3 + a] = element;
+                                }
+                            cockpit_draw_rotation = dos_matrix_compose(&draw, &inverse);
+                            for (int a = 0; a < 3; a++) eye[a] = (int32_t)lrintf(v.eye[a]);
+                        }
                         /* back faces culled by vertex winding, as the hardware draws any object (the same test as the
                          * DOS reference fit, 0.60 overlap: the polygon's plane offset from the eye negative): per frame,
                          * since the arms and legs move about the eye */
@@ -12253,6 +12305,16 @@ int main(int argc, char **argv)
                             cul[q].polys = cpoly[q];
                             cul[q].poly_count = n;
                             pp = *src;
+                            if (interpolate && pp.has_dos_rot) {
+                                /* Rotate the cockpit about the eye with the presented view. */
+                                dos_matrix part;
+                                memcpy(part.r, pp.dos_rot, sizeof part.r);
+                                for (int a = 0; a < 3; a++) part.p[a] = pp.pos[a] - eye[a];
+                                part = dos_matrix_compose(&cockpit_draw_rotation, &part);
+                                memcpy(pp.dos_rot, part.r, sizeof part.r);
+                                for (int a = 0; a < 9; a++) pp.rot[a] = (float)part.r[a] / 536870912.0f;
+                                for (int a = 0; a < 3; a++) pp.pos[a] = part.p[a] + eye[a];
+                            }
                             pp.model.extended = visual->extended;
                             pp.model.objects = &cul[q];
                             pp.model.object_count = 1;
@@ -12821,6 +12883,8 @@ int main(int argc, char **argv)
         if (g_world && !(msim_dos_int && g_sim_ok && g_pl_ok && g_pilot))
             v.vfov = g_cockpit ? 2.0f * atanf(tanf(73.74f * 3.14159265f / 360.0f) / g_zoom) * 180.0f / 3.14159265f : 40.0f;
         if (!msim_dos_int && g_world && g_sim_ok && g_pl_ok && g_pilot) camera_modes(&v);
+        v.look_yaw += cockpit_draw_offset[0];
+        v.look_pitch += cockpit_draw_offset[1];
         const char *test_camera = mw2_development_env("MW2_TEST_SCENE_CAMERA");
         if (test_camera && sscanf(test_camera, "%f,%f,%f,%f,%f", &v.eye[0], &v.eye[1], &v.eye[2],
                                   &v.look_yaw, &v.look_pitch) == 5) v.free_cam = 1;

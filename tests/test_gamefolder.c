@@ -147,6 +147,18 @@ int main(int argc, char **argv)
               "Modern forces the original texture set");
     }
 
+    {
+        portcfg saved, loaded;
+        snprintf(b, sizeof b, "%s/speed.cfg", base);
+        setenv("MW2_CONFIG", b, 1);
+        portcfg_defaults(&saved);
+        CHECK(portcfg_save(NULL, &saved) == 0 && portcfg_load(NULL, &loaded) == 0 && loaded.speed == 0.0f,
+              "no explicit speed keeps the simulation default after saving");
+        saved.speed = 0.85f;
+        CHECK(portcfg_save(NULL, &saved) == 0 && portcfg_load(NULL, &loaded) == 0 && loaded.speed == 0.85f,
+              "saving preserves the previously configured speed");
+    }
+
     {   /* the movie options (videos= / video_fit=): defaults original / 4:3, every value saved and read back, unknown
          * words leave the default */
         portcfg c, r;

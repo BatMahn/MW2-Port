@@ -613,6 +613,12 @@ the vendor's driver installed rather than Windows' basic display driver.
 The exe isn't code-signed, so Windows SmartScreen may say "Windows protected your PC": click **More info**, then
 **Run anyway**.
 
+### Game speed
+
+DOS missions advance at real time by default. If an existing `mw2port.cfg` contains
+`speed=0.85`, change it to `speed=1.00` to match the DOS clock. Explicit speed
+settings apply regardless of the renderer.
+
 ### DOS look shading
 
 `dos_shading=dithered|smooth` in mw2port.cfg (the older `dos_sky=` key is still read; in a DOS mission: GRAPHICS page,

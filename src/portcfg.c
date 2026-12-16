@@ -12,7 +12,7 @@
 
 void portcfg_defaults(portcfg *c)
 {
-    memset(c, 0, sizeof *c); c->mode = 0; c->aa = 4; c->vsync = 1; c->textures_ati = 1; c->speed = 0.85f;
+    memset(c, 0, sizeof *c); c->mode = 0; c->aa = 4; c->vsync = 1; c->textures_ati = 1;
 #ifdef MW2_CLASSIC_MAC
     /* the classic Mac build's first run: fullscreen 640 x 480, the DOS look, no anti-aliasing (a Rage 128 has none) */
     c->mode = 2; c->w = 640; c->h = 480; c->aa = 0; c->renderer = PORTCFG_ED_DOS; c->dos_sky_smooth = 1;
@@ -158,7 +158,7 @@ int portcfg_save(const char *unused, const portcfg *c)
     fprintf(f, "vsync=%d\n", c->vsync);
     if (c->render_w) fprintf(f, "render=%dx%d\n", c->render_w, c->render_h);
     else fprintf(f, "render=%s\n", c->render_full_native ? "full-native" : "native");
-    fprintf(f, "speed=%.2f\n", (double)(c->speed > 0 ? c->speed : 0.85f));
+    if (c->speed > 0.0f) fprintf(f, "speed=%.2f\n", (double)c->speed);
     fprintf(f, "renderer=%s\n", PORTCFG_ED_NAME[c->renderer >= 0 && c->renderer < PORTCFG_ED_COUNT ? c->renderer : 0]);
     fprintf(f, "textures_kind=%s\n", c->textures_ati ? "ati" : "3dfx");
     fprintf(f, "textures=%s\n", PORTCFG_TX_NAME[c->texset == PORTCFG_TX_TITANIUM ? 1 : 0]);
