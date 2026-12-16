@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.69 (2026-12-16)
+
+- Smooth cockpit rotation during hull turns, torso twists, and torso pitch in DOS missions. The camera and cockpit shell draw intermediate poses between simulation updates. Collision and weapon aim still use the simulation pose.
+- Draw full moving ’Mech and vehicle outlines in high-detail Native Satellite View at smaller window sizes, including 640 × 480. Their positions update between simulation ticks while the terrain keeps its cached DOS raster.
+- Run DOS missions at real-time speed by default. Saved speed settings are honored. Existing configurations with `speed=0.85` can use `speed=1.00` to match the DOS clock. Stock Warhawk torso angles and motor-sound requests were checked against the original DOS game at two update rates.
+- Check the Satellite View damage effect through actual Jenner left-torso damage and verify Iron Piston’s wall dithering against DOS on OpenGL and Vulkan.
+- Ship stripped Windows x64 and x86 Legacy builds with development diagnostics disabled. Release checks inspect the packaged executables and SDL libraries for debug metadata and COFF symbols.
+
 ## v2.68 (2026-12-15)
 
 - Add first-run disc import on Windows, Linux and modern macOS. Choose a BIN/CUE or ISO of the original DOS CD. Setup copies the game data into a per-user folder, creates writable settings, and remembers the import for later launches.
