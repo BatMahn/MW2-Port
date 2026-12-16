@@ -67,7 +67,7 @@ ifeq ($(WINDOWS),1)
   CXXLIB = -static-libgcc -Wl,-Bstatic -lstdc++ -lpthread -Wl,-Bdynamic   # no libstdc++ / libwinpthread DLLs to ship
   DLLIB =
   WINSRC = src/wincompat.c
-  WINLIBS = -lole32 -lshell32   # system DLLs: the folder picker (wincompat.c mw2_pick_folder)
+  WINLIBS = -lole32 -lshell32 -lcomdlg32   # native folder and file pickers
   WINRES = build/mw2res.o
   # release executables stripped: no DWARF sections (named /4, /19 ... in the PE) and no COFF symbol table appended
   # after the sections - antivirus heuristics read that 1.5 MB tail as an "overlay" and the odd section names as
@@ -197,7 +197,7 @@ build/libnsc55.a: $(NSC55_OBJ)
 	$(AR) rcs $@ $^
 
 # mw2: one executable - the shell, and with --sim the simulation (glview built in, its main renamed)
-mw2: $(WINRES) build/libmt32emu.a $(SC55_LIB) $(SC55_SRC) src/mt32mid.c tools/mw2shell.c tools/glview.c src/gusmid.c src/shelldb.c src/smk.c src/vidfx.c src/lance.c src/ttext.c src/cockpitcfg.c src/sfx.c src/portcfg.c src/cdaudio.c src/cddrive.c $(MW2_AUDIO_OBJ) $(GL3D_SRC) $(WINSRC) $(HDRS)
+mw2: $(WINRES) build/libmt32emu.a $(SC55_LIB) $(SC55_SRC) src/mt32mid.c tools/mw2shell.c tools/glview.c src/gusmid.c src/shelldb.c src/smk.c src/vidfx.c src/lance.c src/ttext.c src/cockpitcfg.c src/sfx.c src/portcfg.c src/cdaudio.c src/cddrive.c src/discimport.c $(MW2_AUDIO_OBJ) $(GL3D_SRC) $(WINSRC) $(HDRS)
 	$(SDL3_CHECK)
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc -Ithird_party $(SDL3_CFLAGS) -DSDL_MAIN_HANDLED -c tools/glview.c -Dmain=glview_main -o build/glview_sim.o
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc -Ithird_party -Ithird_party/mt32emu -DMW2_ONE_BINARY -c tools/mw2shell.c $(SDL3_CFLAGS) -o build/mw2shell_one.o

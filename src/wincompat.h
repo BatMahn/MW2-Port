@@ -50,6 +50,7 @@ void mw2_exe_path(char *out, size_t n);
 /* the shell's folder browser (SHBrowseForFolderW): 1 a folder chosen (out, in the ANSI code page like the port's other
  * paths), 0 cancelled */
 int mw2_pick_folder(const char *title, char *out, size_t n);
+int mw2_pick_disc_image(char *out, size_t n);
 
 #endif
 #endif

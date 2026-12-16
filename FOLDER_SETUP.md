@@ -1,5 +1,10 @@
 # Game folder setup - what it should look like
 
+On Windows, Linux and modern macOS, first launch can import the original DOS CD from a `.cue` or `.iso`. Keep the
+BIN files referenced by the CUE beside it. The importer creates `cd/` and `install/` in a per-user folder. Choose
+**Rip music** to add numbered PCM WAV files to `music/`, or **Play from image** to reuse the original BIN/CUE.
+You can also pass the image path directly, for example `./mw2 /path/to/MECH2.CUE`.
+
 This is a real, working game folder (the author's), listed from top to bottom. If yours looks like this, the port
 will find everything. Folder names are lower-case and sit **directly** inside `MW2-game/`.
 
@@ -150,14 +155,13 @@ Then run `./mw2 /path/to/MW2-game` once (Windows: drag the folder onto `mw2.exe`
 The game data is never inside the program or the macOS app: the port uses your own `MW2-game` folder. Without a folder
 on the command line it uses, in order: the folder remembered in `mw2port.cfg` (`game=`), the current folder, the folder
 next to the program (the macOS app: next to `MechWarrior 2.app`), `MW2-game` one level up, and `~/MW2-game`. If none of
-those is a game folder (or the remembered one is gone), it asks for it with the system's folder picker - choose
-`MW2-game` itself or the folder that holds it; a folder without the game is explained and asked again. The choice is
-remembered.
+those is a game folder (or the remembered one is gone), first-run setup offers a disc image or an existing folder.
+The folder picker accepts `MW2-game` itself or the folder that holds it. The choice is remembered.
 
-- **macOS:** on first launch the app asks for your game folder (unless `MW2-game` sits next to the app or in your home
+- **macOS:** on first launch the app opens setup (unless `MW2-game` sits next to the app or in your home
   folder). Move the app out of Downloads (into Applications or a folder of your own) with
   Finder first: opened where it was downloaded, macOS runs it from a temporary copy that cannot see a folder next to it
   (it tells you and asks for the game folder, which is remembered).
-- **Windows:** `mw2.exe` asks with the folder browser, or drag the folder onto `mw2.exe`.
+- **Windows:** use the setup dialog, or drag the image or folder onto `mw2.exe`.
 - **Linux:** the folder picker needs `zenity` or `kdialog`; without either, the game explains where to put the folder
   (or run `./mw2 /path/to/MW2-game` once).

@@ -34,6 +34,12 @@
 #define CDA_FRAMES_PER_SECTOR 588 /* 44100 / 75 */
 
 typedef struct cdaudio cdaudio;
+typedef struct {
+    char path[1024];
+    uint64_t offset;
+    uint32_t sectors;
+    int sector_size, payload_offset;
+} cda_data_track;
 
 typedef struct {
     int      track_offset;  /* added to the number parsed from each filename */
@@ -53,6 +59,10 @@ typedef struct {
 /* Scan dir and build the table of contents. Returns 0 on success. */
 int  cdaudio_open(cdaudio **out, const char *dir, const cdaudio_options *opt);
 void cdaudio_close(cdaudio *cd);
+/* Locate the first ISO data track of a BIN/CUE, without opening an audio device. */
+int cdaudio_cue_data(const char *cue, cda_data_track *data);
+/* Save a raw BIN/CUE audio track as a 44.1 kHz stereo PCM WAV. */
+int cdaudio_rip_track(const cdaudio *cd, int track, const char *path);
 
 /* Table of contents. */
 void cdaudio_disc_info(const cdaudio *cd, int *first_track, int *last_track, uint32_t *leadout);

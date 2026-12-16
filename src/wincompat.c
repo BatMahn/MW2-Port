@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <objbase.h>
 #include <shlobj.h>
+#include <commdlg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -74,6 +75,21 @@ int mw2_pick_folder(const char *title, char *out, size_t n)
     }
     if (SUCCEEDED(hr)) CoUninitialize();
     return r;
+}
+
+int mw2_pick_disc_image(char *out, size_t n)
+{
+    WCHAR path[MAX_PATH] = L"";
+    OPENFILENAMEW dialog = {0};
+    dialog.lStructSize = sizeof dialog;
+    dialog.lpstrTitle = L"Select your MechWarrior 2 disc image";
+    dialog.lpstrFilter = L"Disc images (*.cue, *.bin, *.iso)\0*.cue;*.bin;*.iso\0";
+    dialog.lpstrFile = path;
+    dialog.nMaxFile = MAX_PATH;
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&dialog)) return CommDlgExtendedError() ? -1 : 0;
+    BOOL lost = FALSE;
+    return WideCharToMultiByte(CP_ACP, 0, path, -1, out, (int)n, NULL, &lost) > 0 && !lost ? 1 : -1;
 }
 
 #ifdef MW2_LEGACY_XP

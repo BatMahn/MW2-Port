@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.68 (2026-12-15)
+
+- Add first-run disc import on Windows, Linux and modern macOS. Choose a BIN/CUE or ISO of the original DOS CD. Setup copies the game data into a per-user folder, creates writable settings, and remembers the import for later launches.
+- When a BIN/CUE has CD audio, setup can rip the tracks to numbered stereo WAV files, play them from the disc image, or skip CD music.
+- Draw exposed ’Mech and vehicle outlines at display resolution in native high-detail Satellite View. Interpolate their positions between simulation updates while keeping the DOS terrain raster cached.
+- Restore the intermittent shrinking map when the radar takes instrument damage in DOS Satellite View.
+
 ## v2.67 (2026-12-14)
 
 - The Windows x64 and 32-bit Legacy releases use miniaudio for file decoding only. This removes its unused WASAPI and WinMM device backends and their diagnostic messages from `mw2.exe`. SDL still handles CD music playback.

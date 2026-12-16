@@ -173,12 +173,17 @@ static uint32_t measure_sectors(const char *path)
 /* A disc image's table of contents from its .cue sheet: FILE "x" BINARY, TRACK nn AUDIO | MODEx/2352 | MODEx/2048,
  * INDEX 00 / 01 mm:ss:ff (relative to their FILE). The tracks keep the disc's own places (each file's sectors after the
  * last's), an audio track running from its INDEX 01 to the next track's INDEX 00 (or 01) - read raw from the BIN */
-static int cue_load(cdaudio *cd, const char *cue, int track_offset)
+static int cue_load(cdaudio *cd, const char *cue, int track_offset, cda_data_track *data)
 {
     char line[1024], dir[1024], file[1024] = "";
     const char *sl = strrchr(cue, '/');
     FILE *f = fopen(cue, "r");
-    struct { int num, audio, sector_size, file_id; char file[1024]; int64_t i0, i1; uint64_t bytes, shift; } t[CDA_MAX_TRACKS];
+    struct {
+        int num, audio, sector_size, payload_offset, file_id;
+        char file[1024];
+        int64_t i0, i1;
+        uint64_t bytes, shift;
+    } t[CDA_MAX_TRACKS];
     int nt = 0, k, file_id = 0, track_in_file = 0;
     uint64_t base = 0, file_bytes = 0, shift = 0;   /* shift: PREGAP sectors so far (on the disc, not in the files) */
     uint64_t file_sector = 0, file_offset = 0;
@@ -194,9 +199,11 @@ static int cue_load(cdaudio *cd, const char *cue, int track_offset)
         if (sscanf(p, "%15s", kw) != 1) continue;
         if (strcasecmp(kw, "FILE") == 0) {
             char *q = strchr(p, '"'), *q2 = q ? strchr(q + 1, '"') : NULL, name[1024];
+            char format[16];
             struct stat info;
             int len;
             if (!q || !q2 || q2 == q + 1 || (size_t)(q2 - q - 1) >= sizeof name) goto invalid_cue;
+            if (data && (sscanf(q2 + 1, "%15s", format) != 1 || strcasecmp(format, "BINARY") != 0)) goto invalid_cue;
             snprintf(name, sizeof name, "%.*s", (int)(q2 - q - 1), q + 1);
             if (name[0] == '/' || name[1] == ':') len = snprintf(file, sizeof file, "%s", name);
             else len = snprintf(file, sizeof file, "%s/%s", dir, name);
@@ -211,6 +218,15 @@ static int cue_load(cdaudio *cd, const char *cue, int track_offset)
             if (nt >= CDA_MAX_TRACKS || !file_id || sscanf(p, "%*s %d %31s", &num, mode) != 2) goto invalid_cue;
             t[nt].num = num; t[nt].audio = strcasecmp(mode, "AUDIO") == 0;
             t[nt].sector_size = strstr(mode, "2048") ? 2048 : 2352;
+            t[nt].payload_offset = -1;
+            if (strcasecmp(mode, "MODE1/2048") == 0) t[nt].payload_offset = 0;
+            if (strcasecmp(mode, "MODE1/2352") == 0) t[nt].payload_offset = 16;
+            if (strcasecmp(mode, "MODE2/2352") == 0) t[nt].payload_offset = 24;
+            if (strcasecmp(mode, "MODE2/2336") == 0) {
+                t[nt].sector_size = 2336;
+                t[nt].payload_offset = 8;
+            }
+            if (data && !t[nt].audio && t[nt].payload_offset < 0) goto invalid_cue;
             snprintf(t[nt].file, sizeof t[nt].file, "%s", file);
             t[nt].i0 = t[nt].i1 = -1; t[nt].file_id = file_id; t[nt].bytes = file_bytes; t[nt].shift = shift;
             nt++;
@@ -239,7 +255,15 @@ static int cue_load(cdaudio *cd, const char *cue, int track_offset)
         const int64_t next = same_file ? (t[k + 1].i0 >= 0 ? t[k + 1].i0 : t[k + 1].i1) : (int64_t)(file_sector + remaining);
         if (t[k].i1 < (int64_t)file_sector || next <= t[k].i1 || (uint64_t)next > file_sector + remaining ||
             base + (uint64_t)next + t[k].shift > UINT32_MAX) return -1;
-        if (num >= 1 && num <= CDA_MAX_TRACKS) {
+        const uint64_t offset = file_offset + ((uint64_t)t[k].i1 - file_sector) * stride;
+        if (data && !data->sectors && t[k].payload_offset >= 0) {
+            snprintf(data->path, sizeof data->path, "%s", t[k].file);
+            data->offset = offset;
+            data->sectors = (uint32_t)(next - t[k].i1);
+            data->sector_size = t[k].sector_size;
+            data->payload_offset = t[k].payload_offset;
+        }
+        if (cd && num >= 1 && num <= CDA_MAX_TRACKS) {
             cda_track *ct = &cd->tracks[num];
             if (ct->length) return -1;
             ct->start = (uint32_t)(base + (uint64_t)t[k].i1 + t[k].shift);
@@ -248,7 +272,7 @@ static int cue_load(cdaudio *cd, const char *cue, int track_offset)
                 ct->path = strdup(t[k].file);
                 if (!ct->path) return -1;
                 ct->raw = 1;
-                ct->raw_off = file_offset + ((uint64_t)t[k].i1 - file_sector) * stride;
+                ct->raw_off = offset;
             }
             if (num > cd->last) cd->last = (int)num;
         }
@@ -261,6 +285,7 @@ static int cue_load(cdaudio *cd, const char *cue, int track_offset)
             file_sector = file_offset = 0;
         }
     }
+    if (!cd) return data && data->sectors ? 0 : -1;
     cd->first = 1;
     cd->leadout = (uint32_t)(base + shift);
     for (k = 1; k <= cd->last; k++) if (cd->tracks[k].path) return 0;
@@ -269,6 +294,49 @@ static int cue_load(cdaudio *cd, const char *cue, int track_offset)
 invalid_cue:
     fclose(f);
     return -1;
+}
+
+int cdaudio_cue_data(const char *cue, cda_data_track *data)
+{
+    *data = (cda_data_track){0};
+    return cue_load(NULL, cue, 0, data);
+}
+
+static void wav_u32(unsigned char *out, uint32_t value)
+{
+    for (int i = 0; i < 4; i++) out[i] = (unsigned char)(value >> (8 * i));
+}
+
+int cdaudio_rip_track(const cdaudio *cd, int track, const char *path)
+{
+    if (!cd || track < 1 || track > cd->last) return -1;
+    const cda_track *audio = &cd->tracks[track];
+    const uint64_t bytes = (uint64_t)audio->length * CDA_FRAMES_PER_SECTOR * 4;
+    if (audio->raw != 1 || audio->raw_be || !audio->path || !bytes || bytes > UINT32_MAX - 36) return -1;
+    FILE *source = fopen(audio->path, "rb");
+    if (!source) return -1;
+#ifdef _WIN32
+    int result = _fseeki64(source, (int64_t)audio->raw_off, SEEK_SET);
+#else
+    int result = fseeko(source, (off_t)audio->raw_off, SEEK_SET);
+#endif
+    FILE *dest = result == 0 ? fopen(path, "wb") : NULL;
+    if (!dest) { fclose(source); return -1; }
+    unsigned char header[44] = "RIFF\0\0\0\0WAVEfmt \20\0\0\0\1\0\2\0\0\0\0\0\0\0\0\0\4\0\20\0data";
+    wav_u32(header + 4, (uint32_t)bytes + 36);
+    wav_u32(header + 24, CDA_SAMPLE_RATE);
+    wav_u32(header + 28, CDA_SAMPLE_RATE * 4);
+    wav_u32(header + 40, (uint32_t)bytes);
+    if (fwrite(header, 1, sizeof header, dest) != sizeof header) result = -1;
+    unsigned char buffer[32768];
+    for (uint64_t left = bytes; result == 0 && left; ) {
+        const size_t size = left < sizeof buffer ? (size_t)left : sizeof buffer;
+        if (fread(buffer, 1, size, source) != size || fwrite(buffer, 1, size, dest) != size) result = -1;
+        left -= size;
+    }
+    fclose(source);
+    if (fclose(dest) != 0) result = -1;
+    return result;
 }
 
 /* a .cue in dir (the first one found), or NULL */
@@ -458,7 +526,7 @@ int cdaudio_open(cdaudio **out, const char *dir, const cdaudio_options *opt)
         int n;
         const char *env = getenv("MW2_CDA_TRACK_OFFSET");
         if (!cd) { free(cue); return -1; }
-        rc = cue_load(cd, cue, opt && opt->track_offset ? opt->track_offset : env ? atoi(env) : 0);
+        rc = cue_load(cd, cue, opt && opt->track_offset ? opt->track_offset : env ? atoi(env) : 0, NULL);
         free(cue);
         if (rc != 0) { for (n = 0; n <= CDA_MAX_TRACKS; n++) free(cd->tracks[n].path); free(cd); return -1; }
         cd->vol_l = cd->vol_r = 1.0f;

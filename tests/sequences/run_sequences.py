@@ -5696,6 +5696,52 @@ def dos_satellite_filters_ground_edges_without_halos(c):
 
 
 @sequence
+def dos_satellite_native_hull_edges(c):
+    """A zoomed live hull has native outlines on a widescreen display."""
+    import numpy as np
+    from PIL import Image
+
+    run = c.run(secs=2.8, mission='YELLSCN1', dos_look=True, size='1920x1080', throttle=0,
+                nostart=True, shots=[(2.7, 'map')],
+                env={'MW2_TEST_FPS': '144', 'MW2_RADARMODE': '2', 'MW2_SAT_ZOOM': '4', 'MW2_TEST_PASSIVE': '1',
+                     'MW2_START': '0,0', 'MW2_START_HEADING': '124.6', 'MW2_CLAN': '0', 'SDL_AUDIODRIVER': 'none'})
+    with Image.open(run.shots['map']) as image:
+        pixels = np.asarray(image.crop((820, 385, 1110, 708)), dtype=np.int16)
+    outline = pixels[(pixels[:, :, 1] > 64) & (pixels[:, :, 1] - pixels[:, :, 0] > 50)]
+    solid = int(np.all(outline == (0, 211, 0), axis=1).sum())
+    c(solid > 500 and solid >= len(outline) * 0.2, 'the hull outlines keep solid palette pixels with antialiasing',
+      f'{solid} of {len(outline)} green pixels at the outline colour')
+
+
+@sequence
+def dos_satellite_radar_damage(c):
+    """Radar damage can interrupt Satellite View independently of target display static."""
+    from PIL import Image
+
+    shots = [(2.5, 'target_damage')]
+    shots += [(4.0 + i * 0.45, f'damage{i}') for i in range(30)]
+    run = c.run(secs=18.1, mission='YELLSCN1', dos_look=True, mech='jenner/jnr00std',
+                size='640x480', throttle=0, nostart=True, shots=shots,
+                keys=[(0.5, 'f3'), (1.0, 'shift+x')],
+                env={'MW2_TEST_DISPLAY': '1.5:13:3,3.0:0:1', 'MW2_TEST_PASSIVE': '1',
+                     'MW2_CLAN': '0', 'SDL_AUDIODRIVER': 'none'})
+    with Image.open(run.shots['target_damage']) as image:
+        normal = image.getpixel((48, 180))
+    c(max(normal) > 40, 'target display damage leaves the radar picture full size', str(normal))
+    widths = set()
+    full_size = False
+    for _, name in shots[1:]:
+        with Image.open(run.shots[name]) as image:
+            row = [image.getpixel((x, 180)) for x in range(272)]
+        full_size |= row[48] == normal
+        if row[48] == (0, 0, 0):
+            visible = next((x for x in range(48, len(row)) if row[x] == normal), -1)
+            if visible > 48:
+                widths.add(visible)
+    c(len(widths) >= 3 and full_size, 'damaged radar alternates full size with changing inset sizes', str(sorted(widths)))
+
+
+@sequence
 def dos_satellite_terrain_detail_and_dither(c):
     """The DOS overhead camera uses the authored low-detail hill and dithers its palette ramp."""
     from PIL import Image

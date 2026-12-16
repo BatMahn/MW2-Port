@@ -16,6 +16,7 @@
 #define MW2_DATAPATH_H
 
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 
 #define DP_MAX_ROOTS 8
@@ -28,6 +29,11 @@ void  dp_clear_roots(void);
  * read-only root. subdir, if not NULL, is a folder inside the image to treat
  * as the root (e.g. "MECH2"). Returns 0 on success. */
 int   dp_add_iso_root(const char *iso_path, const char *subdir);
+
+/* Extract the primary directory tree of a cooked ISO or a raw data track.
+ * dest must be an empty directory. Zero sectors means use the file length. */
+int   dp_export_disc(const char *image, uint64_t offset, uint32_t sectors, unsigned stride, unsigned payload,
+                     const char *dest);
 
 /* Add a disc folder or ISO image, searching MECH2 first and then the disc root. */
 void  dp_add_disc_roots(const char *disc);

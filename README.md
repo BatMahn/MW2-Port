@@ -151,7 +151,12 @@ and put `SDL2.dll` (that folder's `bin/SDL2.dll`) beside `mw2.exe`. `RB=gl12` pi
 macOS (system OpenGL; Mesa's llvmpipe headless), `SDL=2` with the system's SDL2.
 
 ## Setting up the game folder
-The port needs the original game's files in one folder (called `MW2-game` below). Copy these from your own copy.
+On first launch on Windows, Linux or modern macOS, choose **Import disc image** and select the original DOS CD's
+`.cue` or `.iso`. A `.bin` can be selected when its matching `.cue` is beside it. The port copies the game data and
+creates writable settings in a per-user folder. If the image has audio tracks, you can rip them to numbered WAVs,
+play them from the image, or skip the music. The next launch uses the remembered import.
+
+Choose **Choose game folder** if you already have the files arranged as `MW2-game` below. Use your own copy of the game.
 Only the 3D editions' data (`3d/`) is included in this repository; everything else comes from your own copies.
 **See [FOLDER_SETUP.md](FOLDER_SETUP.md) for a complete example of a working folder and the common mistakes.**
 
@@ -291,7 +296,7 @@ native test suite. The audio test expects `Track02.wav` and `Track03.wav` with 4
 least 7 seconds. The complete install fixture needs `MW2.PRJ`, `DATABASE.MW2`, `GIDDI/` and `SMK/`.
 
 ## Your disc image
-Convert a BIN/CUE image once:
+For a manual extraction, run:
 
     ./cdrip mw2.cue ~/mw2-cd
     # -> ~/mw2-cd/mw2cd.iso and ~/mw2-cd/music/Track02.wav ... Track27.wav
@@ -659,8 +664,8 @@ click "Open Anyway" for MechWarrior 2, or clear the download flag once in Termin
 
 Then open it normally. A copy you built yourself is not flagged and opens directly. Your game data is not inside the
 app: on first launch the app looks for your `MW2-game` folder next to `MechWarrior 2.app`, one level up and in
-`~/MW2-game`, and if it is in none of those it asks for your game folder (choose `MW2-game` itself or the folder that
-holds it). The choice is remembered in `~/Library/Application Support/mw2port/mw2port.cfg`; if the folder later moves,
+`~/MW2-game`. If those locations are empty, setup offers a disc image or a game folder. Choose `MW2-game` itself or the
+folder that holds it. The choice is remembered in `~/Library/Application Support/mw2port/mw2port.cfg`; if the folder later moves,
 the app asks again. Move `MechWarrior 2.app` out of Downloads (into Applications, or a folder of your own) with Finder
 before you use it: a downloaded app opened where it was downloaded runs from a temporary copy (macOS "App
 Translocation") and cannot see a folder next to it. It then says so and asks for the game folder, which is remembered.

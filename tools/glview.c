@@ -683,6 +683,7 @@ static void music_start(int track)
         portcfg_resolve(&pc, bp, NULL);
         dir = pc.music[0] ? pc.music : NULL;
     }
+    if (dir && strcmp(dir, "off") == 0) return;
     if (!g_sfx) return;
     if (!g_cd) {
         cdaudio_options o;
@@ -2947,7 +2948,7 @@ typedef struct {
 static struct {
     sat_motion_point *points;
     const mech3d_part *world;
-    int count, valid, travel;
+    int count, valid, travel, scenery_travel;
     int32_t time;
 } g_sat_motion;
 static struct {
@@ -2956,7 +2957,7 @@ static struct {
     float colours[256][4];
     size_t capacity;
     const mech3d_part *world;
-    int x, z, range, count, now, checked_at, ranked, detail_quality, phase;
+    int x, z, range, count, now, checked_at, ranked, detail_quality, phase, native_hulls;
 } g_sat_ground;
 
 /* The live map has an extra presentation sample between simulation updates.
@@ -2976,6 +2977,7 @@ static void sat_motion_sample(void)
     const int contiguous = g_sat_motion.valid && same_world && g_sim.now > g_sat_motion.time &&
                            g_sim.now - g_sat_motion.time <= 50;
     g_sat_motion.travel = 0;
+    g_sat_motion.scenery_travel = 0;
     for (int i = 0; i < count; i++) {
         const int is_unit = i <= g_actor_count;
         const mech3d_part *part = is_unit ? NULL : &g_sim.world->parts[i - g_actor_count - 1];
@@ -2987,7 +2989,10 @@ static void sat_motion_sample(void)
             sample->prev[axis] = llabs((int64_t)prev - pos[axis]) <= 10000 ? prev : pos[axis];
             sample->now[axis] = pos[axis];
             const int travel = abs(sample->prev[axis] - pos[axis]);
-            if (axis != 1 && travel > g_sat_motion.travel) g_sat_motion.travel = travel;
+            if (axis != 1) {
+                if (travel > g_sat_motion.travel) g_sat_motion.travel = travel;
+                if (!is_unit && travel > g_sat_motion.scenery_travel) g_sat_motion.scenery_travel = travel;
+            }
         }
     }
     g_sat_motion.time = g_sim.now;
@@ -2995,13 +3000,12 @@ static void sat_motion_sample(void)
     g_sat_motion.valid = 1;
 }
 
-static void sat_motion_shift(int slot, int phase, int shift[3])
+static void sat_motion_shift(int slot, float previous_weight, int shift[3])
 {
-    if (!phase) return;
-    /* Phase 1 starts at the previous pose. Phase 2 blends halfway. */
+    if (previous_weight <= 0.0f || !g_sat_motion.valid) return;
     const sat_motion_point *p = &g_sat_motion.points[slot];
     for (int axis = 0; axis < 3; axis++)
-        shift[axis] = (p->prev[axis] - p->now[axis]) / phase;
+        shift[axis] = (int)((p->prev[axis] - p->now[axis]) * previous_weight);
 }
 
 static int sat_dos_shade(float height)
@@ -3060,11 +3064,12 @@ static void sat_dos_fill(int vertices[][2], const int *shade, int n, int left, i
     }
 }
 
-static int sat_ground_matches(int x, int z, int range, int width, int height)
+static int sat_ground_matches(int x, int z, int range, int width, int height, int native_hulls)
 {
     return g_sat_ground.sprite.tex && g_sat_ground.x == x && g_sat_ground.z == z &&
            g_sat_ground.range == range && g_sat_ground.sprite.w == width && g_sat_ground.sprite.h == height &&
-           g_sat_ground.detail_quality == g_lodq && g_sat_ground.world == g_sim.world->parts &&
+           g_sat_ground.detail_quality == g_lodq && g_sat_ground.native_hulls == native_hulls &&
+           g_sat_ground.world == g_sim.world->parts &&
            !memcmp(g_sat_ground.colours, g_hp, sizeof g_sat_ground.colours);
 }
 
@@ -3667,10 +3672,11 @@ static int sat_face_run_order(const void *a, const void *b)
     return left->first - right->first;
 }
 
-static int sat_ground_queue(sat_queue *queue, sat_shape *shapes, int count)
+static int sat_ground_queue(sat_queue *queue, sat_shape *shapes, int count, int native_hulls)
 {
     /* Group faces by world object before giving them to the DOS depth sort.
      * An outline and a scenery face can share a depth key. */
+    const int sky_root = native_hulls ? sat_sky_root() : -1;
     for (int i = 0; g_sim.dos_hulls && i <= g_sim.actor_count; i++) {
         const struct msim_dos_hull *hull = &g_sim.dos_hulls[i];
         if (!hull->repr) continue;
@@ -3680,6 +3686,8 @@ static int sat_ground_queue(sat_queue *queue, sat_shape *shapes, int count)
          * entry would still change the order of equal-depth scenery. */
         if (unit->destroyed || unit->shutdown ||
             (actor >= 0 && g_sim.powered_down && g_sim.powered_down[actor])) continue;
+        /* Keep covered units in the ranked raster to preserve roof occlusion. */
+        if (native_hulls && sat_unit_visible(actor, sky_root)) continue;
         /* The live native-resolution map can draw the full model without
          * replacing the overhead representation used by collision tests. */
         const int native_detail = queue->pad && !g_render_w && g_lodq == 1;
@@ -3691,7 +3699,7 @@ static int sat_ground_queue(sat_queue *queue, sat_shape *shapes, int count)
             if (part->hidden || !part->model.object_count || !part->model.objects[0].vert_count ||
                 mech3d_fly_loc(model, j, gone)) continue;
             sat_shape shape = {part, &part->model.objects[0], hull->sequence, SAT_DRAW_WIRE, SAT_COL[side], {0}};
-            sat_motion_shift(actor + 1, queue->phase, shape.shift);
+            sat_motion_shift(actor + 1, queue->phase ? 1.0f / queue->phase : 0.0f, shape.shift);
             if (!sat_queue_shape(queue, &shape)) return 0;
         }
     }
@@ -3815,7 +3823,8 @@ static int sat_ground_queue(sat_queue *queue, sat_shape *shapes, int count)
 
 static int sat_dos_ground(const sat_item *items, int count, int ground_count, int range, const float centre[3],
                           int width, int height, int view_width, int view_height, int pad,
-                          const float display[2], int now, int phase, int reuse, sat_shape *shapes, int shape_count)
+                          const float display[2], int now, int phase, int reuse, sat_shape *shapes, int shape_count,
+                          int native_hulls)
 {
     const int x = (int)lroundf(centre[0]), z = (int)lroundf(centre[2]), side = (width - view_width) / 2;
     /* DOS uses the overhead camera position for face culling at every zoom. */
@@ -3825,7 +3834,7 @@ static int sat_dos_ground(const sat_item *items, int count, int ground_count, in
     if (width > 8192 || height > 8192 || scale <= 0) return 0;
 
     if (!reuse && (g_sat_ground.now != now || g_sat_ground.phase != phase || g_sat_ground.count != ground_count ||
-                   !sat_ground_matches(x, z, range, width, height))) {
+                   !sat_ground_matches(x, z, range, width, height, native_hulls))) {
         const size_t pixel_count = (size_t)width * (size_t)height;
         if (pixel_count > g_sat_ground.capacity) {
             uint32_t *pixels = realloc(g_sat_ground.pixels, pixel_count * sizeof *pixels);
@@ -3863,7 +3872,7 @@ static int sat_dos_ground(const sat_item *items, int count, int ground_count, in
         queue->near_depth = 4 * (view_width / 4 + 1);
         queue->far_depth = far_depth;
         queue->count = 0;
-        const int ranked = shapes && sat_ground_queue(queue, shapes, shape_count);
+        const int ranked = shapes && sat_ground_queue(queue, shapes, shape_count, native_hulls);
         if (shapes && !ranked) {
             queue->eye = NULL;
             return 0;
@@ -3897,6 +3906,7 @@ static int sat_dos_ground(const sat_item *items, int count, int ground_count, in
         g_sat_ground.phase = phase;
         g_sat_ground.ranked = ranked;
         g_sat_ground.detail_quality = g_lodq;
+        g_sat_ground.native_hulls = native_hulls;
     }
     g_sat_ground.checked_at = g_sim.now;
     g_sat_ground.sprite.smooth = pad != 0;
@@ -3911,6 +3921,43 @@ typedef struct {
     int level, radar_layout, readouts, pad, width, height;
 } sat_view;
 static sat_view g_sat_history;
+static struct {
+    int phase, end, tick;
+    float inset;
+} g_sat_damage;
+
+/* DOS 0x118e0 calls the separate Satellite View damage routine at 0x12950
+ * when instrument 0 is damaged. DISP/RADAR gives each working and damaged
+ * interval a random duration below 1311 ticks. The damaged viewport samples
+ * the full-to-30% window animation at a random point on each game update. */
+static float sat_damage_inset(int32_t frame_start, int paused)
+{
+    const combat_unit *player = &g_sim.player_unit;
+    if (!g_satmap || !msim_dos_int || !g_sim_ok || player->display_damage[INST_RADAR] <= 0 || !player->dos_roll) {
+        g_sat_damage.phase = 0;
+        g_sat_damage.inset = 0.0f;
+        return 0.0f;
+    }
+    if (paused) return g_sat_damage.inset;
+    const int tick = msim_dos_frame_ticks(0, g_sim.now);
+    const int elapsed = frame_start < g_sim.now ? msim_dos_frame_ticks(frame_start, g_sim.now - frame_start) : 0;
+    if (tick < g_sat_damage.tick) g_sat_damage.phase = 0;
+    if (!g_sat_damage.phase || (elapsed > 0 && tick != g_sat_damage.tick)) {
+        g_sat_damage.tick = tick;
+        if (!g_sat_damage.phase || tick > g_sat_damage.end) {
+            g_sat_damage.phase = g_sat_damage.phase == 1 ? 2 : 1;
+            g_sat_damage.end = tick + (int)player->dos_roll(player->dos_roll_context, 1311);
+        }
+        g_sat_damage.inset = 0.0f;
+        if (g_sat_damage.phase == 2) {
+            const int duration = 546;
+            const int step = elapsed < duration - 1 ? elapsed : duration - 1;
+            const int sample = (int)player->dos_roll(player->dos_roll_context, (unsigned)(duration - step - 1));
+            g_sat_damage.inset = (float)(sample + step) * (0.35f / duration);
+        }
+    }
+    return g_sat_damage.inset;
+}
 
 static void dos_edge_point(int w, int h, int x, int y, int *ox, int *oy);
 
@@ -4025,7 +4072,7 @@ static void sat_readouts(int level, float heading)
 
 /* A high-refresh map samples the last two simulation positions. Keep the
  * actual overhead camera for collision LOD and for the cached terrain. */
-static void sat_draw(int w, int h, int radar_layout, int readouts, float blend, const sat_view *retained)
+static void sat_draw(int w, int h, int radar_layout, int readouts, float blend, int damaged, const sat_view *retained)
 {
     static sat_item *it;
     static int cap;
@@ -4046,6 +4093,10 @@ static void sat_draw(int w, int h, int radar_layout, int readouts, float blend, 
     const int dos = g_tex_kind == 3;
     const int pad = dos && blend >= 0.0f ? 32 : 0;
     const int fixed_size = dos && g_render_w == w && g_render_h == h;
+    int native_hulls = 0;
+#if !defined(MW2_CLASSIC_MAC) && !defined(MW2_SDL2)
+    native_hulls = pad && !g_render_w && g_lodq == 1 && w > 640 && h > 480;
+#endif
     const int view_width = fixed_size ? w : 640, view_height = fixed_size ? h : 480;
     const int scale = (int)range / view_width;
     const float detail_scale = (float)(view_width / 2) / (160.0f * g_lodq);
@@ -4107,14 +4158,16 @@ static void sat_draw(int w, int h, int radar_layout, int readouts, float blend, 
     int phase = 0;
     if (pad && !retained && g_sim.world) {
         sat_motion_sample();
-        if (g_sat_motion.valid && g_sat_motion.travel >= scale / 2 && blend < 1.0f)
+        const int travel = native_hulls ? g_sat_motion.scenery_travel : g_sat_motion.travel;
+        if (g_sat_motion.valid && travel >= scale / 2 && blend < 1.0f)
             phase = blend < 0.5f ? 1 : 2;
     }
+    const float raster_past = phase ? 1.0f / phase : 0.0f;
     /* Several display frames can share a motion sample. */
     const int reuse_ground = dos && g_sim.world && g_sat_ground.checked_at == g_sim.now &&
                              g_sat_ground.phase == phase &&
                              sat_ground_matches((int)lroundf(raster_centre[0]), (int)lroundf(raster_centre[2]),
-                                                (int)range, raster_w, raster_h);
+                                                (int)range, raster_w, raster_h, native_hulls);
     const int reuse_ranked = reuse_ground && g_sat_ground.ranked;
     int n = 0, src, i, k, ground_count = 0, ground_moves = 0, shape_count = 0;
     const int world_parts = dos && g_sim.world ? g_sim.world->part_count : 0;
@@ -4132,12 +4185,14 @@ static void sat_draw(int w, int h, int radar_layout, int readouts, float blend, 
 collect_items:
     n = ground_count = ground_moves = shape_count = 0;
     for (src = -2; src < g_actor_count; src++) {
-        if ((ground_shapes || reuse_ranked) && g_sim.dos_hulls &&
+        if ((ground_shapes || reuse_ranked) && g_sim.dos_hulls && !native_hulls &&
             (src == -1 || (src >= 0 && g_sim.armed[src]))) continue;
         const mech3d *m = sat_src(src);
         int sd = 0;
         if (!m || !m->parts) continue;
         if (src != -2 && !sat_unit_visible(src, sky_root)) continue;
+        const unsigned gone = !native_hulls || src == -2 ? 0 :
+            mech3d_fly_mask((src < 0 ? &g_sim.player_unit : &g_sim.units[src])->loc_gone);
         if (src >= 0) sd = g_actors[src].friendly ? 0 : g_actors[src].alliance == 2 ? 2 : 1;
         for (k = 0; k < m->part_count; k++) {
             const mech3d_part *pp = &m->parts[k];
@@ -4146,7 +4201,7 @@ collect_items:
             if (dos && src == -2 && pp->dos_draw_point) o = &sat_point_object;
             int col, ty = pp->objtype & 0xf0, kd = pp->objtype & 0xf00, v;
             const int shield = src == -2 && mech3d_is_force_shield(pp);
-            if (!o || o->vert_count <= 0 || pp->hidden) continue;
+            if (!o || o->vert_count <= 0 || pp->hidden || (gone && mech3d_fly_loc(m, k, gone))) continue;
             if (src == -2 && (ty == 0x30 || ty == 0x70 || mech3d_part_in_tree(m, k, sky_root))) continue;
             /* GOLDARE8 also holds the pit terrain (OBJ 0) and the separate dome over the palace.
              * Everything else in the record is the generator, its converters or their wreckage. */
@@ -4192,7 +4247,7 @@ collect_items:
                 /* Authored scenery and DUMMY roots are behind active hulls and effects. */
                 sat_shape *shape = &ground_shapes[shape_count++];
                 *shape = (sat_shape){pp, o, INT_MIN / 2 + pp->dos_scene_order, raster, col, {0}};
-                if (pp->moving) sat_motion_shift(g_actor_count + 1 + k, phase, shape->shift);
+                if (pp->moving) sat_motion_shift(g_actor_count + 1 + k, raster_past, shape->shift);
                 if (raster == SAT_DRAW_BITMAP || (raster != SAT_DRAW_NONE && pp->moving)) ground_moves = 1;
                 if (raster == SAT_DRAW_BITMAP || col != SAT_BITMAP) continue;
             }
@@ -4263,7 +4318,7 @@ collect_items:
                             g_sim.now : -1;
     ground_drawn = dos && g_sim.world ?
         sat_dos_ground(it, n, ground_count, (int)range, raster_centre, raster_w, raster_h, view_width, view_height,
-                       pad, display, ground_time, phase, reuse_ground, ground_shapes, shape_count) : 0;
+                       pad, display, ground_time, phase, reuse_ground, ground_shapes, shape_count, native_hulls) : 0;
     if (ground_shapes && !ground_drawn) {
         /* The HUD fallback needs the complete list if the ranked renderer runs out of memory. */
         ground_shapes = NULL;
@@ -4273,14 +4328,15 @@ collect_items:
         const mech3d_part *pp = &sat_src(it[i].part_src)->parts[it[i].part];
         const wtb_object *o = it[i].object;
         int shift[3] = {0};
-        if (it[i].part_src >= 0) sat_motion_shift(it[i].part_src + 1, phase, shift);
+        if (native_hulls && it[i].part_src >= -1) sat_motion_shift(it[i].part_src + 1, 1.0f - blend, shift);
+        else if (it[i].part_src >= 0) sat_motion_shift(it[i].part_src + 1, raster_past, shift);
         else if (it[i].part_src == -2 && pp->moving)
-            sat_motion_shift(g_actor_count + 1 + it[i].part, phase, shift);
-        const float map_x = (it[i].part_src == -1 ? ex : display[0]) - shift[0];
-        const float map_z = (it[i].part_src == -1 ? ez : display[1]) - shift[2];
+            sat_motion_shift(g_actor_count + 1 + it[i].part, raster_past, shift);
+        const float map_x = (it[i].part_src == -1 && !native_hulls ? ex : display[0]) - shift[0];
+        const float map_z = (it[i].part_src == -1 && !native_hulls ? ez : display[1]) - shift[2];
         int nt = 0, ns = 0, col = it[i].side_col, edge_col = col, j;
         if (ground_drawn && col == SAT_SHADED) continue;
-        const int queued_actor = g_sim.dos_hulls &&
+        const int queued_actor = g_sim.dos_hulls && !native_hulls &&
                                  (it[i].part_src == -1 || (it[i].part_src >= 0 && g_sim.armed[it[i].part_src]));
         if (ground_drawn > 1 && col != SAT_BITMAP && (it[i].part_src == -2 || queued_actor)) continue;
         if (col == SAT_BITMAP) {   /* a card: its bitmap, upright on the map at its centre (the engine draws its polygon as it is) */
@@ -4374,7 +4430,7 @@ collect_items:
     if (dos && radar_layout) {
         sat_sight_lines(w, h, heading, zoom);
         if (g_hud_off && !retained) sat_waypoints(h, g_tgt_sel < 0 ? current_nav(NULL) : -1);
-        if (readouts) sat_readouts(level, heading);
+        if (readouts && !damaged) sat_readouts(level, heading);
     }
 }
 static int32_t dos_orbit_step(int32_t value, int32_t target, int ticks, int duration)
@@ -12352,7 +12408,7 @@ int main(int argc, char **argv)
                  * The live map interpolates RGB for display between updates. */
                 rb_clear(HP(0xef), 1, 1);
                 HUD_BEGIN(g_hud, w, h);
-                sat_draw(w, h, g_sat_history.radar_layout, g_sat_history.readouts, -1.0f, &g_sat_history);
+                sat_draw(w, h, g_sat_history.radar_layout, g_sat_history.readouts, -1.0f, 0, &g_sat_history);
                 hud_end(g_hud);
             } else {
                 /* The loading fade leaves a black picture for the first viewport. */
@@ -12842,6 +12898,10 @@ int main(int argc, char **argv)
         }
         perf_mark(0);
         dorcs_update();
+        const float sat_inset = sat_damage_inset(frame_start, g_paused || g_mm_depth);
+        const int sat_x = (int)lroundf(sat_inset * w), sat_y = (int)lroundf(sat_inset * h);
+        const int sat_w = w - 2 * sat_x, sat_h = h - 2 * sat_y;
+        const int sat_damaged = g_satmap && msim_dos_int && g_sat_damage.phase == 2;
         if (dorcs_world(r, &v, w, h, g_frame_tgt)) ;
         else if (g_world && g_satmap && g_pl_ok && g_hud && g_sim_ok) {   /* the satellite map: no 3D picture - the view wiped to the
                                                                           * ground colour (sat_draw draws the map in the HUD pass) */
@@ -12850,7 +12910,12 @@ int main(int argc, char **argv)
                 for (int k = 0; k < 3; k++) ground[k] = g_scene.palette[0xef][k] / 255.0f;
             }
             rb_viewport(0, 0, w, h);
+            if (sat_damaged) {
+                rb_clear(HP(0), 1, 1);
+                rb_scissor(1, sat_x, sat_y, sat_w, sat_h);
+            }
             rb_clear(ground, 1, 1);
+            if (sat_damaged) rb_scissor(0, 0, 0, 0, 0);
         } else if (supersample && g_frame_tgt) {
             rb_target(supersample);
             glr_draw(r, &v, w * 2, h * 2);
@@ -12924,11 +12989,19 @@ int main(int argc, char **argv)
         if (draw_satellite) {
             /* The map is the main picture. Draw it before the camera insets. */
             HUD_BEGIN(g_hud, w, h);
+            if (sat_damaged) {
+                rb_viewport(sat_x, sat_y, sat_w, sat_h);
+                rb_scissor(1, sat_x, sat_y, sat_w, sat_h);
+            }
             /* The DOS 0x11ad5 readout gate opens when the powered cockpit
              * selects the map layout. Shutdown keeps the current map layout
              * until the player returns to the cockpit. */
-            sat_draw(w, h, g_layout_n > 0, g_pow == 2 || g_sat_history.readouts, sat_blend, NULL);
+            sat_draw(w, h, g_layout_n > 0, g_pow == 2 || g_sat_history.readouts, sat_blend, sat_damaged, NULL);
             hud_end(g_hud);
+            if (sat_damaged) {
+                rb_scissor(0, 0, 0, 0, 0);
+                rb_viewport(0, 0, w, h);
+            }
         }
         int wcam = -1;   /* F9 weapon camera: the followed missile in flight */
         if (g_world && HUD_VIEW && g_vport == 3 && g_sim_ok) {
@@ -13428,6 +13501,10 @@ int main(int argc, char **argv)
             }
             /* radar, top left (CPIT rect 0): yellow circle, view cone, own marker above centre, blips; the range per mode (g_radar_ri) */
             if (g_layout_n > 0 && (g_radar_mode != 0 || g_satmap) && (!hud_dead || g_satmap || rad_on)) {
+                if (sat_damaged) {
+                    rb_viewport(sat_x, sat_y, sat_w, sat_h);
+                    rb_scissor(1, sat_x, sat_y, sat_w, sat_h);
+                }
                 /* the window from the mode descriptor 0x1024a760 (screen fractions; CPIT rect 0 is overwritten by it,
                  * 0x10003250): mode 1 (0.02, 0.02)-(0.26, 0.34), mode 2 (0.13, 0)-(0.87, 1.0); circle radius w / 2 - 1 */
                 float cx = 89.6f, cy = 86.4f, rad = 75.8f;
@@ -13602,6 +13679,10 @@ int main(int argc, char **argv)
                     if (!hud_dead) hud_text(g_hud, (float)rw.rx * rw.ux, (float)rw.ry * rw.uy, RADAR_LABEL[g_radar_i], green);
                 }
                 HUD_SIDE(0);
+                if (sat_damaged) {
+                    rb_scissor(0, 0, 0, 0, 0);
+                    rb_viewport(0, 0, w, h);
+                }
             }
             /* altitude tape (engine 0x100222e0, DOS 0x28ed0; set-up 0x10022490 / DOS 0x290d0). Window 23 (DOS table entry 22) = (1,74)-(35,111) in
              * 320x200, converted to the screen's pixels as every window (0x10006000 then 0x10005b70: c << 16 / 319 or 199,

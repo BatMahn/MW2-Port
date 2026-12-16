@@ -8,6 +8,7 @@
  *   install= cd= music= ultrasnd= mt32= sc55= models= textures= skygnd=     optional overrides of the folder's parts
  *                          (mt32/: the MT-32 ROMs MT32_CONTROL.ROM + MT32_PCM.ROM for the menu music; sc55/: Roland
  *                          SC-55 ROM dumps - rom1.bin ... (SC-55mk2) or sc55_rom1.bin ... (SC-55), Nuked SC-55's names)
+ *                          music=off disables CD music in missions
  *   menu_music=auto | mt32 | sc55 | gus   (the menu music's device: auto, the default, takes the first whose files are
  *                          there - MT-32, SC-55, Gravis UltraSound; a named one is used if its files are there, else
  *                          auto's choice. sc55 is not in the legacy build. Combat Variables' MUSIC entry sets it)

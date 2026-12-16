@@ -2,6 +2,7 @@
 #include "datapath.h"
 
 #include <dirent.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -113,6 +114,34 @@ static uint32_t rd32(const unsigned char *p)
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+typedef struct {
+    FILE *file;
+    uint64_t offset;
+    uint32_t sectors;
+    unsigned stride, payload;
+} iso_track;
+
+static int iso_read(const iso_track *track, uint32_t lba, unsigned char data[ISO_SECTOR])
+{
+    if (lba >= track->sectors) return -1;
+    const uint64_t offset = track->offset + (uint64_t)lba * track->stride + track->payload;
+#ifdef _WIN32
+    if (_fseeki64(track->file, (int64_t)offset, SEEK_SET) != 0) return -1;
+#else
+    if (fseeko(track->file, (off_t)offset, SEEK_SET) != 0) return -1;
+#endif
+    return fread(data, 1, ISO_SECTOR, track->file) == ISO_SECTOR ? 0 : -1;
+}
+
+static int iso_primary(const iso_track *track, unsigned char data[ISO_SECTOR])
+{
+    for (uint32_t lba = 16; lba < 48; lba++) {
+        if (iso_read(track, lba, data) != 0 || memcmp(data + 1, "CD001", 5) || data[0] == 255) break;
+        if (data[0] == 1) return data[156] >= 34 ? 0 : -1;
+    }
+    return -1;
+}
+
 /* "MW2.PRJ;1" and "MW2.PRJ" both match "mw2.prj"; "README." matches "readme". */
 static int iso_name_eq(const unsigned char *name, size_t len, const char *want)
 {
@@ -123,15 +152,14 @@ static int iso_name_eq(const unsigned char *name, size_t len, const char *want)
 }
 
 /* Find want in the directory at (lba, size). Fills the entry's extent. */
-static int iso_find(FILE *f, uint32_t lba, uint32_t size, const char *want,
+static int iso_find(const iso_track *track, uint32_t lba, uint32_t size, const char *want,
                     uint32_t *out_lba, uint32_t *out_size, int *is_dir)
 {
     unsigned char sec[ISO_SECTOR];
     uint32_t done;
-    for (done = 0; done < size; done += ISO_SECTOR) {
+    for (done = 0; done < size && done <= UINT32_MAX - ISO_SECTOR; done += ISO_SECTOR) {
         size_t off = 0;
-        if (fseek(f, (long)(lba + done / ISO_SECTOR) * ISO_SECTOR, SEEK_SET) != 0) return -1;
-        if (fread(sec, 1, ISO_SECTOR, f) != ISO_SECTOR) return -1;
+        if (lba > UINT32_MAX - done / ISO_SECTOR || iso_read(track, lba + done / ISO_SECTOR, sec) != 0) return -1;
         while (off < ISO_SECTOR) {
             unsigned rl = sec[off];
             if (rl == 0) break;                         /* rest of sector is padding */
@@ -152,7 +180,7 @@ static int iso_find(FILE *f, uint32_t lba, uint32_t size, const char *want,
 }
 
 /* Walk dos_path from the root directory. */
-static int iso_lookup(FILE *f, uint32_t lba, uint32_t size, const char *dos_path,
+static int iso_lookup(const iso_track *track, uint32_t lba, uint32_t size, const char *dos_path,
                       uint32_t *out_lba, uint32_t *out_size, int *is_dir)
 {
     char comp[256];
@@ -160,7 +188,7 @@ static int iso_lookup(FILE *f, uint32_t lba, uint32_t size, const char *dos_path
     int r, dir = 1;
     while ((r = next_component(&p, comp, sizeof comp)) == 1) {
         if (!dir) return -1;
-        if (iso_find(f, lba, size, comp, &lba, &size, &dir) != 0) return -1;
+        if (iso_find(track, lba, size, comp, &lba, &size, &dir) != 0) return -1;
     }
     if (r < 0) return -1;
     *out_lba = lba;
@@ -181,13 +209,13 @@ int dp_add_iso_root(const char *iso_path, const char *subdir)
     f = fopen(iso_path, "rb");
     if (!f) return -1;
     r = &g_roots[g_root_count];
-    ok = fseek(f, 16L * ISO_SECTOR, SEEK_SET) == 0 && fread(pvd, 1, ISO_SECTOR, f) == ISO_SECTOR &&
-         pvd[0] == 1 && memcmp(pvd + 1, "CD001", 5) == 0;
+    const iso_track track = {f, 0, UINT32_MAX, ISO_SECTOR, 0};
+    ok = iso_primary(&track, pvd) == 0;
     if (ok) {
         r->iso_lba = rd32(pvd + 156 + 2);    /* root directory record */
         r->iso_size = rd32(pvd + 156 + 10);
         if (subdir && *subdir)
-            ok = iso_lookup(f, r->iso_lba, r->iso_size, subdir, &r->iso_lba, &r->iso_size, &dir) == 0 && dir;
+            ok = iso_lookup(&track, r->iso_lba, r->iso_size, subdir, &r->iso_lba, &r->iso_size, &dir) == 0 && dir;
     }
     fclose(f);
     if (!ok) return -1;
@@ -195,6 +223,105 @@ int dp_add_iso_root(const char *iso_path, const char *subdir)
     strcpy(r->path, iso_path);
     g_root_count++;
     return 0;
+}
+
+static int iso_extent_valid(const iso_track *track, uint32_t lba, uint32_t bytes)
+{
+    return lba < track->sectors && (bytes + (uint64_t)ISO_SECTOR - 1) / ISO_SECTOR <= track->sectors - lba;
+}
+
+/* Use ISO's primary names, without version numbers or special directory entries. */
+static int iso_export_name(char name[256], const unsigned char *record, size_t len)
+{
+    const unsigned count = record[32];
+    if (!count || 33u + count > len) return -1;
+    if (count == 1 && record[33] <= 1) return 0;
+    size_t n = 0;
+    while (n < count && record[33 + n] != ';') {
+        const unsigned char c = record[33 + n];
+        if (!isalnum(c) && c != '_' && c != '.' && c != '-' && c != '$' && c != '~') return -1;
+        name[n++] = (char)c;
+    }
+    while (n && name[n - 1] == '.') n--;
+    if (!n || name[0] == '.') return -1;
+    name[n] = 0;
+    const size_t stem = strcspn(name, ".");
+    if ((stem == 3 && (!strncasecmp(name, "CON", 3) || !strncasecmp(name, "PRN", 3) ||
+                       !strncasecmp(name, "AUX", 3) || !strncasecmp(name, "NUL", 3))) ||
+        (stem == 4 && isdigit((unsigned char)name[3]) &&
+         (!strncasecmp(name, "COM", 3) || !strncasecmp(name, "LPT", 3)))) return -1;
+    return 1;
+}
+
+static int iso_export_file(const iso_track *track, uint32_t lba, uint32_t size, const char *path)
+{
+    FILE *dest = fopen(path, "wb");
+    if (!dest) return -1;
+    unsigned char sector[ISO_SECTOR];
+    int result = 0;
+    while (size && result == 0) {
+        const size_t count = size < ISO_SECTOR ? size : ISO_SECTOR;
+        if (iso_read(track, lba++, sector) != 0 || fwrite(sector, 1, count, dest) != count) result = -1;
+        size -= (uint32_t)count;
+    }
+    if (fclose(dest) != 0) result = -1;
+    return result;
+}
+
+static int iso_export_dir(const iso_track *track, uint32_t lba, uint32_t size, const char *path,
+                          int depth, unsigned *entries)
+{
+    if (depth > 12 || !iso_extent_valid(track, lba, size)) return -1;
+    unsigned char sector[ISO_SECTOR];
+    while (size) {
+        if (iso_read(track, lba++, sector) != 0) return -1;
+        const size_t bytes = size < ISO_SECTOR ? size : ISO_SECTOR;
+        for (size_t at = 0; at < bytes && sector[at]; at += sector[at]) {
+            const unsigned char *record = sector + at;
+            if (record[0] < 34 || record[0] > bytes - at || !*entries) return -1;
+            char name[256], target[1024];
+            const int named = iso_export_name(name, record, record[0]);
+            if (named < 0 || (record[25] & 0x80)) return -1;
+            if (!named) continue;
+            --*entries;
+            const int n = snprintf(target, sizeof target, "%s/%s", path, name);
+            if (n < 0 || (size_t)n >= sizeof target) return -1;
+            const uint32_t start = rd32(record + 2), len = rd32(record + 10);
+            if (!iso_extent_valid(track, start, len)) return -1;
+            if (record[25] & 2) {
+                if (mkdir(target, 0755) != 0 || iso_export_dir(track, start, len, target, depth + 1, entries) != 0) return -1;
+            } else if (iso_export_file(track, start, len, target) != 0) return -1;
+        }
+        size -= (uint32_t)bytes;
+    }
+    return 0;
+}
+
+int dp_export_disc(const char *image, uint64_t offset, uint32_t sectors, unsigned stride, unsigned payload,
+                   const char *dest)
+{
+    if (stride < ISO_SECTOR || payload > stride - ISO_SECTOR) return -1;
+    struct stat info;
+    if (stat(image, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size <= 0 || offset >= (uint64_t)info.st_size)
+        return -1;
+    const uint64_t available = ((uint64_t)info.st_size - offset) / stride;
+    if (!sectors && available <= UINT32_MAX) sectors = (uint32_t)available;
+    if (sectors > available || sectors <= 16) return -1;
+    FILE *file = fopen(image, "rb");
+    if (!file) return -1;
+    iso_track track = {file, offset, sectors, stride, payload};
+    unsigned char pvd[ISO_SECTOR];
+    int result = -1;
+    if (iso_primary(&track, pvd) == 0) {
+        const uint32_t volume = rd32(pvd + 80);
+        unsigned entries = 8192;
+        if (volume > 16 && volume <= sectors) {
+            track.sectors = volume;
+            result = iso_export_dir(&track, rd32(pvd + 158), rd32(pvd + 166), dest, 0, &entries);
+        }
+    }
+    fclose(file);
+    return result;
 }
 
 /* ---- public API ---------------------------------------------------------- */
@@ -270,7 +397,8 @@ int dp_read_file(const char *dos_path, unsigned char **data, size_t *len)
             int dir;
             f = fopen(r->path, "rb");
             if (!f) continue;
-            if (iso_lookup(f, r->iso_lba, r->iso_size, dos_path, &lba, &size, &dir) != 0 || dir ||
+            const iso_track track = {f, 0, UINT32_MAX, ISO_SECTOR, 0};
+            if (iso_lookup(&track, r->iso_lba, r->iso_size, dos_path, &lba, &size, &dir) != 0 || dir ||
                 fseek(f, (long)lba * ISO_SECTOR, SEEK_SET) != 0) {
                 fclose(f);
                 continue;

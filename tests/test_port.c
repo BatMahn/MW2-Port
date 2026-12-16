@@ -26,13 +26,14 @@ static double peak(const float *b, size_t frames)
 
 static void test_cue_sector_sizes(void)
 {
-    char dir[] = "/tmp/mw2-cue-XXXXXX", cue[128], data[128], audio[128];
+    char dir[] = "/tmp/mw2-cue-XXXXXX", cue[128], data[128], audio[128], wav[128];
     unsigned char data_sector[2048] = {0}, audio_sector[2352];
     float sample[2];
     if (!mkdtemp(dir)) { CHECK(0, "create CUE test directory"); return; }
     snprintf(cue, sizeof cue, "%s/disc.cue", dir);
     snprintf(data, sizeof data, "%s/data.bin", dir);
     snprintf(audio, sizeof audio, "%s/audio.bin", dir);
+    snprintf(wav, sizeof wav, "%s/Track02.wav", dir);
     for (size_t i = 0; i < sizeof audio_sector; i += 2) {
         audio_sector[i] = 0;
         audio_sector[i + 1] = 16;
@@ -53,6 +54,10 @@ static void test_cue_sector_sizes(void)
                 " TRACK 02 AUDIO\n PREGAP 00:02:00\n INDEX 01 00:00:%02d\n",
                 mixed ? "" : "FILE \"audio.bin\" BINARY\n", mixed);
         fclose(f);
+        cda_data_track source;
+        CHECK(cdaudio_cue_data(cue, &source) == 0 && !strcmp(source.path, data) &&
+              source.offset == 0 && source.sectors == 1 && source.sector_size == 2048 && source.payload_offset == 0,
+              "setup locates the data extent in a mixed-mode CUE");
         if (cdaudio_open(&disc, cue, NULL) != 0) { CHECK(0, "open CUE with both sector sizes"); continue; }
         cdaudio_track_info(disc, 2, &start, NULL);
         cdaudio_disc_info(disc, NULL, NULL, &leadout);
@@ -60,11 +65,20 @@ static void test_cue_sector_sizes(void)
               "mixed sector widths and pregap produce the correct disc addresses");
         CHECK(cdaudio_play_track(disc, 2) == 0 && cdaudio_render(disc, sample, 1) == 1 &&
               fabsf(sample[0] - 0.125f) < 0.001f, "audio starts at the first PCM sample");
+        CHECK(cdaudio_rip_track(disc, 2, wav) == 0, "write a numbered PCM WAV from the original track");
+        f = fopen(wav, "rb");
+        unsigned char wav_data[44 + sizeof audio_sector];
+        CHECK(f && fread(wav_data, 1, sizeof wav_data, f) == sizeof wav_data && fgetc(f) == EOF &&
+              !memcmp(wav_data, "RIFF", 4) && !memcmp(wav_data + 8, "WAVEfmt ", 8) &&
+              !memcmp(wav_data + 36, "data", 4) && !memcmp(wav_data + 44, audio_sector, sizeof audio_sector),
+              "the WAV contains exactly the original audio sector");
+        if (f) fclose(f);
         cdaudio_close(disc);
     }
     remove(cue);
     remove(data);
     remove(audio);
+    remove(wav);
     rmdir(dir);
 }
 
@@ -156,10 +170,14 @@ int main(int argc, char **argv)
         CHECK(dp_add_iso_root(argv[3], "MECH2") == 0, "open image, MECH2 folder as root");
         CHECK(dp_add_iso_root(argv[3], NULL) == 0, "open image, disc root");
         CHECK(dp_add_iso_root(argv[3], "NOPE") != 0, "missing subfolder rejected");
-        CHECK(dp_read_file("mw2.prj", &a, &la) == 0 && la == 19960257, "MW2.PRJ read from image (lowercase name)");
+        CHECK(dp_read_file("mw2.prj", &a, &la) == 0 && la >= 4 && !memcmp(a, "PROJ", 4),
+              "MW2.PRJ read from image (lowercase name)");
         snprintf(inst, sizeof inst, "%s/MW2.PRJ", argv[2]);
         f = fopen(inst, "rb");
-        if (f) { b = malloc(la); lb = fread(b, 1, la, f); fclose(f); }
+        if (f) {
+            if (a && (b = malloc(la))) lb = fread(b, 1, la, f);
+            fclose(f);
+        }
         CHECK(b && lb == la && memcmp(a, b, la) == 0, "image copy byte-identical to install copy");
         free(a); free(b); a = b = NULL;
         CHECK(dp_read_file("d:\\smk\\aiagrid.smk", &a, &la) == 0 && la > 0, "SMK video from disc root, via drive-letter path");

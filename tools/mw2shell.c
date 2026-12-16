@@ -54,6 +54,9 @@
 #include "cockpitcfg.h"
 #include "portcfg.h"
 #include "datapath.h"
+#if defined(MW2_ONE_BINARY) && !defined(MW2_CLASSIC_MAC)
+#include "discimport.h"
+#endif
 #include "ttext.h"
 #include "prj.h"
 #include "sfx.h"
@@ -6678,6 +6681,161 @@ static void remember_game(const char *game)
     portcfg_save(NULL, &raw);
 }
 
+#if defined(MW2_ONE_BINARY) && !defined(MW2_CLASSIC_MAC)
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(MW2_SDL2)
+typedef struct {
+    SDL_AtomicInt result;
+    char *path;
+    size_t size;
+} disc_dialog;
+
+static void SDLCALL disc_picked(void *userdata, const char *const *files, int filter)
+{
+    disc_dialog *dialog = userdata;
+    int result = files ? 0 : -1;
+    (void)filter;
+    if (files && files[0]) {
+        const int n = snprintf(dialog->path, dialog->size, "%s", files[0]);
+        result = n > 0 && (size_t)n < dialog->size ? 1 : -1;
+    }
+    SDL_SetAtomicInt(&dialog->result, result);
+}
+#endif
+
+static int pick_disc_image(char *path, size_t size)
+{
+#if defined(_WIN32)
+    return mw2_pick_disc_image(path, size);
+#elif defined(__APPLE__)
+    return run_picker("/usr/bin/osascript -e 'POSIX path of (choose file with prompt "
+                      "\"Select your MechWarrior 2 disc image\")' 2>/dev/null", path, size);
+#else
+    static const char *const commands[] = {
+        "command -v zenity >/dev/null 2>&1 || exit 127; zenity --file-selection "
+        "--file-filter='Disc images | *.cue *.CUE *.bin *.BIN *.iso *.ISO' --title='Select your MechWarrior 2 disc image' 2>/dev/null",
+        "command -v kdialog >/dev/null 2>&1 || exit 127; kdialog --getopenfilename "
+        "\"$HOME\" '*.cue *.CUE *.bin *.BIN *.iso *.ISO|Disc images' --title 'Select your MechWarrior 2 disc image' 2>/dev/null",
+    };
+    for (size_t i = 0; i < sizeof commands / sizeof *commands; i++) {
+        const int result = run_picker(commands[i], path, size);
+        if (result >= 0) return result;
+    }
+#ifndef MW2_SDL2
+    const SDL_DialogFileFilter filter = {"Disc images", "cue;bin;iso"};
+    const int video_running = SDL_WasInit(SDL_INIT_VIDEO) != 0;
+    if (video_running || SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+        disc_dialog dialog = {.path = path, .size = size};
+        SDL_SetAtomicInt(&dialog.result, 2);
+        SDL_ShowOpenFileDialog(disc_picked, &dialog, NULL, &filter, 1, NULL, false);
+        int result;
+        while ((result = SDL_GetAtomicInt(&dialog.result)) == 2) {
+            SDL_PumpEvents();
+            SDL_Delay(10);
+        }
+        if (!video_running) SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        return result;
+    }
+#endif
+    return -1;
+#endif
+}
+
+static int setup_choice(const char *title, const char *message, const SDL_MessageBoxButtonData *buttons, int count)
+{
+    const SDL_MessageBoxData dialog = {
+        .flags = SDL_MESSAGEBOX_INFORMATION, .title = title, .message = message,
+        .numbuttons = count, .buttons = buttons
+    };
+    int choice = -1;
+#ifdef MW2_SDL2
+    if (SDL_ShowMessageBox(&dialog, &choice) != 0) return -2;
+#else
+    if (!SDL_ShowMessageBox(&dialog, &choice)) return -2;
+#endif
+    return choice;
+}
+
+static int setup_from_disc(portcfg *cfg, const char *exe_dir, const char *path, int headless)
+{
+    disc_import disc;
+    const char *error = NULL;
+    char *parent = NULL;
+    char game[PORTCFG_PATH];
+    int result = disc_import_open(&disc, path, &error);
+    if (result == 0) {
+        parent = SDL_GetPrefPath("mw2port", "Disc Imports");
+        if (parent) result = disc_import_game(&disc, parent, game, &error);
+        else { result = -1; error = "The per-user game data folder could not be opened."; }
+    }
+    SDL_free(parent);
+    if (result != 0) {
+        fprintf(stderr, "MechWarrior 2 disc import: %s\n", error);
+        if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Disc import", error, NULL);
+        cdaudio_close(disc.audio);
+        return -1;
+    }
+
+    int music = -1;
+    if (disc.audio && !headless) {
+        static const SDL_MessageBoxButtonData buttons[] = {
+            {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Rip music"},
+            {0, 2, "Play from image"},
+            {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Skip music"}
+        };
+        music = setup_choice("MechWarrior 2 CD music",
+                             "Copy the CD audio tracks as WAV files, or play them from this BIN/CUE.",
+                             buttons, (int)(sizeof buttons / sizeof *buttons));
+    }
+    if (music == 1 && disc_import_music(&disc, game) != 0) {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "CD music",
+                                 "The music could not be copied. It will play from the disc image.", NULL);
+        music = 2;
+    }
+    cdaudio_close(disc.audio);
+
+    portcfg raw;
+    portcfg_load(NULL, &raw);
+    snprintf(raw.game, sizeof raw.game, "%s", game);
+    raw.install[0] = raw.cd[0] = raw.music[0] = 0;
+    raw.models[0] = raw.textures[0] = raw.skygnd[0] = raw.skygnd_fog[0] = 0;
+    if (music == 2) snprintf(raw.music, sizeof raw.music, "%s", disc.cue);
+    if (music == 0) snprintf(raw.music, sizeof raw.music, "off");
+    raw.renderer = PORTCFG_ED_DOS;
+    *cfg = raw;
+    if (portcfg_resolve(cfg, exe_dir, NULL) != 0) return -1;
+    if (portcfg_save(NULL, &raw) != 0 && !headless)
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "MechWarrior 2",
+                                 "The game data was imported, but the game could not remember its folder.", NULL);
+    return 0;
+}
+
+static int ask_game_source(portcfg *cfg, const char *exe_dir)
+{
+    static const SDL_MessageBoxButtonData buttons[] = {
+        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Import disc image"},
+        {0, 2, "Choose game folder"},
+        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel"}
+    };
+    for (;;) {
+        const int choice = setup_choice("MechWarrior 2 setup",
+                                        "Select a BIN/CUE or ISO of your MechWarrior 2 DOS CD, or choose an existing game folder.",
+                                        buttons, (int)(sizeof buttons / sizeof *buttons));
+        if (choice == 2 || choice == -2) {
+            if (ask_game_folder(cfg, exe_dir) != 0) return -1;
+            remember_game(cfg->game);
+            return 0;
+        }
+        if (choice != 1) return 1;
+        char path[PORTCFG_PATH];
+        const int picked = pick_disc_image(path, sizeof path);
+        if (picked == 1 && setup_from_disc(cfg, exe_dir, path, 0) == 0) return 0;
+        if (picked < 0) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "MechWarrior 2 setup",
+                                                 "The file picker could not open. You can also pass the image path to mw2.",
+                                                 NULL);
+    }
+}
+#endif
+
 #ifdef MW2_ONE_BINARY
 int glview_main(int argc, char **argv);
 #endif
@@ -6711,16 +6869,27 @@ int main(int argc, char **argv)
             had_game = g_cfg.install[0] != 0;
         }
         if (argc >= 2) { g_cfg.game[0] = 0; g_cfg.install[0] = 0; g_cfg.cd[0] = 0; g_cfg.models[0] = 0; g_cfg.textures[0] = 0; }   /* this run: as given */
+#if defined(MW2_ONE_BINARY) && !defined(MW2_CLASSIC_MAC)
+        if (argc >= 2 && disc_import_path(argv[1])) {
+            if (setup_from_disc(&g_cfg, g_exe_dir, argv[1], headless) != 0) return 2;
+            picked = 1;
+        }
+#endif
 #ifdef MW2_CLASSIC_MAC
         if (!headless && mw2_mac_option_down()) {   /* Option held while launching: choose the game folder again */
             if (ask_game_folder(&g_cfg, g_exe_dir) == 0) { picked = 1; remember_game(g_cfg.game); }
         }
-        if (!picked)
 #endif
-        if (portcfg_resolve(&g_cfg, g_exe_dir, argc >= 2 ? argv[1] : NULL) != 0) {
-            /* none found: ask with the system's folder picker (a double-clicked app has no terminal; its current folder
-             * is "/"), and remember the choice */
+        if (!picked && portcfg_resolve(&g_cfg, g_exe_dir, argc >= 2 ? argv[1] : NULL) != 0) {
+#if defined(MW2_ONE_BINARY) && !defined(MW2_CLASSIC_MAC)
+            if (!headless) {
+                const int setup = ask_game_source(&g_cfg, g_exe_dir);
+                if (setup > 0) return 0;
+                picked = setup == 0;
+            }
+#else
             if (!headless && ask_game_folder(&g_cfg, g_exe_dir) == 0) { picked = 1; remember_game(g_cfg.game); }
+#endif
         }
         if (!picked && !g_cfg.install[0]) {
             fprintf(stderr,
