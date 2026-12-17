@@ -5738,6 +5738,28 @@ def dos_satellite_native_vehicle_motion(c):
 
 
 @sequence
+def dos_satellite_native_plant_outline(c):
+    """Pyre Light's 500 m plant has finer outlines with the same overhead LOD."""
+    import numpy as np
+    from PIL import Image
+
+    r = c.run(secs=2.1, mission='YELLSCN1', mech='maddog/mdg00std', throttle=0,
+              nostart=True, dos_look=True, size='1920x1080', shots=[(2.0, 'plant')],
+              env={'MW2_TEST_FPS': 40, 'MW2_RADARMODE': 2, 'MW2_TEST_PASSIVE': 1,
+                   'MW2_START': '328000,257500', 'MW2_START_HEADING': 213.3, 'MW2_CLAN': 0,
+                   'SDL_AUDIODRIVER': 'none'})
+    with Image.open(r.shots['plant']) as image:
+        pixels = np.asarray(image.crop((891, 681, 904, 710)), dtype=np.int16)
+        interior = image.getpixel((880, 700))
+    red, green, blue = np.moveaxis(pixels, -1, 0)
+    outline = (red > 145) & (red > green + 50) & (green < 65) & (blue < 65)
+    counts = outline.sum(axis=1)
+    c(interior == (0, 0, 0) and 1 <= np.median(counts) <= 3,
+      'the processor keeps its solid overhead silhouette and a fine red edge',
+      f'{interior} fill, median {np.median(counts)} red pixels across edge')
+
+
+@sequence
 def dos_satellite_radar_damage(c):
     """Radar damage can interrupt Satellite View independently of target display static."""
     from PIL import Image
@@ -5757,15 +5779,43 @@ def dos_satellite_radar_damage(c):
     c(max(normal) > 40, 'target display damage leaves the radar picture full size', str(normal))
     widths = set()
     full_size = False
-    for _, name in shots[1:]:
+    first_shrink = None
+    for time, name in shots[1:]:
         with Image.open(run.shots[name]) as image:
             row = [image.getpixel((x, 180)) for x in range(272)]
         full_size |= row[48] == normal
         if row[48] == (0, 0, 0):
+            if first_shrink is None:
+                first_shrink = time
             visible = next((x for x in range(48, len(row)) if row[x] == normal), -1)
             if visible > 48:
                 widths.add(visible)
-    c(len(widths) >= 3 and full_size, 'damaged radar alternates full size with changing inset sizes', str(sorted(widths)))
+    c(first_shrink is not None and first_shrink <= 6.1 and full_size,
+      'the radar can glitch within 546 ticks of a critical, then recover', str(first_shrink))
+    c(len(widths) >= 3 and min(widths) >= 158,
+      'the damaged map changes size and is at most half the viewport width', str(sorted(widths)))
+
+
+@sequence
+def dos_satellite_radar_damage_reentry(c):
+    """Leaving Satellite View briefly does not restart the radar's undamaged interval."""
+    from PIL import Image
+
+    shots = [(5.35, 'before')]
+    shots += [(5.75 + i * .04, f'damage{i}') for i in range(14)]
+    r = c.run(secs=6.5, mission='YELLSCN1', dos_look=True, mech='jenner/jnr00std',
+              size='640x480', throttle=0, nostart=True, shots=shots,
+              keys=[(.5, 'f3'), (1.0, 'shift+x'), (5.4, 'f3'), (5.65, 'f3')],
+              dump='5.35,5.55,6', env={'MW2_TEST_DISPLAY': '1.5:13:3',
+                                       'MW2_TEST_PHIT': '3:2:11:4', 'MW2_CLAN': 0,
+                                       'SDL_AUDIODRIVER': 'none'})
+    c([state['satmap'] for state in r.states[:3]] == [1, 0, 1], 'F3 leaves and reopens the map')
+    interiors = []
+    for _, name in shots:
+        with Image.open(r.shots[name]) as image:
+            interiors.append(image.getpixel((48, 180)) == (0, 0, 0))
+    c(interiors[0] and sum(interiors[1:]) >= 3,
+      'the viewport still flickers when the damaged map is reopened', str(interiors))
 
 
 @sequence
@@ -6894,6 +6944,7 @@ def dos_warhawk_torso_reversal(c):
 @sequence
 def dos_cockpit_turns_between_updates(c):
     """At 144 Hz steering and torso input move the world between DOS updates."""
+    import numpy as np
     from PIL import Image
 
     fps = 144
@@ -6904,15 +6955,24 @@ def dos_cockpit_turns_between_updates(c):
                   hold=[(2.7, 3.5, key)], shots=shots, dump='/0.00694',
                   env={'MW2_TEST_FPS': str(fps), 'MW2_TEST_SKY_STILL': '1',
                        'MW2_TEST_PASSIVE': '1', 'SDL_AUDIODRIVER': 'none'})
-        frames = []
+        frames, reticle_x = [], []
         for _, label in shots:
             with Image.open(r.shots[label]) as image:
                 frames.append(image.crop((131, 105, 341, 150)).tobytes())
+                pixels = np.asarray(image.crop((205, 155, 275, 200)))
+            red, green, blue = np.moveaxis(pixels, -1, 0)
+            _, columns = np.where((green > 100) & (red < 60) & (blue < 55))
+            if columns.size:
+                reticle_x.append(float(columns.mean()))
         changes = sum(a != b for a, b in zip(frames, frames[1:]))
         updates = {state['now'] for state in r.states if shots[0][0] <= state['t'] <= shots[-1][0]}
         c(len(updates) <= 7 and changes >= 15,
           f'{key} moves the cockpit scenery between simulation updates',
           f'{changes} changed frames across {len(updates)} simulation poses')
+
+        c(len(reticle_x) == len(shots) and np.ptp(reticle_x) <= 1.0,
+          f'{key} keeps the main reticle centred during the turn',
+          str([round(x, 2) for x in reticle_x]))
 
 
 @sequence
