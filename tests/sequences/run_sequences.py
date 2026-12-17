@@ -5513,7 +5513,8 @@ def cadet_lower_windows_native_depth(c):
         ('TNW1SCN1', '0', 160, '-24477,19169', (940, 519, 947, 524)),
         ('TNW1SCN1', '0', 200, '-10522,19169', (974, 524, 978, 528)),
         ('TNJ1SCN1', '1', 160, '-24477,19169', (940, 519, 947, 524)),
-        ('TNW1SCN1', '0', 180, '-17500,42000', (960, 531, 968, 538)),
+        # Sample below the foreground crossbeam at this angle.
+        ('TNW1SCN1', '0', 180, '-17500,42000', (960, 534, 968, 538)),
     )
     for mission, clan, heading, start, box in cases:
         run = c.run(f'_{mission}_{heading}', secs=0.8, mission=mission, dos_look=True,
