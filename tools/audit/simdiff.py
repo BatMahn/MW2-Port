@@ -2099,6 +2099,49 @@ def dos_pulse_repeat(rep, rnd, n):
 
 
 @test
+def dos_empty_weapon_release(rep, rnd, n):
+    """The DOS trigger starts an empty weapon, which rejects its first release and then recycles."""
+    e = emu()
+    ctrl, obj, inputs, slots, mount = (e.alloc(size) for size in (0x200, 0x200, 64, 1040, 64))
+    e.w32(ctrl, obj)
+    e.w32(ctrl + 0x54, slots)
+    e.w32(ctrl + 0x68, mount)
+    e.w32(ctrl + 0xa0, 2)
+    e.w32(obj + 4, 1)
+    e.w32(obj + 0x4c, inputs)
+    e.w32(PLAYER, 0)
+    e.stub(0x2e450)
+    e.stub(0x528b0)
+    for slot in range(1, 10):
+        e.w32(slots + slot * 104 + 4, -1)
+    shim = lib('combat').shim_dos_empty_weapon_release
+    for weapon in (3, 10, 11):
+        interval = e.r32(0x9ee58 + weapon * 88 + 72)
+        for opening in (1, interval - 1, interval, interval + 1):
+            ticks = (opening, max(1, interval - opening), 1, 1)
+            for addr, value in ((slots + 4, weapon), (slots + 8, 1), (slots + 32, 0),
+                                (slots + 36, 0), (ctrl + 0x10c, 0), (ctrl + 148, 0)):
+                e.w32(addr, value)
+            expected = []
+            elapsed = 500
+            for frame, step in enumerate(ticks):
+                elapsed += step
+                e.w32(NOW, elapsed)
+                e.w32(TICKS, step)
+                e.w8(inputs + 0x25, int(frame == 0))
+                e.call(0x52080, eax=ctrl)
+                expected.extend((e.rs32(slots + 8), e.rs32(slots + 32), e.rs32(slots + 36),
+                                 e.r16(677443), e.rs32(ctrl + 148)))
+            for unlimited in (0, 1):
+                actual = (ctypes.c_int * 20)()
+                shim(weapon, unlimited, (ctypes.c_int * 4)(*ticks), actual)
+                for frame in range(4):
+                    row = slice(frame * 5, (frame + 1) * 5)
+                    rep.check(expected[row] == list(actual[row]),
+                              (weapon, ticks, unlimited, frame, expected[row], list(actual[row])))
+
+
+@test
 def dos_volley_handoff(rep, rnd, n):
     """Run the native dispatcher as an AI switches targets during overlapping LRM volleys."""
     e = emu()

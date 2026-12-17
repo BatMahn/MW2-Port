@@ -60,6 +60,22 @@ void shim_dos_pulse_repeat(int state, int age, int shots, int selected, int sing
     result[3] = slot->pulses_due;
 }
 
+void shim_dos_empty_weapon_release(int weapon, int unlimited, const int ticks[4], int output[20])
+{
+    combat_unit unit = {.weapon_count = 1, .human = 1, .unlimited_ammo = unlimited};
+    combat_weapon *slot = &unit.weapons[0];
+    *slot = (combat_weapon){.weapon = weapon, .state = CW_READY, .ammo = 0};
+    for (int frame = 0; frame < 4; frame++) {
+        unit.fire_held = frame == 0;
+        combat_dos_player_weapons(&unit, ticks[frame], 1);
+        output[frame * 5 + 0] = slot->state;
+        output[frame * 5 + 1] = slot->ammo;
+        output[frame * 5 + 2] = slot->shots;
+        output[frame * 5 + 3] = slot->pulses_due;
+        output[frame * 5 + 4] = (int)(unit.heat * 65536);
+    }
+}
+
 int shim_dos_damage_shade(const int base[3], const int remaining[3], int divisor,
                           int previous, int damage, int rear, int loc)
 {

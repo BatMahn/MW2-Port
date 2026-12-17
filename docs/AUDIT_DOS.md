@@ -43,6 +43,9 @@ After v2.72, the expanded executable suite passed all 84 groups and 269,036
 assertions with 128 generated cases and seed 2711. The port's DOS objective
 sweep also completed all 59 scenarios using `-dos -no-fallback`.
 
+The empty-weapon dispatch comparison brings the executable suite to 85
+groups and 269,132 passing assertions on the same seed and case count.
+
 | Test | MW2.EXE | Port | Result |
 |---|---|---|---|
 | heat_state | 0x24f90 (sinking, 66 warning, 81 sequence, shutdown, BlowAmmo, restart) | combat_tick | PASS |
@@ -195,6 +198,15 @@ sweep also completed all 59 scenarios using `-dos -no-fallback`.
   positions and animation step.
 - In DOS mode, manual weapon selection begins when the reactor is online. The test presses the weapon selector
   twice during startup and once after the mech comes online.
+- A DOS weapon fitted without ammunition starts its firing cycle on the
+  trigger update. Its first release returns at 0x52653 before it consumes
+  ammunition, allocates a projectile or adds heat. The dispatcher clears
+  the remaining shots and starts recycling on the following update.
+  This applies even with Unlimited Ammo. The port now matches four
+  consecutive updates for an empty LRM 5, Machine Gun and Gauss Rifle.
+  An initially empty launcher in a custom Timber Wolf displays a green
+  zero without a selection frame. The DOS and port green pixel masks
+  agree in the 105 × 50 weapon-list crop at 640 × 480.
 
 ## MechLab saves
 

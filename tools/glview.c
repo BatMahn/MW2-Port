@@ -13857,7 +13857,7 @@ int main(int argc, char **argv)
                     (void)grey; (void)white;
                     /* (state -1 first: a weapon a critical hit destroyed keeps its location and its ammo count, and was
                      * drawn recycling red - user report; the engine switches on the state, -1 -> 8) */
-                    if (cw->state < 0 || cw->ammo == 0 || pu->loc_gone[cw->location]) col = wdark;
+                    if (cw->state < 0 || pu->loc_gone[cw->location] || (g_tex_kind != 3 && cw->ammo == 0)) col = wdark;
                     else if (cw->state == CW_FIRING) col = wgreen;
                     else if (cw->state != CW_READY) col = wred;
                     else if (g_groups[1] & (1u << wi)) col = wwhite;
@@ -13868,7 +13868,7 @@ int main(int argc, char **argv)
                     hud_text(g_hud, (float)ww.rx * ww.ux, (float)ww.ry * ww.uy, line, col);
                     /* the selected weapon: the whole window framed in the text's colour (0x1001e980 -> 0x10006450; the
                      * port had boxed the text alone, 6-8 px left / 3-6 px up of DOSBox's text) */
-                    if (wi == g_sel_weapon) px_frame(&ww, col);
+                    if (wi == g_sel_weapon && (g_tex_kind != 3 || cw->ammo != 0 || cw->state < 0)) px_frame(&ww, col);
                 }
                 HUD_SIDE(0);
             }

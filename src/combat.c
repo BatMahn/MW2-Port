@@ -288,6 +288,14 @@ static void release_due(combat_unit *u, combat_weapon *cw)
             cw->state = CW_RECYCLE;
             break;
         }
+        if (combat_dos && cw->ammo == 0) {
+            /* DOS 0x52653 rejects an empty shot. 0x525df clears the latch
+             * and remaining shots, then the next update begins recycling. */
+            u->ai_latch = 0;
+            u->fire_prev = 0;
+            cw->shots = 0;
+            break;
+        }
         int ok = take_round(u, cw);
         /* 0x100437a0 calls the spawn (0x10043cc0) before it takes the interval off: the projectile's life is the
          * table's +0x4c less slot +0x10 as it stands - the volley timer before this frame's ticks for the first
@@ -869,7 +877,8 @@ static uint32_t trigger_mask(combat_unit *u, float distance, uint32_t mask, int 
         const int slot = combat_weapon_slot(u, i);
         combat_weapon *cw = &u->weapons[slot];
         if (slot < 32 && !(mask & (1u << slot))) continue;
-        if (cw->state == CW_READY && cw->ammo != 0 && !u->loc_gone[cw->location] &&
+        /* DOS checks ammunition at release, after latching the volley. */
+        if (cw->state == CW_READY && (combat_dos || cw->ammo != 0) && !u->loc_gone[cw->location] &&
             (u->human || distance <= range_cm(cw->weapon)) &&
             /* AI (0x100232b0): fire a weapon only if heat + its heat stays under 65 */
             !(u->hold_fire_above > 0 && u->heat + weapon_spec(cw->weapon).heat >= u->hold_fire_above)) {
