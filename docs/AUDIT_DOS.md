@@ -250,6 +250,12 @@ sweep also completed all 59 scenarios using `-dos -no-fallback`.
   displaced item, including any saved in another section. After
   reassignment, DOS and the port produce identical 506-byte saves
   in both the two-torso test and the split LRM 20 test.
+- The DOS delete dialog has Yes and No buttons. No, Escape and Enter
+  leave the design selected and the file intact. Confirming deletion
+  selects the next variant (0x34f45) or wraps to Primary after the last
+  one. Deleting variant #6 and customizing the selected variant #7
+  reuses number #6 and produces identical 506-byte saves. The port
+  previously displayed one blank button and could delete on Escape.
 
 ## Render comparison
 

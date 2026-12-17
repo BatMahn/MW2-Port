@@ -12728,6 +12728,49 @@ def lab_creates_numbered_copies_and_moves_weapon_selection(c):
 
 
 @sequence
+def lab_delete_variant_confirms_and_reuses_number(c):
+    """No preserves the design. Yes advances to the next variant and the next save fills the gap."""
+    from pathlib import Path
+    d = Path(OUT) / c.name
+    d.mkdir(parents=True, exist_ok=True)
+    game = Path(tempfile.mkdtemp(prefix='game-', dir=d))
+    mek_dir = game / 'MEK'
+    mek_dir.mkdir()
+    disc = Path(GAME).parent / 'MECH2'
+    for name, source in (('DATABASE.MW2', disc), ('MW2.PRJ', disc), ('SMK', Path(DISC))):
+        (game / name).symlink_to(source / name)
+    shell = Path(REPO) / 'mw2shell'
+    if not shell.is_file():
+        c.note('mw2shell not built: skipped')
+        return
+
+    for name, clicks in (('primary', '100,433'), ('edited', '45,188;229,101;230,223;230,223;100,433')):
+        env = _shell_env(str(d), MW2_SHELL_LAB_EDIT='tbr00std', MW2_SHELL_FRAMES=3,
+                         MW2_LAB_CLICKS=clicks, MW2_SHELL_SHOT=d / (name + '.ppm'))
+        subprocess.run([shell, game], env=env, check=True, capture_output=True, timeout=20 * TSCALE)
+    first = mek_dir / 'tbr00usr.mek'
+    second = mek_dir / 'tbr01usr.mek'
+    previous = second.read_bytes()
+    c(first.read_bytes()[:-50] != previous[:-50], 'the two variants start with different weapons')
+    clicks = (
+        '250:250,448;450:541,456;650:350,277;700:350,277,up;'  # cancel deletion of #2
+        '900:250,448;1100:541,456;1300:290,276;1350:290,276,up;'  # delete #1
+        '1550:100,433;1900:100,433'  # customize the next variant and save as #1
+    )
+    env = _shell_env(str(d), SDL_RENDER_DRIVER='software', MW2_NO_INTRO=1, MW2_SHELL_SCREEN=9,
+                     MW2_SHELL_CLAN=0, MW2_SHELL_FROM=11, MW2_SHELL_PUSH=clicks)
+    with subprocess.Popen([shell, game], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+        try:
+            output, _ = proc.communicate(timeout=3.5 * TSCALE)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            output, _ = proc.communicate()
+    c(second.is_file() and second.read_bytes() == previous, 'No leaves the second variant intact', output[-400:])
+    c(first.is_file() and first.read_bytes()[:-50] == previous[:-50],
+      'saving after deletion copies the selected next variant into the freed number', output[-400:])
+
+
+@sequence
 def lab_heat_sinks_round_on_reload(c):
     """The DOS editor saves the count rounded from the signed heat-sink mass."""
     from pathlib import Path

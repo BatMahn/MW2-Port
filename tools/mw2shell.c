@@ -75,16 +75,18 @@ static SDL_Renderer *g_rd;   /* the shell's renderer (set in main) */
 static bool shell_poll(SDL_Event *e)
 {
     static float wheel_acc;
-    {   /* TEST ONLY: MW2_SHELL_PUSH="ms:x,y;ms:x,y" - left clicks at 640 x 480 coordinates, ms after start-up */
+    {   /* TEST ONLY: MW2_SHELL_PUSH="ms:x,y;ms:x,y,up" - left button events at 640 x 480 coordinates */
         static const char *q;
         static Uint64 t0;
         const char *env = mw2_development_env("MW2_SHELL_PUSH");
         if (env && !t0) { t0 = SDL_GetTicks(); q = env; }
         if (q && *q) {
-            int ms = 0, x = 0, y = 0;
-            if (sscanf(q, "%d:%d,%d", &ms, &x, &y) == 3 && SDL_GetTicks() - t0 >= (Uint64)ms) {
+            int ms = 0, x = 0, y = 0, end = 0;
+            if (sscanf(q, "%d:%d,%d%n", &ms, &x, &y, &end) == 3 && SDL_GetTicks() - t0 >= (Uint64)ms) {
+                const bool up = strncmp(q + end, ",up", 3) == 0;
                 memset(e, 0, sizeof *e);
-                e->type = SDL_EVENT_MOUSE_BUTTON_DOWN; e->button.button = SDL_BUTTON_LEFT; e->button.down = true;
+                e->type = up ? SDL_EVENT_MOUSE_BUTTON_UP : SDL_EVENT_MOUSE_BUTTON_DOWN;
+                e->button.button = SDL_BUTTON_LEFT; e->button.down = !up;
                 e->button.x = (float)x; e->button.y = (float)y;
                 if (MW2_DEVELOPMENT_LOGS) fprintf(stderr, "PUSH %d ms: click %d,%d\n", ms, x, y);
                 while (*q && *q != ';') q++;
@@ -3181,7 +3183,6 @@ static void diag_draw(const uint8_t *shp, size_t len, int selected)   /* FUN_000
 }
 static void dlg_g(int x, int y, const char *t) { draw_text(&g_fthin, x, y, t, (const uint8_t (*)[3])g_bg.pal, 6); }   /* information */
 static void dlg_w(int x, int y, const char *t) { draw_text(&g_fthin, x, y, t, (const uint8_t (*)[3])g_bg.pal, -1); }  /* clickable */
-static int shell_confirm(SDL_Renderer *rd, SDL_Texture *tx, int headless, const char *msg);
 /* returns 1 if saved (out = the new loadout name), 0 on ABORT, -3 to quit */
 static int g_menu_next;   /* the screen the global menu picked from CUSTOMIZE (run_customize returns -4) */
 static int run_customize(SDL_Renderer *rd, SDL_Texture *tx, int headless, int frames, int clan, int m, const char *loadout, char *out)
@@ -3596,14 +3597,6 @@ static int run_customize(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fr
     free(diag);
     return result;
 }
-/* Yes / No: 1 for Yes */
-static int shell_confirm(SDL_Renderer *rd, SDL_Texture *tx, int headless, const char *msg)
-{
-    char m2[220];
-    snprintf(m2, sizeof m2, "%s%s", msg, strchr(msg, '#') ? "" : "#Yes|No");
-    return shell_dialog(rd, tx, headless, m2, 1) == 0;
-}
-
 /* ---- the Mech Lab (screen 9, FUN_000339e0), main page; laid out from a DOS capture: header (label font, centred)
  * "CALLSIGN: <pilot> (<KDMT>.00 T MAX)" at y 4 and the chassis at y 27; left panel wwomp1 (12,52): "Variant: <config>"
  * (21,63), COMPONENT / MASS / NOTES at y 86 (x 21 / 99 / 148), ten rows from y 108 every 11, Used / Max Mass at 230 / 241;
@@ -3695,11 +3688,15 @@ static int run_mech_lab(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fra
                     int x = e.button.x, y = e.button.y, h = -1;
                     for (i = 0; i < 8; i++) if (x >= HS[i][0] && x <= HS[i][2] && y >= HS[i][1] && y <= HS[i][3]) h = i;
                     if (x >= HS[10][0] && x <= HS[10][2] && y >= HS[10][1] && y <= HS[10][3] && nv && strstr(var[vi], "usr")) {   /* DELETE (user designs) */
-                        if (shell_confirm(rd, tx, headless, "Delete this 'Mech?|Are you sure?#")) {
-                            char path[1100];
-                            snprintf(path, sizeof path, "MEK\\%s.MEK", var[vi]);
-                            if (dp_resolve(path, path, sizeof path) == 0) remove(path);
-                            nv = mek_variants(lance_mech_code(m), var, sizeof var / sizeof *var); vi = 0;
+                        if (shell_dialog(rd, tx, headless, "Delete this 'Mech?|Are you sure?#Yes|No", 1) == 0) {
+                            char name[24], path[PORTCFG_PATH];
+                            struct stat st;
+                            snprintf(name, sizeof name, "MEK\\%.8s.MEK", var[vi]);
+                            if (dp_resolve_in(g_dir, name, path, sizeof path) == 0 &&
+                                stat(path, &st) == 0 && S_ISREG(st.st_mode) && remove(path) == 0) {
+                                nv = mek_variants(lance_mech_code(m), var, sizeof var / sizeof *var);
+                                if (vi >= nv) vi = 0;   /* DOS 0x34f45 selects the next variant or wraps to Primary. */
+                            }
                         }
                         load_bg(clan == 1 ? 21 : clan >= 2 ? 9 : 14);
                         continue;
