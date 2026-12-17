@@ -221,6 +221,11 @@ sweep also completed all 59 scenarios using `-dos -no-fallback`.
   points, 12.00 tons of armor, and 67.00 tons total.
 - Four focused MechLab sequences pass after the armor fix. A release
   shell build passes the development diagnostics check.
+- Accepting User Variant #6 in the Wolf MechLab carries the custom Timber
+  Wolf into Sable Flame in both versions. The 144-byte `USERSTAR.BWD`
+  records differ only in the capitalization of `TBR05USR`. The DOS
+  cockpit shows the eight fitted weapons, and the port's simulation
+  loads the same eight weapons and the custom armor from that variant.
 
 ## Render comparison
 
