@@ -230,6 +230,11 @@ sweep also completed all 59 scenarios using `-dos -no-fallback`.
   jump jet in the freed torso slot, and adding an LRM 5 with its ammo
   produce identical 506-byte Timber Wolf saves. The save carries the
   new jump rating and links the added ammo bin to the LRM 5.
+- Adding a right hand actuator moves the Ferro-Fibrous from its slot to
+  the unassigned list. After reassigning it and fitting three MASC
+  criticals into the left arm, the DOS and port saves again match all
+  506 bytes. All five Bone Machine behavior regressions also passed
+  after v2.73.
 
 ## Render comparison
 
