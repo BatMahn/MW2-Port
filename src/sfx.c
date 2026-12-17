@@ -328,43 +328,51 @@ static void mix_voices(sfx *s, float *o, int frames, int rate_ratio)
     for (int k = 0; k < SFX_VOICES; k++) {
         voice *vc = &s->v[k];
         if (!vc->c || vc->start_tick) continue;
-        const double step = vc->step * rate_ratio;
+        double step = vc->step * rate_ratio;
+        if (s->dos) {
+            /* 0x86974 uses 16.16 stepping, with the SB16 preference of 655
+             * around unity. It starts each transfer with a half-sample carry. */
+            const double fixed_step = floor(step * 65536.0);
+            step = fabs(fixed_step - 65536.0) <= 655.0 ? 1.0 : fixed_step / 65536.0;
+            if (vc->pos >= 0) vc->pos = floor(vc->pos) + 0.5;
+        }
         for (int f = vc->is_voice == SFX_SPEECH ? speech_hold : 0; f < frames; f++) {
-            int i, n = vc->c->len;
+            int n = vc->c->len;
             if (vc->pos < 0) { vc->pos += step; continue; }   /* not started yet: the sound's travel time */
-            i = (int)vc->pos;
-            float smp, fr, a, b, env = 1.0f;
-            float left = vc->l, right = vc->r;
-            if (i >= n) {
-                if (vc->loop) { vc->pos = 0; i = 0; }
+            if (vc->pos >= n) {
+                if (vc->loop) vc->pos = s->dos ? 0.5 : 0.0;
                 else if (continue_speech(s, vc)) {
                     if (vc->start_tick == DOS_SPEECH_WAIT_SUFFIX) break;
-                    i = (int)vc->pos;
                     n = vc->c->len;
                 }
                 else { vc->c = NULL; break; }
             }
-            /* Interpolate between source samples. The 3D mixer keeps its short edge fade.
-             * DOS Sound Blaster captures use the whole waveform at its original gain. */
-            fr = (float)(vc->pos - (double)i);
-            a = ((float)vc->c->data[i] - 128.0f) / 128.0f;
-            b = i + 1 < n ? ((float)vc->c->data[i + 1] - 128.0f) / 128.0f : (vc->loop ? ((float)vc->c->data[0] - 128.0f) / 128.0f : 0.0f);
-            if (s->dos && vc->is_voice) {
-                /* Miles rounds each centered speech sample down before it reaches the DAC. */
-                a = floorf(a * left * 128.0f) / 128.0f;
-                b = floorf(b * left * 128.0f) / 128.0f;
-                left = right = 1.0f;
+            const int i = (int)vc->pos;
+            float smp = ((float)vc->c->data[i] - 128.0f) / 128.0f;
+            if (!s->dos) {
+                /* The 3D mixer interpolates each voice and fades its edges. */
+                const float fr = (float)(vc->pos - i);
+                const float b = i + 1 < n ? ((float)vc->c->data[i + 1] - 128.0f) / 128.0f :
+                                vc->loop ? ((float)vc->c->data[0] - 128.0f) / 128.0f : 0.0f;
+                smp += (b - smp) * fr;
+                if (!vc->loop) {
+                    const float ramp = 28.0f;   /* source samples (2.5 ms at 11025 Hz) */
+                    float env = 1.0f;
+                    if (vc->pos < ramp) env = (float)vc->pos / ramp;
+                    if ((double)n - vc->pos < ramp) env = (float)(((double)n - vc->pos) / ramp);
+                    smp *= env;
+                }
             }
-            smp = a + (b - a) * fr;
-            if (!s->dos && !vc->loop) {
-                float ramp = 28.0f;   /* source samples (2.5 ms at 11025 Hz) */
-                if (vc->pos < ramp) env = (float)vc->pos / ramp;
-                if ((double)n - vc->pos < ramp) env = (float)(((double)n - vc->pos) / ramp);
+            float left = smp * vc->l, right = smp * vc->r;
+            if (s->dos) {
+                /* 0x79110 builds signed 16-bit channel contributions.
+                 * The 32-bit accumulator at 0x86572 keeps all their bits. */
+                left = floorf(left * 32768.0f) / 32768.0f;
+                right = floorf(right * 32768.0f) / 32768.0f;
             }
-            smp *= env;
             s->mixed_frames++;
-            o[f * 2] += smp * left;
-            o[f * 2 + 1] += smp * right;
+            o[f * 2] += left;
+            o[f * 2 + 1] += right;
             vc->pos += step;
         }
         /* An IRQ completes a DOS clip even when its last sample fills the block. */
@@ -384,6 +392,9 @@ static void mix_dos(sfx *s, float *o, int frames)
             float *next = s->dos_blocks[s->dos_read_block ^ 1];
             memset(next, 0, sizeof s->dos_blocks[0]);
             mix_voices(s, next, DOS_BLOCK_FRAMES, DOS_OUTPUT_RATIO);
+            /* Miles clips the mixed channels and takes the high byte (0x8547b). */
+            for (int i = 0; i < DOS_BLOCK_FRAMES * 2; i++)
+                next[i] = fminf(127.0f, fmaxf(-128.0f, floorf(next[i] * 128.0f))) / 128.0f;
         }
         const float *block = s->dos_blocks[s->dos_read_block];
         const int at = phase / DOS_OUTPUT_RATIO;

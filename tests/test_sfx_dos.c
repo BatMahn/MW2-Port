@@ -65,6 +65,33 @@ int main(void)
     read_block(&s, samples);
     assert(samples[0] > 0 && samples[0] == samples[1]);
 
+    unsigned char overlap[] = {129, 127, 255, 0};
+    s.cache[71] = (clip){overlap, sizeof overlap, 0};
+    s.cache[72] = (clip){overlap, sizeof overlap, 0};
+    sfx_play(&s, 71, 64, 0.0f);
+    sfx_play(&s, 72, 64, 0.0f);
+    read_block(&s, samples);
+    read_block(&s, samples);
+    /* The contributions add before rounding, with signed 8-bit limits. */
+    assert(samples[0] == 1.0f / 128.0f);
+    assert(samples[8] == -2.0f / 128.0f);
+    assert(samples[16] == 127.0f / 128.0f);
+    assert(samples[24] == -1.0f);
+
+    unsigned char varying[2048];
+    for (size_t i = 0; i < sizeof varying; i++) varying[i] = (unsigned char)(128 + i % 64);
+    assert(sfx_play_pcm(&s, varying, sizeof varying, 11466, 1.0f, 1) == 0);
+    read_block(&s, samples);
+    assert((int)s.v[8].pos == 532);
+    sfx_pcm_rate(&s, varying, 9922);
+    read_block(&s, samples);
+    assert(samples[13 * 4 * 2] == 14.0f / 128.0f);
+    assert((int)s.v[8].pos == 993);
+    sfx_pcm_rate(&s, varying, 11135);
+    read_block(&s, samples);
+    assert(samples[6 * 4 * 2] == (varying[532 + 5] - 128) / 128.0f);
+    assert((int)s.v[8].pos == 1505);
+
     SDL_DestroyAudioStream(s.stream);
     return 0;
 }

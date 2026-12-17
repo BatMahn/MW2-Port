@@ -2345,13 +2345,30 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   Jade Falcon Cadet Training recordings match the same calculation
   with 51/128. DOS 0x40ad6 rounds 100 times the Voice
   slider to the Miles level, and 0x79159 adds one to any nonzero level.
-  DOS mission, instructor and cockpit speech now use that gain and
-  round down each signed source sample before host-rate interpolation.
+  DOS mission, instructor and cockpit speech use that gain. An isolated
+  line rounds each signed sample down at the digital output.
   A direct comparison of the port mixer with the captured DMA bytes
   matches all 520,608 speech samples in both stereo channels at full
   and half gain, up from 156,309 with the previous unrounded output.
   Changes to the Voice slider also reach speech already playing, as
   in DOS 0x42230.
+- With overlapping digital voices, Miles accumulates the gain and pan
+  contributions from 0x79110 at 16-bit precision (0x86572). It clips
+  the sum to the signed 16-bit range and takes its high byte at
+  0x8547b. The port applies that conversion before host interpolation
+  and keeps external music outside the DOS digital accumulator.
+  An executable comparison with those original routines matches all
+  65,536 stereo output bytes across 64 cases with up to eight overlapping
+  clips, including speech mixed with effects and saturation in both
+  directions. These cases use the Sound Blaster's 11,025 Hz source rate.
+- For pitched scenery loops, Miles 0x86974 selects input samples with a
+  16.16 step and starts each transfer with a half-sample carry. The
+  Sound Blaster 16 trace reads a tolerance of 655 in that fixed-point
+  scale around unity. Rates within it advance one input sample per
+  output sample. An executable comparison changes rate on each of
+  12 consecutive blocks, covers one loop wrap and both near-unity
+  cases, and matches all 12,288 stereo output bytes and all 12 source
+  positions.
 - DOS applies the Effects slider to the requested level at 0x40ad6,
   then clamps the result in Miles at 0x79110. The scenery loop rounds
   the scaled level before dividing by four at 0x40fcb. A positive
