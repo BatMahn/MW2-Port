@@ -30,7 +30,7 @@ static inline float sfx_pan(int p)
  * by voice instead. */
 void sfx_set_gains(sfx *s, float effects, float voice);
 int sfx_play_voice(sfx *s, int index, float volume);
-/* Play both parts on one voice, with the mixer advancing to the suffix. */
+/* Play both parts on one voice. DOS feeds the reserved suffix on a game update. */
 int sfx_play_voice_pair(sfx *s, int index, int suffix, float volume);
 /* Play the alert now and resume any other speech after it finishes. */
 void sfx_play_priority_voice(sfx *s, int index, float volume);

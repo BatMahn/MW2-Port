@@ -3255,7 +3255,7 @@ def dos_radio_skips_unplayable_entries(c):
 
 @sequence
 def dos_radio_suffix_survives_a_long_update(c):
-    """A two-part announcement can finish while the game waits for its next update."""
+    """The first update after a stall feeds the reserved second part."""
     after_stall = 3700
     ticks = [*range(168, 3151, 14), *range(after_stall, 4200, 14)]
     run = c.run(secs=22, mission='YELLSCN1', dos_look=True, throttle=0, twist=0,
@@ -3267,8 +3267,9 @@ def dos_radio_suffix_survives_a_long_update(c):
     resumed_ms = (after_stall * 1000 + 181) // 182
     c([index for _, index, _ in voices] == ['65', '80']
       and round(float(voices[0][0]) * 1000) < resumed_ms
-      and mission is not None and int(mission[1]) == resumed_ms,
-      'the queued mission line can begin on the first update after both parts finish',
+      and abs(round(float(voices[1][0]) * 1000) - resumed_ms) <= 5
+      and mission is not None and resumed_ms + 865 <= int(mission[1]) <= resumed_ms + 955,
+      'the resumed update feeds the suffix before the queued mission line',
       str((voices, mission and mission[1], resumed_ms)))
     c([volume for _, _, volume in voices] == ['0.79', '0.79']
       and re.search(r'^SFXLOG [\d.]+ snd 338 vol 0\.79 voice$', run.out, re.M),

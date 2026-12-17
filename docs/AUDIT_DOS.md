@@ -2293,15 +2293,17 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   replay started them at 3086, 3301, 3463 and 3677. At 40,000 cycles, the
   corresponding DOS ticks are 3115, 3350, 3513 and 3736, while the port
   started at 3103, 3315, 3479 and 3702. A constant adjustment to the
-  reported duration would not reproduce both cadences. The port now
-  starts the suffix from its mixer on the same channel and keeps the
-  mission dispatcher waiting until the full pair ends. An SDL callback
-  check advances to the suffix with the game thread idle. Mixer checks
-  also cover interruption of either part, pausing and muting. In a
-  Pyre Light replay with a gap in game updates, the following mission
-  line starts on the first update back at 20,330 ms. The old port began
-  the suffix on that update and reached the mission line at 21,253 ms.
-  Exact Sound Blaster buffer and interrupt timing remain unmodeled.
+  reported duration would not reproduce both cadences. A follow-up trace
+  separates the callback's reservation from the game thread's first feed.
+  Pyre Light reserves the first Autopilot suffix at tick 3307. Temporarily
+  withholding the call from 0x43e56 leaves the same handle reserved until
+  the feed resumes at tick 3673. No later radio entry passes it. The port
+  now reserves the channel in its mixer callback and feeds the suffix on
+  the next game update. A direct mixer check exercises the held channel,
+  resumed audio, and cancellation before the first feed. The stalled
+  Pyre Light regression verifies that the next mission line waits for
+  the suffix to finish. Exact Sound Blaster buffer and interrupt timing
+  remain unmodeled.
 - Capturing the original stereo DMA bytes separately from the
   callbacks shows which differences reach the audio output. In the
   40,000-cycle Pyre Light run the opening transmission and Autopilot
