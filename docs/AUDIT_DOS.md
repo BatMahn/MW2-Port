@@ -1682,9 +1682,12 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
 - The DOS Gouraud rasterizer at 0x59e77 can draw a one-pixel span even when
   integer projection merges two corners or reverses a narrow face's
   winding. Software Vulkan now gives these ranked faces enough coverage
-  for the original span. All ten later motion captures match DOS exactly.
-  The opening sweep matches 64 of 65 frames. The remaining difference is
-  palette index 0x0e instead of 0x0f at (312,159) in Mary at 640 × 480.
+  for the original span. All sixteen later motion captures match DOS
+  exactly, including the six VGA and XGA captures. Across 85 Vulkan
+  viewports, 27,528,190 of 27,528,192 indices match. The Mary opening
+  differs at (312,159), where the port draws index 0x0e and DOS draws
+  0x0f. The first Falcon training glance differs at (400,232), where
+  the port draws index 0xed and DOS draws 0xe0.
 - The original renderer rejects polygons beyond the view distance even when
   their object's bounding sphere overlaps the visible region. MW2.EXE
   0x3e1de rejects a polygon when all its corners exceed the far depth set by
