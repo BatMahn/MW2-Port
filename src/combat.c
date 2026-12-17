@@ -1066,10 +1066,11 @@ int combat_jettison(combat_unit *u, int wi)
     if (!u || wi < 0 || wi >= u->weapon_count) return 0;
     cw = &u->weapons[wi];
     if (weapon_spec(cw->weapon).per_volley <= 0 || cw->ammo <= 0) return 0;   /* an energy weapon (-1) or empty */
-    /* engine 0x10044220: the count goes to 0 and the weapon is spent (state -1); its bins are left as they are,
-     * which is harmless - a bin feeding a weapon with no rounds neither explodes nor cooks off (0x100167b0, 0x10015e10) */
+    /* DOS 0x52bb6 and Win95 0x10044220 zero the weapon's ammo and mark it spent.
+     * Its bins retain their counters. The ammo damage routines check the weapon's total. */
     cw->ammo = 0;
-    cw->state = -1; cw->shots = 0;
+    cw->state = -1;
+    if (!combat_dos) cw->shots = 0;
     return 1;
 }
 

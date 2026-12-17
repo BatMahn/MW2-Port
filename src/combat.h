@@ -290,7 +290,7 @@ int  combat_hit(combat_unit *t, int w, int loc, float rel_angle, unsigned *rng);
 float combat_weapon_speed(int w);   /* cm per tick */
 float combat_weapon_range(int w);   /* table +0x40, cm */
 int   combat_weapon_min_range(int w);
-/* JETTISON_AMMO (engine 0x10044220): the weapon's ammunition dumped - its count and the matching bins emptied.
+/* JETTISON_AMMO (DOS 0x52b20, Win95 0x10044220): the selected weapon is marked spent and its ammunition total is zeroed.
  * Returns 1 if there was any. */
 int  combat_jettison(combat_unit *u, int wi);
 /* a critical on the item of the unit's first ammunition bin that can explode (rounds left, not LRM 20 ammunition;

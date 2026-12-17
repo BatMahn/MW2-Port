@@ -213,6 +213,10 @@ groups and 269,132 passing assertions on the same seed and case count.
   An initially empty launcher in a custom Timber Wolf displays a green
   zero without a selection frame. The DOS and port green pixel masks
   agree in the 105 × 50 weapon-list crop at 640 × 480.
+- The native jettison handler at 0x52b20 marks the selected weapon spent and clears its ammunition total,
+  leaving its pending shot counter, bins and the other weapons alone. A successful dump requests sound 179
+  before and after posting the original acknowledgement for 364 ticks. The Timber Wolf replay checks both
+  sound requests, the acknowledgement, and that a second attempt does nothing.
 
 ## MechLab saves
 

@@ -1394,6 +1394,24 @@ def jettison_ammo(c):
 
 
 @sequence
+def dos_jettison_ammo(c):
+    """DOS dumps only the selected launcher and plays both acknowledgement cues."""
+    select_lrm = [(t0 + 6, t1 + 6, key) for t0, t1, key in LRM_SELECT]
+    r = c.run(secs=14, dos_look=True, hold=select_lrm, keys=[(11, 'k'), (12, 'k')],
+              env={'MW2_SFX_LOG': 1})
+    before, after = r.at(10.7), r.at(11.3)
+    selected = before['sel']
+    c(before['w'][selected][:3] == (0, 1, 120), 'an LRM 20 with ammunition is selected', str(before['w'][selected]))
+    c(after['w'][selected][:3] == (0, -1, 0), 'the selected LRM is spent after the dump', str(after['w'][selected]))
+    c(before['w'][:selected] + before['w'][selected + 1:] == after['w'][:selected] + after['w'][selected + 1:],
+      'the other weapons and their ammunition are unchanged')
+    c(len(re.findall(r'^MSG now=\d+ Ammo for current weapon jettisonned\.$', r.out, re.M)) == 1,
+      'the original acknowledgement is displayed once')
+    cues = re.findall(r'^SFXLOG ([\d.]+) snd 179 ', r.out, re.M)
+    c(cues == ['11.000', '11.000'], 'both cues play on the first dump', str(cues))
+
+
+@sequence
 def masc_not_fitted(c):
     """v on a mech without MASC: 'Not equipped with MASC.'; speed unchanged"""
     # v once the speed has settled: the engine's throttle chain (msim_drive_step) is still ~10 % short 1 s after FULL

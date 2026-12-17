@@ -10519,7 +10519,11 @@ int main(int argc, char **argv)
                     /* engine 0x10044220: the selected weapon's ammunition, if it has any: sound 0xb3, the message */
                     if (combat_jettison(&g_sim.player_unit, g_sel_weapon)) {
                         if (g_sfx) sfx_play(g_sfx, 0xb3, 0x64, 0.0f);   /* 0x10044271 / 0x100442ae: volume 0x64 */
-                        hud_message_v("Ammo for current weapon jettisoned.", 0);
+                        if (msim_dos_int) {
+                            /* 0x52b58 and 0x52b9b request the same effect on either side of the HUD message. */
+                            hud_message_ex("Ammo for current weapon jettisonned.", 0x16c, 0x32);
+                            if (g_sfx) sfx_play(g_sfx, 0xb3, 0x64, 0.0f);
+                        } else hud_message_v("Ammo for current weapon jettisoned.", 0);
                     }
                 }   /* engine: zoom_factor_reset -> 1 (DOS Ctrl+Z) */
                 else if (g_world && A("FEET_TO_TORSO")) g_feet_to_torso = 1;
