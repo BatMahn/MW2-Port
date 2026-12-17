@@ -11974,7 +11974,8 @@ int main(int argc, char **argv)
                     .terrain_only = map_only && g_sim.now == last_map_lods && !mw2_development_env("MW2_HULL_FULL")
                 };
 #if !defined(MW2_CLASSIC_MAC) && !defined(MW2_SDL2)
-                if (g_lodq == 1) camera.scenery_detail_floor = 100000;
+                /* Keep the extended detail range on the native presets. */
+                if (g_lodq == 1 && !fixed_dos_raster) camera.scenery_detail_floor = 100000;
 #endif
                 /* DOS selects the cockpit models before selecting the
                  * overhead models. Repeat both passes on simulation updates. */

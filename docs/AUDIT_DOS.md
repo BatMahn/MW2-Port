@@ -1665,6 +1665,10 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   restores the native sort order. In Umber Wall, fixed-point scenery
   yaw puts the offscreen corner at x=-668 and restores the two affine
   samples. All 79 sampled OpenGL viewports now match DOS pixel for pixel.
+  The 1 km High Display Detail extension later changed these scene
+  representations in fixed DOS modes. Keeping that extension on the
+  native presets restores the checked Umber Wall terrain samples and
+  Irenes edge pixel at 640 × 480 with High Display Detail selected.
   The normal OpenGL build passes both added terrain checks and all
   five Bone Machine regression sequences.
 - The original renderer rejects polygons beyond the view distance even when
