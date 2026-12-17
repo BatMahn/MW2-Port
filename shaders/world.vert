@@ -440,7 +440,8 @@ void main() {
       // Integer projection can merge corners or reverse a thin face's winding.
       // Its original depth rank remains valid for the fragment's inclusive span.
       bool collapsed_gouraud = ranked_gouraud && collapsed_edge && extent.y > 0.0;
-      bool narrow_gouraud = extent.y >= 3.0 && abs(area) <= extent.y && (ranked_gouraud || area >= 0.0);
+      float thin_extent = ranked_gouraud && area < 0.0 ? max(extent.x, extent.y) : extent.y;
+      bool narrow_gouraud = extent.y >= 3.0 && abs(area) <= thin_extent && (ranked_gouraud || area >= 0.0);
       bool thin_gouraud = u_dos == 1 && near_plane > 0 && pit == 0 && span_kind == 3 && a_texsel != 0.0 &&
                           (collapsed_gouraud || (!collapsed_edge && (narrow_gouraud || (area >= 0.0 && capped_miter))));
       if (thin_flat || thin_gouraud) {
@@ -457,7 +458,7 @@ void main() {
         if (length(off) > miter_limit) off = off / length(off) * miter_limit;
         // Match the fragment span's integer projection. A unit w keeps the
         // assigned depth rank exact through viewport clipping and rasterization.
-        if (ranked_gouraud) gl_Position = vec4((Q[j] + off) / h, a_tic.x, 1.0);
+        if (ranked_gouraud || ranked_flat) gl_Position = vec4((Q[j] + off) / h, a_tic.x, 1.0);
         else gl_Position.xy += off / h * gl_Position.w;
       }
     }

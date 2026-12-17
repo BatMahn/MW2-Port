@@ -39,6 +39,10 @@ For v1.1.49, all 17 tests passed at 100 cases each across seeds 47 and 149. The 
 found 35 mismatches in v1.1.48 and none in v1.1.49. The geometry test compares DOS projectile
 intersections exactly, including edges and corners.
 
+After v2.72, the expanded executable suite passed all 84 groups and 269,036
+assertions with 128 generated cases and seed 2711. The port's DOS objective
+sweep also completed all 59 scenarios using `-dos -no-fallback`.
+
 | Test | MW2.EXE | Port | Result |
 |---|---|---|---|
 | heat_state | 0x24f90 (sinking, 66 warning, 81 sequence, shutdown, BlowAmmo, restart) | combat_tick | PASS |
@@ -1682,12 +1686,16 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
 - The DOS Gouraud rasterizer at 0x59e77 can draw a one-pixel span even when
   integer projection merges two corners or reverses a narrow face's
   winding. Software Vulkan now gives these ranked faces enough coverage
-  for the original span. All sixteen later motion captures match DOS
-  exactly, including the six VGA and XGA captures. Across 85 Vulkan
-  viewports, 27,528,190 of 27,528,192 indices match. The Mary opening
-  differs at (312,159), where the port draws index 0x0e and DOS draws
-  0x0f. The first Falcon training glance differs at (400,232), where
-  the port draws index 0xed and DOS draws 0xe0.
+  for the original span. Measuring reversed faces along their longer
+  extent restores the final sky-coloured scanline sample at (400,232)
+  during the first Falcon training glance.
+- The overlapping flat faces in Mary share DOS sort key 208632. DOS
+  paints index 0x0f last at (312,159). Software Vulkan now projects both
+  ranked faces with a unit clip-space w, preserving their adjacent depth
+  ranks through rasterization. All 85 original-resolution software Vulkan
+  viewports match their 27,528,192 DOS indices exactly. Four additional
+  views with object or terrain textures disabled match on both OpenGL
+  and software Vulkan.
 - The original renderer rejects polygons beyond the view distance even when
   their object's bounding sphere overlaps the visible region. MW2.EXE
   0x3e1de rejects a polygon when all its corners exceed the far depth set by

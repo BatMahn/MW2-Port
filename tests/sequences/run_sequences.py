@@ -11776,7 +11776,9 @@ def dos_opening_surface_raster(c):
         ('KIM_SCN1', '0', '640x480', ((434, 359, (56, 40, 40)), (553, 392, (4, 4, 8)))),
         # The Firemoth's lower crossbar and uprights share the native depth sort.
         ('MARYSCN1', '1', '640x480', ((141, 423, (28, 28, 36)), (509, 423, (28, 32, 44)),
-                                     (63, 479, (28, 28, 36)), (590, 479, (28, 32, 44)))),
+                                     (63, 479, (28, 28, 36)), (590, 479, (28, 32, 44)),
+                                     # These flat faces share a depth key but have different painter ranks.
+                                     (312, 159, (0, 255, 85)))),
         ('BLONSCN1', '1', '640x480', ((18, 101, (32, 85, 93)), (38, 213, (0, 0, 0)), (2, 78, (32, 85, 93)))),
         # The cockpit reuses the current scene's average-depth sort mode.
         ('FUCHSCN1', '1', '640x480', ((224, 37, (28, 36, 44)), (155, 431, (36, 44, 56)),
@@ -11842,12 +11844,15 @@ def dos_opening_surface_raster(c):
                 hold=[(616 / 182, 756 / 182, 'kp7')],
                 env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_RENDER': '640x480',
                      'MW2_CLAN': '1', 'SDL_AUDIODRIVER': 'none'})
+    width, _, pixels = ppm(run.shots['windows'])
+    # Integer projection reverses the winding of a narrow face over the sky.
+    samples = ((400, 232, (44, 52, 73)),)
     if 'gpu: OpenGL' in run.out:
-        width, _, pixels = ppm(run.shots['windows'])
-        for x, y, expected in ((44, 211, (48, 52, 69)), (62, 225, (44, 52, 73)), (77, 232, (20, 20, 24))):
-            offset = (y * width + x) * 3
-            sample = tuple(pixels[offset:offset + 3])
-            c(sample == expected, f'Cadet Training draws the native window overlap at ({x}, {y})', str(sample))
+        samples += ((44, 211, (48, 52, 69)), (62, 225, (44, 52, 73)), (77, 232, (20, 20, 24)))
+    for x, y, expected in samples:
+        offset = (y * width + x) * 3
+        sample = tuple(pixels[offset:offset + 3])
+        c(sample == expected, f'Cadet Training draws the native surface at ({x}, {y})', str(sample))
 
     with open(os.path.join(GTEST, 'MW2SND.CFG'), 'rb') as source:
         snd = bytearray(source.read())
