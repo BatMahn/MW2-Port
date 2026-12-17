@@ -245,6 +245,11 @@ sweep also completed all 59 scenarios using `-dos -no-fallback`.
   50 hundredths before signed division (0x2c086 and 0x3385d), giving
   nine double sinks and 18 dissipation points. The port now matches
   the displayed count and mass and both 506-byte saves.
+- Fitting an XL engine queues displaced criticals from the left torso
+  first (0x2d84e–0x2dae2). DOS also moves all criticals belonging to a
+  displaced item, including any saved in another section. After
+  reassignment, DOS and the port produce identical 506-byte saves
+  in both the two-torso test and the split LRM 20 test.
 
 ## Render comparison
 

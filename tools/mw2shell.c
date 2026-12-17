@@ -3096,14 +3096,44 @@ static int ed_assign(medit *e, int loc, int s)
     return 1;
 }
 static int ed_single(uint16_t id) { return (id >= 7000 && id < 10000) || id >= 10000; }   /* jets, Endo, Ferro, ammo */
+static void ed_move_criticals(medit *e, uint16_t id)
+{
+    for (int loc = 0; loc < MEK_LOC_COUNT; loc++) {
+        mek_loc *l = &e->d.loc[loc];
+        for (int slot = 0; slot < l->slot_count; slot++) {
+            if (l->slots[slot] == id) {
+                l->slots[slot] = 0;
+                ed_pool_add(e, id, 1);
+            }
+        }
+    }
+}
+
 static void ed_unassign(medit *e, int loc, int s)
 {
     uint16_t id = e->d.loc[loc].slots[s];
-    int l, k;
     if (!ed_removable(id) || (id >= 5400 && id < 5500)) return;   /* structure; actuators belong to the EQUIPMENT page */
     if (ed_single(id)) { e->d.loc[loc].slots[s] = 0; ed_pool_add(e, id, 1); return; }
-    for (l = 0; l < MEK_LOC_COUNT; l++) for (k = 0; k < e->d.loc[l].slot_count; k++)
-        if (e->d.loc[l].slots[k] == id) { e->d.loc[l].slots[k] = 0; ed_pool_add(e, id, 1); }
+    ed_move_criticals(e, id);
+}
+
+static void ed_toggle_xl(medit *e)
+{
+    const int xl = ed_is_xl(e);
+    const int sides[] = {MEK_LT, MEK_RT};   /* DOS 0x2d84e queues the left torso first */
+    for (int side = 0; side < 2; side++) {
+        mek_loc *torso = &e->d.loc[sides[side]];
+        if (xl) {
+            for (int slot = 0; slot < torso->slot_count; slot++)
+                if (torso->slots[slot] == 5850) torso->slots[slot] = 0;
+            continue;
+        }
+        for (int slot = 0; slot < 2 && slot < torso->slot_count; slot++) {
+            uint16_t id = torso->slots[slot];
+            if (id && id != 5850) ed_move_criticals(e, id);
+            torso->slots[slot] = 5850;
+        }
+    }
 }
 
 /* ---- the CUSTOMIZE screen. Panels (clips held on their last frame): left wwomp1 (12,52); right short wwomp1es or tall
@@ -3301,18 +3331,7 @@ static int run_customize(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fr
                 if (x >= 440 && x <= 626) {
                     if (pg == 0) {
                         int r = ed_rating(e);
-                        if (y >= 97 && y < 108) {   /* Type: XL <-> Std */
-                            if (ed_is_xl(e)) { for (k = 0; k < 12; k++) { if (e->d.loc[MEK_RT].slots[k] == 5850) e->d.loc[MEK_RT].slots[k] = 0; if (e->d.loc[MEK_LT].slots[k] == 5850) e->d.loc[MEK_LT].slots[k] = 0; } }
-                            else {   /* 0x2d84e: never refused - slots 0 and 1 of both side torsos become engine, whatever held them goes to the unassigned list */
-                                int sides[2] = {MEK_RT, MEK_LT}, sd, q;
-                                for (sd = 0; sd < 2; sd++) for (q = 0; q < 2 && q < e->d.loc[sides[sd]].slot_count; q++) {
-                                    mek_loc *L = &e->d.loc[sides[sd]];
-                                    uint16_t was = L->slots[q];
-                                    if (was && was != 5850) { int kk, n = 0; for (kk = 0; kk < L->slot_count; kk++) if (L->slots[kk] == was) { L->slots[kk] = 0; n++; } ed_pool_add(e, was, n); }
-                                    L->slots[q] = 5850;
-                                }
-                            }
-                        }
+                        if (y >= 97 && y < 108) ed_toggle_xl(e);
                         if (y >= 163 && y < 174 && r + (int)e->d.tonnage <= 400) { e->d.walk_mp++; ed_sync_sinks(e); }          /* FASTER */
                         if (y >= 174 && y < 185 && e->d.walk_mp > 1) {   /* SLOWER (0x2d66e): the highest jump jets go with it */
                             e->d.walk_mp--;

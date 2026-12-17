@@ -12634,9 +12634,10 @@ def ready_room_mech_lab_animation(c):
 
 @sequence
 def lab_creates_numbered_copies_and_moves_weapon_selection(c):
-    """Customizing a stock or custom loadout saves a new file, and Delete Weapon selects the top remaining row."""
+    """Save distinct copies, keep weapon selection usable and serialize edited critical slots."""
     d = os.path.join(OUT, c.name)
-    game = os.path.join(d, 'game-data-with-a-long-absolute-path', 'install')
+    os.makedirs(d, exist_ok=True)
+    game = os.path.join(tempfile.mkdtemp(prefix='run-', dir=d), 'game-data-with-a-long-absolute-path', 'install')
     mek_dir = os.path.join(game, 'mek')
     os.makedirs(mek_dir, exist_ok=True)
     disc = os.path.join(os.path.dirname(GAME.rstrip('/')), 'MECH2')
@@ -12648,14 +12649,18 @@ def lab_creates_numbered_copies_and_moves_weapon_selection(c):
     if not os.path.isfile(shell):
         c.note('mw2shell not built: skipped')
         return
+
+    def edit(source, clicks, shot, page=0):
+        env = _shell_env(d, MW2_SHELL_LAB_EDIT=source, MW2_SHELL_FRAMES=5, MW2_LAB_PAGE=page,
+                         MW2_LAB_CLICKS=clicks, MW2_SHELL_SHOT=os.path.join(d, shot + '.ppm'))
+        subprocess.run([shell, game], env=env, check=True, capture_output=True, timeout=20 * TSCALE)
+
     previous = {}
     for source, clicks, variant_id in (
             ('mdg00std', '65,429', 'mdg00usr'), ('mdg00std', '65,429', 'mdg01usr'),
             ('mdg00usr', '229,101;230,223;230,223;65,429', 'mdg02usr'),
             ('tbr00std', '65,429', 'tbr00usr')):
-        env = _shell_env(d, MW2_SHELL_LAB_EDIT=source, MW2_SHELL_FRAMES=5, MW2_LAB_PAGE=7,
-                         MW2_LAB_CLICKS=clicks, MW2_SHELL_SHOT=os.path.join(d, f'lab-{variant_id}.ppm'))
-        subprocess.run([shell, game], env=env, check=True, capture_output=True, timeout=20 * TSCALE)
+        edit(source, clicks, f'lab-{variant_id}', page=7)
         for path, data in previous.items():
             with open(path, 'rb') as f:
                 c(f.read() == data, f'{os.path.basename(path)} is preserved when customizing {source}')
@@ -12674,9 +12679,7 @@ def lab_creates_numbered_copies_and_moves_weapon_selection(c):
         '45,155;453,124;45,266;321,298;453,90;'  # place the jump jet in the freed torso slot
         '45,188;453,364;240,210;45,266;242,306;453,90;453,90;65,429'
     )
-    env = _shell_env(d, MW2_SHELL_LAB_EDIT='tbr00std', MW2_SHELL_FRAMES=5,
-                     MW2_LAB_CLICKS=clicks, MW2_SHELL_SHOT=os.path.join(d, 'lab-critical-slots.ppm'))
-    subprocess.run([shell, game], env=env, check=True, capture_output=True, timeout=20 * TSCALE)
+    edit('tbr00std', clicks, 'lab-critical-slots')
     variant = os.path.join(mek_dir, 'tbr01usr.mek')
     if not c(os.path.isfile(variant), 'save the Timber Wolf after assigning all criticals'):
         return
@@ -12689,6 +12692,39 @@ def lab_creates_numbered_copies_and_moves_weapon_selection(c):
     c(arm[7:9] == (301, 10301), 'the LRM 5 and its automatically added ammo use separate arm slots')
     c(struct.unpack_from('<ii', fitted, len(fitted) - 58) == (10301, 301),
       'the additional ammo bin remains linked to the new LRM 5')
+    split = bytearray(fitted)
+
+    clicks = (
+        '552,100;45,266;'  # switch to a standard engine to free two slots in each side torso
+        '275,298;237,127;453,90;361,298;237,105;453,90;'  # put a critical into each torso's first slot
+        '45,112;552,100;45,266;242,306;453,90;453,90;100,433'  # refit the XL, reassign the two criticals to the arm
+    )
+    edit('tbr01usr', clicks, 'lab-xl-conversion')
+    variant = os.path.join(mek_dir, 'tbr02usr.mek')
+    if c(os.path.isfile(variant), 'save after reinstalling the XL engine'):
+        with open(variant, 'rb') as f:
+            fitted = f.read()
+        for loc in (1, 3):
+            c(struct.unpack_from('<2H', fitted, 24 + loc * 40 + 12) == (5850, 5850),
+              'the XL occupies the first two slots of torso %d' % loc)
+        arm = struct.unpack_from('<12H', fitted, 24 + 4 * 40 + 12)
+        c(arm[9:11] == (9004, 8001), 'the left-torso critical is queued before the right-torso critical')
+
+    # Model a pre-existing standard-engine save with one LRM critical split off into the arm.
+    for loc, slots in ((1, {0: 2, 1: 0, 6: 0, 7: 0}), (3, {0: 0, 1: 0}), (4, {9: 2})):
+        for slot, item in slots.items():
+            struct.pack_into('<H', split, 24 + loc * 40 + 12 + slot * 2, item)
+    with open(os.path.join(mek_dir, 'tbr03usr.mek'), 'wb') as f:
+        f.write(split)
+    edit('tbr03usr', '552,100;45,266;275,298;453,90;100,433', 'lab-xl-split-weapon')
+    variant = os.path.join(mek_dir, 'tbr04usr.mek')
+    if c(os.path.isfile(variant), 'save after the XL engine displaces a split weapon'):
+        with open(variant, 'rb') as f:
+            fitted = f.read()
+        right_torso = struct.unpack_from('<12H', fitted, 24 + 40 + 12)
+        arm = struct.unpack_from('<12H', fitted, 24 + 4 * 40 + 12)
+        c(right_torso[6:10] == (2, 2, 2, 2) and arm[9] == 0,
+          'assigning the displaced weapon moves all four criticals back into the torso')
 
 
 @sequence
