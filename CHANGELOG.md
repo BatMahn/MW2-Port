@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.70 (2026-12-17)
+
+- Fix the HUD reticle jitter introduced in v2.69. In DOS missions, the reticle now follows the same interpolated hull and torso angles as the cockpit camera. Collision and weapon aim still use the simulation pose.
+- Match the original DOS radar damage effect in Satellite View. Damaged maps flicker between roughly half and 15% of the screen size, with working and damaged intervals under three seconds. Leaving and reopening Satellite View preserves the damage cycle.
+- Sharpen high-detail Native Satellite View on larger displays. The ranked map raster now scales up to DOS XGA density for buildings, covered hulls, and projectiles while retaining the original overhead model selection. The Pyre Light chemical plant keeps its simpler model at 500 m.
+- Ship stripped Windows x64 and x86 Legacy packages with development diagnostics disabled. Audit the packaged executables and SDL libraries for debug metadata and COFF symbols.
+
 ## v2.69 (2026-12-16)
 
 - Smooth cockpit rotation during hull turns, torso twists, and torso pitch in DOS missions. The camera and cockpit shell draw intermediate poses between simulation updates. Collision and weapon aim still use the simulation pose.
