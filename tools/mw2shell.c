@@ -3376,7 +3376,6 @@ static int run_customize(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fr
                 }
                 if (x >= 218 && x <= 422) {   /* the middle panel */
                     if (pg == 6) {
-                        if (y >= 86 && y < 174) e->armor_loc = (y - 86) / 11;
                         if (diag) { int l = diag_hit(diag, diaglen, x, y); if (l >= 0) { shell_sound(0x50, 0x28); for (k = 0; k < 8; k++) if (ARMOR_ORDER[k] == l) e->armor_loc = k; } }   /* 0x2fb50 */
                     } else if (pg == 7 || pg == 8) {
                         int nw = 0;

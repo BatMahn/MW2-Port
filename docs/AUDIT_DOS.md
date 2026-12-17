@@ -208,7 +208,11 @@ sweep also completed all 59 scenarios using `-dos -no-fallback`.
   a point from the other torso face when the allowance is used up.
   The separate Add control buys half a ton. In a paired save at 230
   allocated points, the center torso changes from 36/9 to 37/8. The
-  two resulting 490-byte MEK files match.
+  two resulting 490-byte MEK files match. The armor list reports each
+  location's allocation. Clicking the diagram selects the location
+  controlled by the arrows. In the paired editor check, clicking the
+  Center Torso row leaves Head selected, and clicking the torso on
+  the diagram selects Center Torso.
 - Buying half a ton and assigning one point raises the editor's displayed
   armor mass from 12.00 to 12.50 tons. The paired 490-byte saves match at
   231 fitted points. On reopen, DOS 0x31460–0x31510 initializes the

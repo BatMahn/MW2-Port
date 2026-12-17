@@ -12714,11 +12714,17 @@ def lab_armor_add_updates_mass_and_saves(c):
             armor = struct.unpack_from('<I', copy.read_bytes(), 24 + 4 * 40)[0]
             c(armor == 17, 'the reload starts with exactly the fitted points and no unused allowance', str(armor))
 
-    edit('torso-transfer', 'tbr00std', clicks='551,168;65,429', location=2)
-    torso_variant = mek_dir / 'tbr00usr.mek'
+    edit('armor-list-click', 'tbr00std', clicks='231,114;551,168;65,429', location=0)
+    list_variant = mek_dir / 'tbr00usr.mek'
+    if c(list_variant.is_file(), 'save after clicking the Center Torso list row'):
+        front, rear = struct.unpack_from('<II', list_variant.read_bytes(), 24 + 2 * 40)
+        c((front, rear) == (36, 9), 'the list row leaves the current armor location selected', str((front, rear)))
+
+    edit('torso-transfer', 'tbr00std', clicks='321,298;551,168;65,429', location=0)
+    torso_variant = mek_dir / 'tbr01usr.mek'
     if c(torso_variant.is_file(), 'the Timber Wolf saves without buying another half-ton'):
         front, rear = struct.unpack_from('<II', torso_variant.read_bytes(), 24 + 2 * 40)
-        c((front, rear) == (37, 8), 'a torso arrow transfers one point from the opposite face',
+        c((front, rear) == (37, 8), 'selecting on the diagram allows a point to transfer from the opposite face',
           str((front, rear)))
 
 
