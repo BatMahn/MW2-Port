@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.72 (2026-12-17)
+
+- Start DOS mission radio clips on the next simulation audio update. A clip waiting to start reserves the radio channel, so queued mission and cockpit announcements stay in order.
+- Reproduce the DOS Sound Blaster digital mixer. Sound effects and speech are mixed in 512-sample blocks at 11,025 Hz, with the original signed sample rounding and output clipping. Restore the fixed-point pitch steps used by scenery sound loops.
+- Preserve the original scenery detail transitions at the fixed DOS resolutions of 320 × 200, 640 × 480, and 1024 × 768. Native resolution still uses the extended high-detail distances.
+- Ship stripped Windows x64 and x86 Legacy builds with development diagnostics disabled. Release checks inspect both the executables and the bundled SDL libraries for debug metadata and COFF symbol tables.
+
 ## v2.71 (2026-12-17)
 
 - Match the original DOS timing for two-part cockpit announcements. When the first clip ends, the radio channel stays reserved until the next simulation update starts the second clip. Queued speech waits for both parts to finish.
