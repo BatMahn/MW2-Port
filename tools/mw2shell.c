@@ -3337,13 +3337,14 @@ static int run_customize(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fr
                         if (y >= 141 && y < 152) e->halftons++;                                                  /* ADD (0x2e6b9): no cap */
                         if (y >= 152 && y < 163 && e->halftons > 0) { e->halftons--; ed_trim_armor(e); }          /* DELETE: half a ton, the allocation trimmed */
                         if (y >= 163 && y < 180 && (x < 566 || torso)) {
-                            if ((int)(L->armor + L->rear_armor) < ed_loc_max(e, loc)) {
-                                while (alloc >= ed_factor(e)) e->halftons++;
-                                if (x < 566) L->armor++;
-                                else L->rear_armor++;
-                            } else if (torso) {
-                                if (x < 566 && L->rear_armor > 0) { L->rear_armor--; L->armor++; }
-                                else if (x >= 566 && L->armor > 0) { L->armor--; L->rear_armor++; }
+                            uint32_t *face = x < 566 ? &L->armor : &L->rear_armor;
+                            uint32_t *opposite = x < 566 ? &L->rear_armor : &L->armor;
+                            /* 0x2fd90 / 0x2fe50: assign a free point, or move one across a torso. */
+                            if (alloc < ed_factor(e) && (int)(L->armor + L->rear_armor) < ed_loc_max(e, loc)) {
+                                (*face)++;
+                            } else if (torso && *opposite > 0) {
+                                (*opposite)--;
+                                (*face)++;
                             }
                         }
                         if (y >= 197 && y < 212) { if (x < 566 && L->armor > 0) L->armor--; else if (x >= 566 && torso && L->rear_armor > 0) L->rear_armor--; }
@@ -7084,10 +7085,12 @@ int main(int argc, char **argv)
 #ifdef MW2_CLASSIC_MAC
     if (exit_status) goto cleanup;
 #endif
-    if (mw2_development_env("MW2_SHELL_LAB_EDIT")) {   /* tests: the editor on the slot's (or the Mad Dog's) design */
+    const char *lab_design = mw2_development_env("MW2_SHELL_LAB_EDIT");
+    if (lab_design) {   /* tests: open the editor on a specified design */
+        const int mech = mech_index_of(lab_design);
         char saved[16] = "";
-        int r = run_customize(rd, tx, 1, mw2_development_env("MW2_SHELL_FRAMES") ? atoi(mw2_development_env("MW2_SHELL_FRAMES")) : 3, 0, 5, mw2_development_env("MW2_SHELL_LAB_EDIT"), saved);
-        (void)r;
+        if (mech >= 0)
+            run_customize(rd, tx, 1, mw2_development_env("MW2_SHELL_FRAMES") ? atoi(mw2_development_env("MW2_SHELL_FRAMES")) : 3, 0, mech, lab_design, saved);
         { FILE *o = fopen(shot, "wb"); if (o) { fprintf(o, "P6\n%d %d\n255\n", W, H); fwrite(g_fb, 1, sizeof g_fb, o); fclose(o); } }
         running = 0;
     }

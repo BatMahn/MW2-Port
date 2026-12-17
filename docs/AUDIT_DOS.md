@@ -196,6 +196,22 @@ sweep also completed all 59 scenarios using `-dos -no-fallback`.
 - In DOS mode, manual weapon selection begins when the reactor is online. The test presses the weapon selector
   twice during startup and once after the mech comes online.
 
+## MechLab saves
+
+- Paired Wolf Ready Room runs save a stock Timber Wolf, save a second
+  copy from stock, then customize that copy and delete two weapons.
+  The three DOS and port MEK files match byte for byte at 506, 506, and
+  490 bytes. Deleting the selected second ER Large Laser moves selection
+  to the first weapon, so a second click deletes the first ER Large Laser.
+- The DOS front and rear armor handlers at 0x2fd90 and 0x2fe50 test the
+  remaining allocation and the location limit. An up arrow transfers
+  a point from the other torso face when the allowance is used up.
+  The separate Add control buys half a ton. In a paired save at 230
+  allocated points, the center torso changes from 36/9 to 37/8. The
+  two resulting 490-byte MEK files match.
+- Four focused MechLab sequences pass after the armor fix. A release
+  shell build passes the development diagnostics check.
+
 ## Render comparison
 
 Sixteen missions were run to about 9 seconds in both, in the cockpit view at 640 x 480: AQUA, BLON, BROW, CYAN, GOLD,

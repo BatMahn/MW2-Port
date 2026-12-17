@@ -12649,28 +12649,29 @@ def lab_creates_numbered_copies_and_moves_weapon_selection(c):
         c.note('mw2shell not built: skipped')
         return
     previous = {}
-    for number, (source, clicks) in enumerate((
-            ('mdg00std', '65,429'), ('mdg00std', '65,429'),
-            ('mdg00usr', '229,101;230,223;230,223;65,429'))):
+    for source, clicks, variant_id in (
+            ('mdg00std', '65,429', 'mdg00usr'), ('mdg00std', '65,429', 'mdg01usr'),
+            ('mdg00usr', '229,101;230,223;230,223;65,429', 'mdg02usr'),
+            ('tbr00std', '65,429', 'tbr00usr')):
         env = _shell_env(d, MW2_SHELL_LAB_EDIT=source, MW2_SHELL_FRAMES=5, MW2_LAB_PAGE=7,
-                         MW2_LAB_CLICKS=clicks, MW2_SHELL_SHOT=os.path.join(d, f'lab-{number}.ppm'))
+                         MW2_LAB_CLICKS=clicks, MW2_SHELL_SHOT=os.path.join(d, f'lab-{variant_id}.ppm'))
         subprocess.run([shell, game], env=env, check=True, capture_output=True, timeout=20 * TSCALE)
         for path, data in previous.items():
             with open(path, 'rb') as f:
                 c(f.read() == data, f'{os.path.basename(path)} is preserved when customizing {source}')
-        variant = os.path.join(mek_dir, f'mdg{number:02d}usr.mek')
-        if not c(os.path.isfile(variant), f'customizing {source} creates User Variant #{number + 1}'):
+        variant = os.path.join(mek_dir, f'{variant_id}.mek')
+        if not c(os.path.isfile(variant), f'customizing {source} creates {variant_id}.mek'):
             return
         with open(variant, 'rb') as f:
             previous[variant] = f.read()
-    source, _, copy = previous.values()
+    source, copy = (previous[os.path.join(mek_dir, name + '.mek')] for name in ('mdg00usr', 'mdg02usr'))
     c(struct.unpack_from('<I', copy, 16)[0] == struct.unpack_from('<I', source, 16)[0] - 2,
       'a second Delete Weapon click removes the newly selected top weapon')
 
 
 @sequence
 def lab_armor_add_updates_mass_and_saves(c):
-    """An armor arrow buys a half-ton when the Mad Dog has no unallocated points."""
+    """Armor Add buys a half-ton and arrows allocate or move existing points."""
     from pathlib import Path
     from PIL import Image
     d = Path(OUT) / c.name
@@ -12687,24 +12688,33 @@ def lab_armor_add_updates_mass_and_saves(c):
         c.note('mw2shell not built: skipped')
         return
 
-    def edit(name, loadout='mdg00std', clicks=''):
+    def edit(name, loadout='mdg00std', clicks='', location=4):
         path = d / (name + '.ppm')
-        env = _shell_env(str(d), MW2_SHELL_LAB_EDIT=loadout, MW2_LAB_LOC=4, MW2_LAB_PAGE=6,
+        env = _shell_env(str(d), MW2_SHELL_LAB_EDIT=loadout, MW2_LAB_LOC=location, MW2_LAB_PAGE=6,
                          MW2_SHELL_FRAMES=3, MW2_SHELL_SHOT=path, MW2_LAB_CLICKS=clicks)
         subprocess.run([shell, game], env=env, check=True, capture_output=True, timeout=20 * TSCALE)
         with Image.open(path) as frame:
             return frame.crop((544, 108, 620, 119)).tobytes(), frame.crop((98, 229, 145, 240)).tobytes()
 
     before = edit('before')
-    added = edit('added', clicks='551,168')
-    c(all(a != b for a, b in zip(before, added)), 'armor mass and used mass both update')
-    edit('save', clicks='551,168;20,185;229,86;230,223;65,429')
+    blocked = edit('no-unallocated-points', clicks='551,168')
+    c(blocked == before, 'an arm arrow cannot buy armor when all points are allocated')
+    added = edit('added', clicks='450,145;551,168')
+    c(all(a != b for a, b in zip(before, added)), 'Armor Add updates armor mass and used mass')
+    edit('save', clicks='450,145;551,168;20,185;229,86;230,223;65,429')
     variant = mek_dir / 'mdg00usr.mek'
     if c(variant.is_file(), 'save the modified Mad Dog'):
         armor = struct.unpack_from('<I', variant.read_bytes(), 24 + 4 * 40)[0]
         c(armor == 17, 'the extra armor point is saved', str(armor))
         reloaded, _ = edit('reload', 'mdg00usr')
         c(reloaded == added[0], 'the reloaded armor keeps its added half-ton')
+
+    edit('torso-transfer', 'tbr00std', clicks='551,168;65,429', location=2)
+    torso_variant = mek_dir / 'tbr00usr.mek'
+    if c(torso_variant.is_file(), 'the Timber Wolf saves without buying another half-ton'):
+        front, rear = struct.unpack_from('<II', torso_variant.read_bytes(), 24 + 2 * 40)
+        c((front, rear) == (37, 8), 'a torso arrow transfers one point from the opposite face',
+          str((front, rear)))
 
 
 @sequence
