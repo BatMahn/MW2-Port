@@ -2647,15 +2647,11 @@ static int armor_capacity(int halftons, int ferro)
 {
     return ((int)lround(halftons * 50.0 * (ferro ? 19.2 : 16.0)) + 49) / 100;
 }
-/* Keep the original rounding for stock designs. A saved user design records
- * its fitted points, so restore enough half-ton increments to cover them. */
-static int armor_halftons(int pts, int ferro, const char *config_name)
+/* 0x314a4: load the fitted points and round their mass to the nearest half ton. */
+static int armor_halftons(int pts, int ferro)
 {
     int x = (int)(pts * (ferro ? 1 / 19.2 : 0.0625) * 100.0);
-    int halftons = (2 * x + 50) / 100;
-    if (strncmp(config_name, "User Variant #", 14) == 0 && armor_capacity(halftons, ferro) < pts)
-        halftons++;
-    return halftons;
+    return (2 * x + 50) / 100;
 }
 static int masc_tons(int tonnage) { return (tonnage * 4 + 50) / 100; }   /* 0x31661: tons / 25 rounded half up (tons and slots) */
 typedef struct { double engine, gyro, cockpit, sinks, jets, internal, armor, weapons, ammo, equip, used; int rating, xl, nsinks, dissip, njets, endo, ferro, dbl; } mek_mass;
@@ -2690,7 +2686,7 @@ static void mek_masses(const mek_def *d, mek_mass *m)
     m->njets = (int)d->jump_mp;
     m->jets = m->njets * (d->tonnage <= 55 ? 0.5 : d->tonnage <= 85 ? 1.0 : 2.0);
     m->internal = m->endo ? d->tonnage / 20.0 : d->tonnage / 10.0;   /* exact, as the shell */
-    m->armor = armor_halftons(pts, m->ferro, d->config_name) * 0.5;
+    m->armor = armor_halftons(pts, m->ferro) * 0.5;
     for (k = 0; k < d->item_count; k++) {
         int w = (int)(d->items[k].id / 100);
         if (d->items[k].id >= 5000 || w >= mek_weapon_count) continue;
@@ -2740,7 +2736,8 @@ static int mech_lab_kdmt(int clan)   /* the mission's tonnage limit (BRF2 SDSC);
  * MASC (tons x 4 + 50) / 100 tons and slots (0x31661, masc_tons). Slot ids as in the MEK data (equipment base + instance / side). */
 typedef struct {
     mek_def  d;
-    int      halftons;            /* armour bought, half tons */
+    int      halftons;            /* armor mass in half-ton increments */
+    int      armor_factor;        /* points available for allocation */
     uint16_t pool[128];
     int      npool;
     int      page;                /* 0 engine, 3 heat sinks, 4 jump jets, 5 internal, 6 armor, 7 weapons, 8 ammo, 9 equipment, 10 criticals */
@@ -2808,20 +2805,18 @@ static int ed_armor_alloc(const medit *e)
 }
 static int ed_ferro(const medit *e) { return ed_has_base(e, 9000); }
 static int ed_endo(const medit *e) { return ed_has_base(e, 8000); }
-static int ed_factor(const medit *e)   /* points the bought armour gives (0x2bbd0): (round(tons x 100 x 16 or 19.2) + 49) / 100 */
-{
-    return armor_capacity(e->halftons, ed_ferro(e));
-}
 static void ed_trim_armor(medit *e)   /* FUN_0002bbd0: take points off until the allocation fits, round-robin from a
                                         * remembered location, front then rear in each */
 {
     static int at;
-    int alloc = 0, l, f = ed_factor(e);
+    const int factor = armor_capacity(e->halftons, ed_ferro(e));
+    int alloc = 0, l;
+    e->armor_factor = factor;
     for (l = 0; l < MEK_LOC_COUNT; l++) alloc += (int)(e->d.loc[l].armor + e->d.loc[l].rear_armor);
-    while (alloc > f) {
+    while (alloc > factor) {
         mek_loc *L = &e->d.loc[at];
         if (L->armor > 0) { L->armor--; alloc--; }
-        if (alloc <= f) break;
+        if (alloc <= factor) break;
         if (L->rear_armor > 0) { L->rear_armor--; alloc--; }
         if (++at > 7) at = 0;
     }
@@ -2832,7 +2827,8 @@ static void ed_init(medit *e, const mek_def *d)
 {
     memset(e, 0, sizeof *e);
     e->d = *d;
-    e->halftons = armor_halftons(ed_armor_alloc(e), ed_ferro(e), d->config_name);
+    e->armor_factor = ed_armor_alloc(e);   /* 0x31460: the saved points set the initial allowance */
+    e->halftons = armor_halftons(e->armor_factor, ed_ferro(e));
     e->sel_fit = e->sel_table = e->sel_pool = -1;
     e->crit_loc = MEK_HEAD;
     if (ed_count(e, 5001)) e->masc = masc_tons((int)e->d.tonnage);
@@ -3334,13 +3330,13 @@ static int run_customize(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fr
                             else for (k = 0; k < 7; k++) ed_pool_add(e, (uint16_t)(9001 + k), 1);
                             ed_trim_armor(e);
                         }
-                        if (y >= 141 && y < 152) e->halftons++;                                                  /* ADD (0x2e6b9): no cap */
+                        if (y >= 141 && y < 152) { e->halftons++; ed_trim_armor(e); }                            /* ADD (0x2e6b9): no cap */
                         if (y >= 152 && y < 163 && e->halftons > 0) { e->halftons--; ed_trim_armor(e); }          /* DELETE: half a ton, the allocation trimmed */
                         if (y >= 163 && y < 180 && (x < 566 || torso)) {
                             uint32_t *face = x < 566 ? &L->armor : &L->rear_armor;
                             uint32_t *opposite = x < 566 ? &L->rear_armor : &L->armor;
                             /* 0x2fd90 / 0x2fe50: assign a free point, or move one across a torso. */
-                            if (alloc < ed_factor(e) && (int)(L->armor + L->rear_armor) < ed_loc_max(e, loc)) {
+                            if (alloc < e->armor_factor && (int)(L->armor + L->rear_armor) < ed_loc_max(e, loc)) {
                                 (*face)++;
                             } else if (torso && *opposite > 0) {
                                 (*opposite)--;
@@ -3490,7 +3486,7 @@ static int run_customize(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fr
                     dlg_g(344 - text_width(&g_fthin, t) / 2, 86 + 11 * k, t);   /* centred at x 344.5 (DOS) */
                 }
                 dlg_g(444, 64, "ARMOR");
-                dlg_g(444, 86, "Factor"); snprintf(t, sizeof t, "%d", ed_factor(e)); dlg_g(544, 86, t);
+                dlg_g(444, 86, "Factor"); snprintf(t, sizeof t, "%d", e->armor_factor); dlg_g(544, 86, t);
                 dlg_g(444, 97, "Allocated"); snprintf(t, sizeof t, "%d", ed_armor_alloc(e)); dlg_g(544, 97, t);
                 dlg_g(444, 108, "Mass"); snprintf(t, sizeof t, "%.2f T", mm.armor); dlg_g(544, 108, t);
                 dlg_g(444, 119, "Type"); dlg_w(544, 119, ed_ferro(e) ? "Ferro-F" : "Std");

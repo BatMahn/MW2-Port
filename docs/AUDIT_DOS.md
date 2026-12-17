@@ -209,6 +209,12 @@ sweep also completed all 59 scenarios using `-dos -no-fallback`.
   The separate Add control buys half a ton. In a paired save at 230
   allocated points, the center torso changes from 36/9 to 37/8. The
   two resulting 490-byte MEK files match.
+- Buying half a ton and assigning one point raises the editor's displayed
+  armor mass from 12.00 to 12.50 tons. The paired 490-byte saves match at
+  231 fitted points. On reopen, DOS 0x31460–0x31510 initializes the
+  allocation limit from those fitted points and rounds their mass to
+  the nearest half-ton. Both MechLabs now show 231 available and fitted
+  points, 12.00 tons of armor, and 67.00 tons total.
 - Four focused MechLab sequences pass after the armor fix. A release
   shell build passes the development diagnostics check.
 

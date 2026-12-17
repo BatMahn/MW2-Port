@@ -12706,8 +12706,13 @@ def lab_armor_add_updates_mass_and_saves(c):
     if c(variant.is_file(), 'save the modified Mad Dog'):
         armor = struct.unpack_from('<I', variant.read_bytes(), 24 + 4 * 40)[0]
         c(armor == 17, 'the extra armor point is saved', str(armor))
-        reloaded, _ = edit('reload', 'mdg00usr')
-        c(reloaded == added[0], 'the reloaded armor keeps its added half-ton')
+        reloaded = edit('reload', 'mdg00usr', clicks='551,168;65,429')
+        after_deletion = edit('after-deletion', clicks='20,185;229,86;230,223;45,175')
+        c(reloaded == after_deletion, 'reloading restores the original rounded armor and total mass')
+        copy = mek_dir / 'mdg01usr.mek'
+        if c(copy.is_file(), 'the reloaded design can be saved as a new copy'):
+            armor = struct.unpack_from('<I', copy.read_bytes(), 24 + 4 * 40)[0]
+            c(armor == 17, 'the reload starts with exactly the fitted points and no unused allowance', str(armor))
 
     edit('torso-transfer', 'tbr00std', clicks='551,168;65,429', location=2)
     torso_variant = mek_dir / 'tbr00usr.mek'
