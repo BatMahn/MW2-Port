@@ -12692,6 +12692,43 @@ def lab_creates_numbered_copies_and_moves_weapon_selection(c):
 
 
 @sequence
+def lab_heat_sinks_round_on_reload(c):
+    """The DOS editor saves the count rounded from the signed heat-sink mass."""
+    from pathlib import Path
+    d = Path(OUT) / c.name
+    d.mkdir(parents=True, exist_ok=True)
+    game = Path(tempfile.mkdtemp(prefix='game-', dir=d))
+    mek_dir = game / 'MEK'
+    mek_dir.mkdir()
+    disc = Path(GAME).parent / 'MECH2'
+    for name, source in (('DATABASE.MW2', disc), ('MW2.PRJ', disc), ('SMK', Path(DISC))):
+        (game / name).symlink_to(source / name)
+    shell = Path(REPO) / 'mw2shell'
+    if not shell.is_file():
+        c.note('mw2shell not built: skipped')
+        return
+
+    def edit(loadout, clicks):
+        env = _shell_env(str(d), MW2_SHELL_LAB_EDIT=loadout, MW2_SHELL_FRAMES=3,
+                         MW2_LAB_CLICKS=clicks, MW2_SHELL_SHOT=d / (loadout + '.ppm'))
+        subprocess.run([shell, game], env=env, check=True, capture_output=True, timeout=20 * TSCALE)
+
+    edit('tbr00std', '45,145;555,100;45,266;397,306;453,90;100,433')
+    first = mek_dir / 'tbr00usr.mek'
+    if not c(first.is_file(), 'save the Timber Wolf after converting it to single sinks'):
+        return
+    original = first.read_bytes()
+    c(struct.unpack_from('<I', original, 12)[0] == 16, 'the first save contains 16 dissipation points')
+    left_arm = struct.unpack_from('<12H', original, 24 + 5 * 40 + 12)
+    c(left_arm.count(6001) == 1, 'the external single sink uses one critical slot')
+    edit('tbr00usr', '100,433')
+    second = mek_dir / 'tbr01usr.mek'
+    if c(second.is_file(), 'resave the reopened Timber Wolf'):
+        reopened = second.read_bytes()
+        c(struct.unpack_from('<I', reopened, 12)[0] == 18, 'DOS reloads this file as nine double sinks')
+
+
+@sequence
 def lab_armor_add_updates_mass_and_saves(c):
     """Armor Add buys a half-ton and arrows allocate or move existing points."""
     from pathlib import Path

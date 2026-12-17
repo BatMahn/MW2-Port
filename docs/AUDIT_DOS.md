@@ -235,6 +235,16 @@ sweep also completed all 59 scenarios using `-dos -no-fallback`.
   criticals into the left arm, the DOS and port saves again match all
   506 bytes. All five Bone Machine behavior regressions also passed
   after v2.73.
+- Slowing the Timber Wolf from a 375XL to a 300XL queues three additional
+  double sinks. Returning to 375XL reclaims those slots. Slowing it again
+  and fitting the three sinks produces an identical 506-byte save.
+- Converting the same chassis from double to single sinks writes 16
+  dissipation points and one external critical with ID 6001. The DOS
+  loader interprets that ID as double sinks (0x324db–0x32603) and derives
+  a signed sink mass of −2.00 tons. The display and save routines add
+  50 hundredths before signed division (0x2c086 and 0x3385d), giving
+  nine double sinks and 18 dissipation points. The port now matches
+  the displayed count and mass and both 506-byte saves.
 
 ## Render comparison
 

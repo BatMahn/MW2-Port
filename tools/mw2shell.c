@@ -2655,6 +2655,8 @@ static int armor_halftons(int pts, int ferro)
 }
 static int masc_tons(int tonnage) { return (tonnage * 4 + 50) / 100; }   /* 0x31661: tons / 25 rounded half up (tons and slots) */
 typedef struct { double engine, gyro, cockpit, sinks, jets, internal, armor, weapons, ammo, equip, used; int rating, xl, nsinks, dissip, njets, endo, ferro, dbl; } mek_mass;
+static int heat_sink_count(int mass) { return 10 + (mass + 50) / 100; }   /* DOS 0x2c086 / 0x3385d, signed rounding */
+
 static void mek_masses(const mek_def *d, mek_mass *m)
 {
     char nb[64];
@@ -2677,12 +2679,11 @@ static void mek_masses(const mek_def *d, mek_mass *m)
     m->cockpit = 3;
     /* heat sinks (MW2SHELL load, FUN_00030db0): double when any 6001 slot is present; else double only when the design
      * is over its mass with single sinks, the extra sinks weigh 10 t or more and the count is even; else single */
-    m->dissip = (int)d->heat_sinking;
+    const int stored_dissipation = (int)d->heat_sinking;
     m->dbl = 0;
     for (k = 0; k < MEK_LOC_COUNT && !m->dbl; k++)
         for (sl = 0; sl < d->loc[k].slot_count && sl < MEK_SLOTS; sl++) if (d->loc[k].slots[sl] == 6001) { m->dbl = 1; break; }
-    m->nsinks = m->dbl ? m->dissip / 2 : m->dissip;
-    m->sinks = m->nsinks > 10 ? m->nsinks - 10 : 0;
+    m->sinks = (m->dbl ? stored_dissipation * 0.5 : stored_dissipation) - 10;
     m->njets = (int)d->jump_mp;
     m->jets = m->njets * (d->tonnage <= 55 ? 0.5 : d->tonnage <= 85 ? 1.0 : 2.0);
     m->internal = m->endo ? d->tonnage / 20.0 : d->tonnage / 10.0;   /* exact, as the shell */
@@ -2698,10 +2699,13 @@ static void mek_masses(const mek_def *d, mek_mass *m)
     for (k = 0; k < MEK_LOC_COUNT && m->equip == 0; k++)   /* MASC (a 5001 slot anywhere): (tons x 4 + 50) / 100 (0x31720: 0xa4850) */
         for (sl = 0; sl < d->loc[k].slot_count && sl < MEK_SLOTS; sl++) if (d->loc[k].slots[sl] == 5001) { m->equip = masc_tons((int)d->tonnage); break; }
     m->used = m->engine + m->gyro + m->cockpit + m->sinks + m->jets + m->internal + m->armor + m->weapons + m->ammo + m->equip;
-    if (!m->dbl && m->used > d->tonnage + 1e-9 && m->sinks >= 10 && m->dissip % 2 == 0) {
-        m->dbl = 1; m->nsinks = m->dissip / 2; m->sinks = m->nsinks > 10 ? m->nsinks - 10 : 0;
+    if (!m->dbl && m->used > d->tonnage + 1e-9 && m->sinks >= 10 && stored_dissipation % 2 == 0) {
+        m->dbl = 1;
+        m->sinks = stored_dissipation * 0.5 - 10;
         m->used = m->engine + m->gyro + m->cockpit + m->sinks + m->jets + m->internal + m->armor + m->weapons + m->ammo + m->equip;
     }
+    m->nsinks = heat_sink_count((int)(m->sinks * 100));
+    m->dissip = m->nsinks * (m->dbl ? 2 : 1);
 }
 static int load_mek(const char *loadout, mek_def *d)
 {
@@ -2744,6 +2748,7 @@ typedef struct {
     int      armor_loc, crit_loc, sel_fit, sel_table, sel_pool;
     int      masc;                /* tons */
     int      dbl;                 /* double heat sinks (else single: 1 slot, dissipation 1 each) */
+    int      sink_mass;           /* hundredths of a ton above the ten free heat sinks */
 } medit;
 /* MW2SHELL's location names (0x7f57c), used by index as they stand: 1 Right Torso, 3 Left Torso, 4 Right Arm, 5 Left Arm,
  * 6 Right Leg, 7 Left Leg (the engine's "... Selected" list agrees). mek.h's MEK_RT / MEK_LT etc. name the other way round. */
@@ -2791,7 +2796,7 @@ static int ed_is_xl(const medit *e)
 }
 static void ed_sync_sinks(medit *e)   /* heat sinks beyond the engine's capacity (rating / 25) take 2 slots each if double, else 1 */
 {
-    int per = e->dbl ? 2 : 1, need = (int)e->d.heat_sinking / per - ed_rating(e) / 25, have = 0, k;
+    int per = e->dbl ? 2 : 1, need = 10 + e->sink_mass / 100 - ed_rating(e) / 25, have = 0, k;
     if (need < 0) need = 0;
     for (k = 1; k < 99; k++) if (ed_count(e, (uint16_t)(6000 + k))) have++;
     while (have < need) { ed_pool_add(e, ed_free_id(e, 6000), per); have++; }
@@ -2833,7 +2838,10 @@ static void ed_init(medit *e, const mek_def *d)
     e->crit_loc = MEK_HEAD;
     if (ed_count(e, 5001)) e->masc = masc_tons((int)e->d.tonnage);
     ed_split_links(e);
-    { mek_mass mm; mek_masses(&e->d, &mm); e->dbl = mm.dbl; }
+    mek_mass mm;
+    mek_masses(&e->d, &mm);
+    e->dbl = mm.dbl;
+    e->sink_mass = (int)(mm.sinks * 100);
 }
 static medit g_lab_test;
 static void ed_masses(const medit *e, mek_mass *m)
@@ -2843,7 +2851,10 @@ static void ed_masses(const medit *e, mek_mass *m)
      * sees placed slots: choosing Endo added criticals to assign but saved no mass - user report) */
     m->endo = ed_endo(e); m->ferro = ed_ferro(e);
     m->internal = m->endo ? e->d.tonnage / 20.0 : e->d.tonnage / 10.0;
-    m->dbl = e->dbl; m->nsinks = e->dbl ? m->dissip / 2 : m->dissip; m->sinks = m->nsinks > 10 ? m->nsinks - 10 : 0;
+    m->dbl = e->dbl;
+    m->nsinks = heat_sink_count(e->sink_mass);
+    m->dissip = m->nsinks * (e->dbl ? 2 : 1);
+    m->sinks = e->sink_mass / 100.0;
     m->armor = e->halftons * 0.5;
     m->equip = e->masc;   /* MASC placed or still in the pool */
     m->used = m->engine + m->gyro + m->cockpit + m->sinks + m->jets + m->internal + m->armor + m->weapons + m->ammo + m->equip;
@@ -3267,6 +3278,7 @@ static int run_customize(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fr
                         {   /* the file's link ids (0x30732) */
                             static mek_def wd;
                             wd = e->d;
+                            wd.heat_sinking = (uint32_t)mm.dissip;
                             ed_renumber_links(&wd);
                             n = mek_write(&wd, buf, sizeof buf);
                         }
@@ -3308,14 +3320,13 @@ static int run_customize(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fr
                             ed_sync_sinks(e);
                         }
                     } else if (pg == 3) {
-                        int per = e->dbl ? 2 : 1;
-                        if (y >= 97 && y < 108) {   /* Type (0x2e450): single <-> double, the count kept, the external sinks re-queued */
-                            int cnt = (int)e->d.heat_sinking / per;
+                        if (y >= 97 && y < 108) {   /* Type (0x2e450): keep mass and resize the external sinks */
                             for (k = 1; k < 99; k++) ed_remove(e, (uint16_t)(6000 + k), 9);
-                            e->dbl = !e->dbl; e->d.heat_sinking = (uint32_t)(cnt * (e->dbl ? 2 : 1)); ed_sync_sinks(e);
+                            e->dbl = !e->dbl;
+                            ed_sync_sinks(e);
                         }
-                        if (y >= 130 && y < 141) { e->d.heat_sinking += (uint32_t)per; ed_sync_sinks(e); }                     /* ADD */
-                        if (y >= 141 && y < 152 && (int)e->d.heat_sinking / per > 10) { e->d.heat_sinking -= (uint32_t)per; ed_sync_sinks(e); }   /* DELETE (10 at least) */
+                        if (y >= 130 && y < 141) { e->sink_mass += 100; ed_sync_sinks(e); }                       /* ADD */
+                        if (y >= 141 && y < 152 && e->sink_mass != 0) { e->sink_mass -= 100; ed_sync_sinks(e); }  /* DELETE */
                     } else if (pg == 4) {
                         if (y >= 119 && y < 130 && e->d.jump_mp < e->d.walk_mp) { e->d.jump_mp++; ed_pool_add(e, ed_free_id(e, 7000), 1); }
                         if (y >= 130 && y < 141 && e->d.jump_mp > 0) { int kk; e->d.jump_mp--; for (kk = 98; kk >= 1; kk--) if (ed_count(e, (uint16_t)(7000 + kk))) { ed_remove(e, (uint16_t)(7000 + kk), 1); break; } }
