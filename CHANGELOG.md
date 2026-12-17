@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.71 (2026-12-17)
+
+- Match the original DOS timing for two-part cockpit announcements. When the first clip ends, the radio channel stays reserved until the next simulation update starts the second clip. Queued speech waits for both parts to finish.
+- Ship stripped Windows x64 and x86 Legacy builds with development diagnostics disabled. Release checks inspect the executables and bundled SDL libraries for debug metadata and COFF symbol tables.
+
 ## v2.70 (2026-12-17)
 
 - Fix the HUD reticle jitter introduced in v2.69. In DOS missions, the reticle now follows the same interpolated hull and torso angles as the cockpit camera. Collision and weapon aim still use the simulation pose.
