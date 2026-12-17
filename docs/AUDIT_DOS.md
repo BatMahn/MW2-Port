@@ -226,6 +226,10 @@ sweep also completed all 59 scenarios using `-dos -no-fallback`.
   records differ only in the capitalization of `TBR05USR`. The DOS
   cockpit shows the eight fitted weapons, and the port's simulation
   loads the same eight weapons and the custom armor from that variant.
+- Moving the center torso's Endo Steel to the right arm, installing a
+  jump jet in the freed torso slot, and adding an LRM 5 with its ammo
+  produce identical 506-byte Timber Wolf saves. The save carries the
+  new jump rating and links the added ammo bin to the LRM 5.
 
 ## Render comparison
 

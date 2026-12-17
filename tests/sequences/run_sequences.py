@@ -12668,6 +12668,28 @@ def lab_creates_numbered_copies_and_moves_weapon_selection(c):
     c(struct.unpack_from('<I', copy, 16)[0] == struct.unpack_from('<I', source, 16)[0] - 2,
       'a second Delete Weapon click removes the newly selected top weapon')
 
+    clicks = (
+        '20,185;229,101;230,223;230,223;'  # free mass by removing both large lasers
+        '45,266;321,298;237,193;242,306;453,90;'  # move the torso Endo Steel into the right arm
+        '45,155;453,124;45,266;321,298;453,90;'  # place the jump jet in the freed torso slot
+        '45,188;453,364;240,210;45,266;242,306;453,90;453,90;65,429'
+    )
+    env = _shell_env(d, MW2_SHELL_LAB_EDIT='tbr00std', MW2_SHELL_FRAMES=5,
+                     MW2_LAB_CLICKS=clicks, MW2_SHELL_SHOT=os.path.join(d, 'lab-critical-slots.ppm'))
+    subprocess.run([shell, game], env=env, check=True, capture_output=True, timeout=20 * TSCALE)
+    variant = os.path.join(mek_dir, 'tbr01usr.mek')
+    if not c(os.path.isfile(variant), 'save the Timber Wolf after assigning all criticals'):
+        return
+    with open(variant, 'rb') as f:
+        fitted = f.read()
+    c(struct.unpack_from('<I', fitted, 8)[0] == 1, 'the saved Timber Wolf has one jump jet')
+    torso = struct.unpack_from('<12H', fitted, 24 + 2 * 40 + 12)
+    arm = struct.unpack_from('<12H', fitted, 24 + 4 * 40 + 12)
+    c(torso[10] == 7001 and arm[4] == 8002, 'the jet replaces the moved Endo Steel in the torso')
+    c(arm[7:9] == (301, 10301), 'the LRM 5 and its automatically added ammo use separate arm slots')
+    c(struct.unpack_from('<ii', fitted, len(fitted) - 58) == (10301, 301),
+      'the additional ammo bin remains linked to the new LRM 5')
+
 
 @sequence
 def lab_armor_add_updates_mass_and_saves(c):
