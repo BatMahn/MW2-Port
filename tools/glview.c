@@ -5358,6 +5358,55 @@ static void group_next(void)   /* NEXT_WEAPON_GROUP, 0x1005ed6b: the first weapo
     if (g0 < 0) g0 = 0;
     for (k = 1; k < 3; k++) if (group_select((g0 + k) % 3)) return;
 }
+
+static void select_next_group_member(const combat_unit *pu)
+{
+    const int group = sel_group();
+    int next = g_sel_weapon;
+    for (int i = 0; i < pu->weapon_count; i++) {
+        next = weapon_next(pu, next, 0, 0);
+        if (next == g_sel_weapon || next < 0) return;
+        if (group < 0 || (g_groups[group] & (1u << next))) {
+            g_sel_weapon = next;
+            return;
+        }
+    }
+}
+
+/* DOS 0x52083: one latch covers the current group, numbered groups and single fire.
+ * An outstanding press is buffered until the next simulation update. */
+static void dos_player_trigger(combat_unit *pu, int online, int single, int current, int numbered)
+{
+    pu->dos_trigger_held = pu->dos_group_trigger = 0;
+    if (!online) {
+        pu->fire_pending = 0;
+        return;
+    }
+    if (g_group_fire) {
+        current = single;
+        single = 0;
+    }
+    pu->dos_trigger_held = single;
+    pu->dos_group_trigger = current || numbered >= 0;
+    if (!single && !pu->dos_group_trigger) {
+        if (pu->dos_fire_latched) select_next_group_member(pu);
+        pu->dos_fire_latched = 0;
+        return;
+    }
+    if (pu->dos_fire_latched || g_sel_weapon < 0 || g_sel_weapon >= pu->weapon_count) return;
+    pu->dos_fire_latched = 1;
+    if (current || numbered >= 0) {
+        if (current || group_select(numbered)) {
+            const int group = sel_group();
+            if (group >= 0) pu->fire_pending |= g_groups[group];
+        }
+    } else if (pu->weapons[g_sel_weapon].state == CW_READY) {
+        pu->fire_pending |= 1u << g_sel_weapon;
+    } else if (g_sfx) {
+        sfx_play(g_sfx, 0x149, 0x64, 0.0f);   /* 0x5232a: weapon unavailable */
+    }
+}
+
 static float     g_throttle_eff;
 static int       g_dos_shutdown_pending_move;
 static float     g_dos_shutdown_throttle;
@@ -11574,7 +11623,6 @@ int main(int argc, char **argv)
                      * FIRE_WEAPON_GROUP (;) held: the current group */
                     const bool *ks = test_ks();   /* TEST hook: + MW2_HOLD */
                     uint32_t mask = 0;
-                    int group_trigger = 0;
                     int all = !controls_paused && g_auto_on && g_auto_fire;
                     const int weapon_online = !msim_dos_int || targeting_online();
                     g_im_dev.mouse_buttons = SDL_GetMouseState(NULL, NULL);
@@ -11611,80 +11659,48 @@ int main(int argc, char **argv)
                             was[q] = now_on;
                         }
                     }
-                    /* engine 0x100437a0: the trigger acts on its press - the weapons it names fire if ready, once (only a
-                     * repeating weapon fires again while it is held: combat.c); with group fire, the ready weapons of the
-                     * group (0x10044440); in chain fire, the selected weapon only - not ready, a click (sound 0x149) and
-                     * nothing fires. On the release the selection moves to the next weapon of its fire group (0x10043f80;
-                     * stepped in the panel's order, row by row) */
-                    if (controls_paused) g_fire_was = 0;
-                    else if (weapon_online && (H("weapon_fire") ||
-                             (!g_im_mouse && (g_im_dev.mouse_buttons & SDL_BUTTON_MASK(SDL_BUTTON_LEFT))))) {
-                        /* group fire (Win95 0x1005dfc5): the trigger becomes FIRE_WEAPON_GROUP - the SELECTED weapon's group
-                         * (0x1005f3c8 steps through it from the selection) */
-                        if (g_group_fire) {
-                            group_trigger = 1;
-                            if (sel_group() >= 0) mask |= g_groups[sel_group()];
-                        }
-                        else if (g_sel_weapon >= 0 && g_sel_weapon < g_sim.player_unit.weapon_count) {
-                            const combat_unit *pu2 = &g_sim.player_unit;
-                            const combat_weapon *cw2 = &pu2->weapons[g_sel_weapon];
-                            /* DOS 0x522a8 uses the weapon state alone to distinguish a ready empty weapon from a spent one. */
-                            if (!g_fire_was && !(g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP")) &&
-                                !(cw2->state == CW_READY && (msim_dos_int || cw2->ammo != 0) && !pu2->shutdown && !pu2->loc_gone[cw2->location]) && g_sfx)
-                                sfx_play(g_sfx, 0x149, 0x64, 0.0f);   /* 0x100439c7: (0x149, 0x64, 0x40, 5, 0x32) */
-                            mask |= 1u << g_sel_weapon;
-                        }
-                        g_fire_was = 1;
-                    } else if (weapon_online) {
-                        const combat_unit *pu2 = &g_sim.player_unit;
-                        if (g_fire_was && (!msim_dos_int || pu2->fire_prev) && pu2->weapon_count > 0) {
-                            int gq, w2 = g_sel_weapon, k2;
-                            for (gq = 0; gq < 3 && !(g_sel_weapon >= 0 && (g_groups[gq] & (1u << g_sel_weapon))); gq++) {}
-                            for (k2 = 0; k2 < pu2->weapon_count; k2++) {
-                                w2 = weapon_next(pu2, w2, 0, 0);
-                                if (w2 == g_sel_weapon) break;
-                                if (gq >= 3 || (g_groups[gq] & (1u << w2))) { g_sel_weapon = w2; break; }
-                            }
-                        }
+                    static const char *const fire_group_keys[] = {"weapon_fire_group_1", "weapon_fire_group_2", "weapon_fire_group_3"};
+                    const int single = H("weapon_fire") || (!g_im_mouse && (g_im_dev.mouse_buttons & SDL_BUTTON_MASK(SDL_BUTTON_LEFT)));
+                    const int current = g_im_ok && im_action_held(&g_im, "FIRE_WEAPON_GROUP", ks);
+                    combat_unit *pu = &g_sim.player_unit;
+                    if (msim_dos_int) {
+                        int group = -1;
+                        for (int i = 0; i < 3; i++) if (H(fire_group_keys[i])) { group = i; break; }
+                        dos_player_trigger(pu, weapon_online && !controls_paused, single, current, group);
+                        mask = pu->fire_pending;
+                    } else if (controls_paused) {
                         g_fire_was = 0;
-                    }
-                    if (!controls_paused && g_im_ok && im_action_held(&g_im, "FIRE_WEAPON_GROUP", ks)) {
-                        group_trigger = 1;
-                        if (sel_group() >= 0) mask |= g_groups[sel_group()];   /* +0x27 -> 0x1005f3c8 */
-                    }
-                    if (!controls_paused && weapon_online) {   /* DOS 0x52098 gates the group shortcuts on reactor state.
-                         * weapon_fire_group_1..3 (+0x28..+0x2a) select the group and then fire it. */
-                        static const char *const FG[3] = {"weapon_fire_group_1", "weapon_fire_group_2", "weapon_fire_group_3"};
-                        int fg;
-                        for (fg = 0; fg < 3; fg++) if (H(FG[fg])) {
-                            group_trigger = 1;
-                            if (group_select(fg)) mask |= g_groups[fg];
+                    } else {
+                        /* Win95 0x100437a0 picks the current weapon or group. Its chain selection advances on release. */
+                        if (single) {
+                            if (g_group_fire) {
+                                const int group = sel_group();
+                                if (group >= 0) mask |= g_groups[group];
+                            } else if (g_sel_weapon >= 0 && g_sel_weapon < pu->weapon_count) {
+                                const combat_weapon *cw = &pu->weapons[g_sel_weapon];
+                                if (!g_fire_was && !(g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP")) &&
+                                    !(cw->state == CW_READY && cw->ammo != 0 && !pu->shutdown && !pu->loc_gone[cw->location]) && g_sfx)
+                                    sfx_play(g_sfx, 0x149, 0x64, 0.0f);   /* 0x100439c7 */
+                                mask |= 1u << g_sel_weapon;
+                            }
+                        } else if (g_fire_was) {
+                            select_next_group_member(pu);
                         }
+                        g_fire_was = single;
+                        if (current) {
+                            const int group = sel_group();
+                            if (group >= 0) mask |= g_groups[group];
+                        }
+                        for (int i = 0; i < 3; i++) if (H(fire_group_keys[i]) && group_select(i)) mask |= g_groups[i];
                     }
                     g_cur_group = sel_group() < 0 ? 0 : sel_group();   /* (the state dump's "curgrp") */
-                    uint32_t held = mask;
-                    if (msim_dos_int) {
-                        static uint32_t sampled;
-                        combat_unit *u = &g_sim.player_unit;
-                        if (reload) sampled = 0;
-                        if (!weapon_online || controls_paused) {
-                            u->fire_pending = 0;
-                            held = 0;
-                            group_trigger = 0;
-                        } else {
-                            u->fire_pending |= held & ~sampled;
-                            sampled = held;
-                        }
-                        mask = held | u->fire_pending;
-                    }
                     g_sim.player_fire_mask = all ? 0 : mask;
                     g_sim.player_attacks = (all || mask) != 0;   /* the trigger fires with or without a target (along the aim line) */
                     if (g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP")) { g_sim.player_fire_mask = 0; g_sim.player_attacks = 0; }   /* starting up */
                     {   /* the triggers held now (combat.c fires on their press); autopilot fire tests press every other frame */
                         static int auto_tog;
                         if (!msim_dos_int || frame_ms > 0) {
-                            g_sim.player_unit.fire_held = !g_sim.player_attacks ? 0 : all ? ((auto_tog ^= 1) ? 0xFFFFFFFFu : 0) : held;
-                            g_sim.player_unit.dos_group_trigger = group_trigger;
+                            pu->fire_held = !g_sim.player_attacks ? 0 : all ? ((auto_tog ^= 1) ? 0xFFFFFFFFu : 0) : msim_dos_int ? 0 : mask;
                         }
                     }
                 }

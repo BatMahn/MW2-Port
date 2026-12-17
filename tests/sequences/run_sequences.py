@@ -655,11 +655,11 @@ def dos_group_dispatch_follows_weapon_panel(c):
 def dos_group_selection_follows_weapon_panel(c):
     """Entering a group starts on its first eligible cockpit row."""
     run = c.run(secs=13, dos_look=True, mission='BLONSCN1', mech='maddog/mdg00std',
-                keys=[(10, 'quote'), (11, 'quote')], hold=[(9, 9.2, 'kpdivide')],
+                keys=[(10, 'quote'), (11, 'quote')], hold=[(9, 9.3, 'kpdivide')],
                 env={'MW2_CLAN': '1', 'MW2_GROUPS': '2:2,3', 'MW2_RENDER': '320x200'})
-    selection = [(run.at(t)['curgrp'], run.at(t)['sel']) for t in (8.5, 9.5, 10.5, 11.5)]
-    c(selection == [(0, 1), (1, 3), (0, 1), (1, 3)],
-      'the group key and group cycling choose the left mount first', str(selection))
+    selection = [(run.at(t)['curgrp'], run.at(t)['sel']) for t in (8.5, 9, 9.5, 10.5, 11.5)]
+    c(selection == [(0, 1), (1, 3), (1, 2), (0, 1), (1, 3)],
+      'the group starts at the left mount and advances on trigger release', str(selection))
 
 
 @sequence
@@ -671,9 +671,26 @@ def dos_group_fire_requires_reactor_online(c):
     initial, startup, online, down, offline = (r.at(t) for t in (4.5, 5.5, 9.5, 10.5, 11.5))
     c(startup['pow'] == 1 and startup['sel'] == initial['sel'] and startup['fired'] == 0,
       'the group key is ignored during startup')
-    c(online['pow'] == 2 and online['sel'] == 3 and online['fired'] == 2, 'both pulse lasers fire once online')
+    c(online['pow'] == 2 and online['curgrp'] == 1 and online['fired'] == 2, 'both pulse lasers fire once online')
     c(offline['shut'] and offline['sel'] == down['sel'] and offline['fired'] == down['fired'],
       'the group key is ignored after shutdown')
+
+
+@sequence
+def dos_fire_groups_share_trigger_latch(c):
+    """The first held fire control has priority until every fire control is released."""
+    r = c.run(secs=23, dos_look=True, mission='BLONSCN1', mech='maddog/mdg00std', keys=[(20, 'backslash')],
+              hold=[(9, 9.2, 'numlock'), (9, 9.5, 'kpdivide'), (9.4, 9.8, 'space'), (13, 13.3, 'kpdivide'),
+                    (17, 17.2, 'semicolon'), (17, 17.2, 'numlock'), (21, 21.2, 'semicolon'),
+                    (22, 22.2, 'space'), (22, 22.2, 'numlock')],
+              env={'MW2_CLAN': '1', 'MW2_GROUPS': '1:0,1;2:2,3;3:4,5'})
+    samples = [(r.at(t)['curgrp'], r.at(t)['sel'], r.at(t)['fired']) for t in (9.1, 9.6, 10, 13.5)]
+    c(samples == [(0, 1, 2), (0, 1, 2), (0, 0, 2), (1, 2, 4)],
+      'the first group fires, the held inputs keep it latched, and release advances selection before the next press',
+      str(samples))
+    current = [(r.at(t)['curgrp'], r.at(t)['fired']) for t in (17.5, 21.5, 22.5)]
+    c(current == [(1, 6), (1, 6), (1, 8)],
+      'current-group fire takes priority, and group mode uses the main trigger for that control', str(current))
 
 
 @sequence

@@ -282,6 +282,7 @@ static void release_due(combat_unit *u, combat_weapon *cw)
              * 0x525df then clears the trigger latch and starts recycling. */
             u->ai_latch = 0;
             u->fire_prev = 0;
+            u->dos_fire_latched = 0;
             cw->dos_volley_marker = 0;
             cw->shots = 0;
             cw->t = 0;
@@ -293,6 +294,7 @@ static void release_due(combat_unit *u, combat_weapon *cw)
              * and remaining shots, then the next update begins recycling. */
             u->ai_latch = 0;
             u->fire_prev = 0;
+            u->dos_fire_latched = 0;
             cw->shots = 0;
             break;
         }
@@ -308,6 +310,7 @@ static void release_due(combat_unit *u, combat_weapon *cw)
             if (combat_dos) {
                 u->ai_latch = 0;
                 u->fire_prev = 0;
+                u->dos_fire_latched = 0;
             }
             if (cw->shots == sw->per_volley) cw->volley_start = 0;
             cw->shots = 0;
@@ -317,7 +320,7 @@ static void release_due(combat_unit *u, combat_weapon *cw)
         cw->t10 = cw->t;
         cw->shots--;
         u->heat += combat_test_wheat[cw->weapon] > 0 ? combat_test_wheat[cw->weapon] : sw->heat;   /* TEST ONLY override */
-        int repeat_trigger = combat_dos ? u->fire_held != 0 || u->dos_group_trigger
+        int repeat_trigger = combat_dos ? u->fire_held != 0 || u->dos_trigger_held || u->dos_group_trigger
                                         : (u->fire_held & (1u << (cw - u->weapons))) != 0;
         if (cw->shots == 0 && sw->repeat && repeat_trigger) {
             /* DOS 0x52595 tests the trigger inputs even when the active slot changed mid-volley. */

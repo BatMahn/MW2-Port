@@ -110,6 +110,8 @@ typedef struct combat_unit {
     int           human;          /* a human pilot: edge-triggered fire, no range check (0x100437a0) */
     uint32_t      fire_held, fire_prev, fire_edge;   /* human: weapons whose trigger is held now / last tick / newly pressed */
     uint32_t      fire_pending;    /* presses sampled between simulation updates */
+    int           dos_fire_latched;   /* shared latch for the player's DOS fire buttons */
+    int           dos_trigger_held;   /* the player's DOS single-weapon trigger is held */
     int           dos_group_trigger;  /* any of the DOS controller's group fire inputs is held */
     int           dos_ai_select_limit; /* weapon-selection attempts for DOS turret controllers */
     unsigned      dos_missing_mounts;  /* turret locations with no DOS projectile origin */

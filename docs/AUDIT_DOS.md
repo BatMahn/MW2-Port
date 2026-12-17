@@ -204,6 +204,11 @@ groups and 269,132 passing assertions on the same seed and case count.
   and the next-group control both choose the left mount first.
   The numbered firing shortcuts run only in reactor state 2 (0x52098). A replay verifies that
   startup and shutdown both leave the selection alone, and that the same key fires the group online.
+- DOS uses one trigger latch at 0x52083. The current group takes priority over numbered groups
+  in ascending order, followed by single fire. In group mode DOS maps the main trigger to the
+  current-group action. Releasing every fire control clears the latch and advances within the
+  selected group. Native dispatcher calls and the Iron Piston replay check simultaneous presses,
+  a handoff to another held key, release, and re-press.
 - A DOS weapon fitted without ammunition starts its firing cycle on the
   trigger update. Its first release returns at 0x52653 before it consumes
   ammunition, allocates a projectile or adds heat. The dispatcher clears
