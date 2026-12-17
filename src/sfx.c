@@ -336,6 +336,7 @@ static void mix(void *user, Uint8 *stream, int len)
             if (vc->pos < 0) { vc->pos += vc->step; continue; }   /* not started yet: the sound's travel time */
             i = (int)vc->pos;
             float smp, fr, a, b, env = 1.0f;
+            float left = vc->l, right = vc->r;
             if (i >= n) {
                 if (vc->loop) { vc->pos = 0; i = 0; }
                 else if (continue_speech(s, vc)) {
@@ -350,6 +351,13 @@ static void mix(void *user, Uint8 *stream, int len)
             fr = (float)(vc->pos - (double)i);
             a = ((float)vc->c->data[i] - 128.0f) / 128.0f;
             b = i + 1 < n ? ((float)vc->c->data[i + 1] - 128.0f) / 128.0f : (vc->loop ? ((float)vc->c->data[0] - 128.0f) / 128.0f : 0.0f);
+            if (s->dos && vc->is_voice) {
+                /* Miles rounds each centered speech sample down before it reaches the DAC.
+                 * Interpolate the resulting 8-bit samples for the host output rate. */
+                a = floorf(a * left * 128.0f) / 128.0f;
+                b = floorf(b * left * 128.0f) / 128.0f;
+                left = right = 1.0f;
+            }
             smp = a + (b - a) * fr;
             if (!s->dos && !vc->loop) {
                 float ramp = 28.0f;   /* source samples (2.5 ms at 11025 Hz) */
@@ -358,8 +366,8 @@ static void mix(void *user, Uint8 *stream, int len)
             }
             smp *= env;
             s->mixed_frames++;
-            o[f * 2] += smp * vc->l;
-            o[f * 2 + 1] += smp * vc->r;
+            o[f * 2] += smp * left;
+            o[f * 2 + 1] += smp * right;
             vc->pos += vc->step;
         }
     }
