@@ -437,8 +437,13 @@ void main() {
       }
       bool thin_flat = ranked_flat && extent.y > 0.0 &&
                        abs(area) <= 4.0 * max(extent.x, extent.y);
-      if (thin_flat || (u_dos == 1 && near_plane > 0 && pit == 0 && span_kind == 3 && a_texsel != 0.0 &&
-          !collapsed_edge && area >= 0.0 && (capped_miter || (extent.y >= 3.0 && area <= extent.y)))) {
+      // Integer projection can merge corners or reverse a thin face's winding.
+      // Its original depth rank remains valid for the fragment's inclusive span.
+      bool collapsed_gouraud = ranked_gouraud && collapsed_edge && extent.y > 0.0;
+      bool narrow_gouraud = extent.y >= 3.0 && abs(area) <= extent.y && (ranked_gouraud || area >= 0.0);
+      bool thin_gouraud = u_dos == 1 && near_plane > 0 && pit == 0 && span_kind == 3 && a_texsel != 0.0 &&
+                          (collapsed_gouraud || (!collapsed_edge && (narrow_gouraud || (area >= 0.0 && capped_miter))));
+      if (thin_flat || thin_gouraud) {
         // A subpixel-thin face can still cover a sample on each DOS scanline.
         // Give the fragment stage conservative coverage for its integer spans.
         gl_Position = t < 2 ? dos_cockpit_span_position(Q, n, n > 3, t, cn)

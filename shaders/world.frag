@@ -122,14 +122,25 @@ ivec2 dos_flat_corner(int i) {
 int dos_flat_chain(int count, int top, int dir, int row, int bottom) {
   int a = top, b = dos_gnext(a, count, dir);
   ivec2 p = dos_flat_corner(a), q = dos_flat_corner(b);
-  int next_row = row == bottom ? row - 1 : row;
-  for (int i = 0; i < count && b != top && (q.y == p.y || next_row >= q.y); i++) {
+  int edge_row = p.y;
+  for (int i = 0; i < count && b != top && q.y == p.y; i++) {
     p = q;
     b = dos_gnext(b, count, dir);
     q = dos_flat_corner(b);
   }
-  int step = (q.x - p.x) * 65536 / max(1, q.y - p.y);
-  return int(uint(p.x * 65536 + 0x8000) + uint(row - p.y) * uint(step)) >> 16;
+  // As in the DOS scan converter, only the initial horizontal edges are
+  // skipped. A horizontal join farther down advances the chain by one row.
+  int rows = q.y == p.y ? 1 : q.y - p.y;
+  int next_row = row == bottom ? row - 1 : row;
+  for (int i = 0; i < count && b != top && next_row >= edge_row + rows; i++) {
+    edge_row += rows;
+    p = q;
+    b = dos_gnext(b, count, dir);
+    q = dos_flat_corner(b);
+    rows = q.y == p.y ? 1 : q.y - p.y;
+  }
+  int step = (q.x - p.x) * 65536 / rows;
+  return int(uint(p.x * 65536 + 0x8000) + uint(row - edge_row) * uint(step)) >> 16;
 }
 
 bool dos_flat_covered() {

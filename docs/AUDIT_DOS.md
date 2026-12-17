@@ -1671,6 +1671,20 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   Irenes edge pixel at 640 × 480 with High Display Detail selected.
   The normal OpenGL build passes both added terrain checks and all
   five Bone Machine regression sequences.
+- Six more OpenGL captures at tick 2240 match DOS. They cover the Falcon
+  Trial, Wolf Trial and Plum Wine at both 320 × 200 and 1024 × 768. The
+  accumulated OpenGL sample now covers 85 viewports and 27,528,192 palette
+  indices at the three original resolutions.
+- Software Vulkan now keeps the one-row interior horizontal edge used by
+  the DOS flat rasterizer at 0x59180. The Falcon Trial VGA face ends at
+  (161,66) and also covers (159,66) and (160,66). Those pixels now use the
+  original index 0x0f. The same shader path ships on Direct3D 12 and Metal.
+- The DOS Gouraud rasterizer at 0x59e77 can draw a one-pixel span even when
+  integer projection merges two corners or reverses a narrow face's
+  winding. Software Vulkan now gives these ranked faces enough coverage
+  for the original span. All ten later motion captures match DOS exactly.
+  The opening sweep matches 64 of 65 frames. The remaining difference is
+  palette index 0x0e instead of 0x0f at (312,159) in Mary at 640 × 480.
 - The original renderer rejects polygons beyond the view distance even when
   their object's bounding sphere overlaps the visible region. MW2.EXE
   0x3e1de rejects a polygon when all its corners exceed the far depth set by

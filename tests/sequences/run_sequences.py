@@ -11802,6 +11802,8 @@ def dos_opening_surface_raster(c):
         ('PINKSCN1', '1', '640x480', ((93, 37, (8, 8, 8)), (176, 81, (0, 0, 0)))),
         ('AQUASCN1', '0', '640x480', ((586, 0, (12, 12, 12)), (572, 4, (12, 12, 12)),
                                      (497, 49, (8, 4, 8)), (561, 81, (20, 16, 20)))),
+        # This flat face has a horizontal join below its top row.
+        ('CINDSCN1', '1', '320x200', ((159, 66, (0, 255, 85)), (160, 66, (0, 255, 85)))),
         # XGA catches both the textured span edge and its overlap with the shaded terrain.
         ('CINDSCN1', '1', '1024x768', ((349, 388, (12, 16, 20)), (665, 388, (12, 16, 20)),
                                     (355, 389, (4, 4, 8)), (665, 265, (4, 4, 8)), (560, 264, (0, 0, 0)))),
@@ -11886,22 +11888,26 @@ def dos_later_textured_surface_raster(c):
     tick = 2240
     frames = ' '.join(map(str, range(168, tick + 43, 14)))
     cases = (
-        ('TNJ1SCN1', ((303, 205, (36, 36, 40)), (298, 214, (32, 32, 36)),
-                     (263, 220, (24, 28, 36)), (267, 230, (24, 28, 36)))),
-        ('UMBESCN1', ((8, 228, (125, 36, 24)), (114, 237, (117, 32, 24)))),
+        ('TNJ1SCN1', (), ((303, 205, (36, 36, 40)), (298, 214, (32, 32, 36)),
+                         (263, 220, (24, 28, 36)), (267, 230, (24, 28, 36)))),
+        # The native scan converter still paints faces whose corners merge or winding reverses.
+        ('PLUMSCN1', ((474, 242, (8, 8, 4)),), ()),
+        ('UMBESCN1', ((317, 191, (113, 48, 32)), (311, 199, (125, 48, 32)), (314, 212, (113, 48, 32))),
+                     ((8, 228, (125, 36, 24)), (114, 237, (117, 32, 24)))),
     )
-    for mission, samples in cases:
+    for mission, samples, gl_samples in cases:
         run = c.run('_' + mission, secs=tick / 182 + 1.7, throttle=0, mech=None, mission=mission,
                     dos_look=True, size='640x480', shots=[((tick - 21) / 182, 'terrain')],
                     keys=[(980 / 182, '5')], hold=[(2044 / 182, 2170 / 182, 'kp7')],
                     env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_RENDER': '640x480',
                          'MW2_CLAN': '1', 'SDL_AUDIODRIVER': 'none'})
         if 'gpu: OpenGL' in run.out:
-            width, _, pixels = ppm(run.shots['terrain'])
-            for x, y, expected in samples:
-                offset = (y * width + x) * 3
-                sample = tuple(pixels[offset:offset + 3])
-                c(sample == expected, f'{mission} matches the DOS terrain at ({x}, {y})', str(sample))
+            samples += gl_samples
+        width, _, pixels = ppm(run.shots['terrain'])
+        for x, y, expected in samples:
+            offset = (y * width + x) * 3
+            sample = tuple(pixels[offset:offset + 3])
+            c(sample == expected, f'{mission} matches the DOS surface at ({x}, {y})', str(sample))
 
 
 @sequence
