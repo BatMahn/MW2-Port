@@ -256,6 +256,14 @@ sweep also completed all 59 scenarios using `-dos -no-fallback`.
   one. Deleting variant #6 and customizing the selected variant #7
   reuses number #6 and produces identical 506-byte saves. The port
   previously displayed one blank button and could delete on Escape.
+- The fitted list and weapon catalog share a selection (0x2fab0 and
+  0x2faf0). Selecting a fitted ER Medium Laser after a catalog LRM 5
+  makes Add Weapon add another ER Medium Laser. Entering Ammo clears
+  the selection (0x2d020). The original and port produce identical
+  514-byte saves after fitting the added laser. Double-clicking a catalog
+  item adds it and double-clicking a fitted item removes it in both
+  live MechLabs. The Weapon Info panel now shows the selected fitted
+  weapon's instance number and uses the DOS stat formatting.
 
 ## Render comparison
 

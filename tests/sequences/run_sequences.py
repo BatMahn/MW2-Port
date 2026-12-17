@@ -12726,6 +12726,17 @@ def lab_creates_numbered_copies_and_moves_weapon_selection(c):
         c(right_torso[6:10] == (2, 2, 2, 2) and arm[9] == 0,
           'assigning the displaced weapon moves all four criticals back into the torso')
 
+    edit('tbr01usr', '45,188;453,364;232,91;235,211;45,200;230,223;45,266;242,306;453,90;100,433',
+         'lab-weapon-selection')
+    variant = os.path.join(mek_dir, 'tbr05usr.mek')
+    if c(os.path.isfile(variant), 'save after adding a weapon from the fitted selection'):
+        with open(variant, 'rb') as f:
+            fitted = f.read()
+        c(struct.unpack_from('<IH', fitted, 16) == (10, 5),
+          'entering Ammo clears the selection and Delete Weapon leaves the ten weapons intact')
+        arm = struct.unpack_from('<12H', fitted, 24 + 4 * 40 + 12)
+        c(arm[9] == 2303, 'Add Weapon copies the selected medium laser type instead of the old catalog LRM')
+
 
 @sequence
 def lab_delete_variant_confirms_and_reuses_number(c):

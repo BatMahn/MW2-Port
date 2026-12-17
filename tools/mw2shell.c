@@ -2762,6 +2762,13 @@ static const char *LOC_NAME[8] = {"Head", "Right Torso", "Center Torso", "Left T
 static const int TABLE_W[TABLE_N] = {22, 23, 24, 21, 25, 26, 27, 11, 12, 13, 14, 15, 10, 16, 17, 18, 19, 6, 5, 4, 9, 8, 7, 3, 2, 1, 0};   /* the WEAPONS TABLE */
 static const int TABLE_Y[TABLE_N] = {86, 97, 108, 119, 130, 141, 152, 174, 185, 196, 207, 218, 229, 240, 251, 262, 273, 295, 306, 317, 328, 339, 350, 361, 372, 383, 394};
 
+static int ed_selected_weapon_type(const medit *e)
+{
+    if (e->sel_table >= 0) return TABLE_W[e->sel_table];
+    if (e->sel_fit >= 0) return (int)(e->d.items[e->sel_fit].id / 100);
+    return -1;
+}
+
 static int ed_rating(const medit *e) { return (int)(e->d.walk_mp * e->d.tonnage); }
 static int ed_count(const medit *e, uint16_t id)   /* slots holding id, placed or pooled */
 {
@@ -3324,7 +3331,10 @@ static int run_customize(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fr
                 if (x >= 14 && x <= 200 && y >= 108 && y < 218) {                                              /* the component rows */
                     static const int PAGE[10] = {0, -1, -1, 3, 4, 5, 6, 7, 8, 9};
                     row = (y - 108) / 11;
-                    if (row >= 0 && row < 10 && PAGE[row] >= 0) e->page = PAGE[row];
+                    if (row >= 0 && row < 10 && PAGE[row] >= 0) {
+                        e->page = PAGE[row];
+                        if (e->page == 7 || e->page == 8) e->sel_fit = e->sel_table = -1;   /* DOS 0x2d020 */
+                    }
                     continue;
                 }
                 if (x >= 14 && x <= 200 && y >= 260 && y < 273) { e->page = 10; continue; }                    /* Assign Criticals */
@@ -3375,8 +3385,17 @@ static int run_customize(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fr
                             }
                         }
                         if (y >= 197 && y < 212) { if (x < 566 && L->armor > 0) L->armor--; else if (x >= 566 && torso && L->rear_armor > 0) L->rear_armor--; }
-                    } else if ((pg == 7 || pg == 8)) {
-                        for (k = 0; k < TABLE_N; k++) if (y >= TABLE_Y[k] && y < TABLE_Y[k] + 11) e->sel_table = k;
+                    } else if (pg == 7 || pg == 8) {
+                        for (k = 0; k < TABLE_N; k++) {
+                            if (y >= TABLE_Y[k] && y < TABLE_Y[k] + 11) {
+                                if (e->sel_table == k && ev.button.clicks == 2) ed_add_weapon(e, TABLE_W[k]);
+                                else {
+                                    e->sel_table = k;
+                                    e->sel_fit = -1;
+                                }
+                                break;
+                            }
+                        }
                     } else if (pg == 9) {
                         if (y >= 97 && y < 108) {                                                                /* MASC */
                             int t = masc_tons((int)e->d.tonnage);
@@ -3412,10 +3431,20 @@ static int run_customize(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fr
                         int nw = 0;
                         for (k = 0; k < e->d.item_count && nw < 10; k++) {
                             if (e->d.items[k].id >= 5000 || e->d.items[k].id / 100 >= (unsigned)mek_weapon_count) continue;
-                            if (y >= 86 + 11 * nw && y < 97 + 11 * nw) e->sel_fit = k;
+                            if (y >= 86 + 11 * nw && y < 97 + 11 * nw) {
+                                if (e->sel_fit == k && ev.button.clicks == 2) ed_del_weapon(e, k);
+                                else {
+                                    e->sel_fit = k;
+                                    e->sel_table = -1;
+                                }
+                                break;
+                            }
                             nw++;
                         }
-                        if (y >= 207 && y < 218 && x < 322 && e->sel_table >= 0) ed_add_weapon(e, TABLE_W[e->sel_table]);              /* ADD WEAPON */
+                        if (y >= 207 && y < 218 && x < 322) {
+                            int weapon = ed_selected_weapon_type(e);
+                            if (weapon >= 0) ed_add_weapon(e, weapon);
+                        }
                         if (y >= 207 && y < 218 && x >= 322 && e->sel_fit >= 0 && e->sel_fit < e->d.item_count) ed_add_ammo(e, e->sel_fit);   /* ADD AMMO */
                         if (y >= 218 && y < 229 && x < 322 && e->sel_fit >= 0 && e->sel_fit < e->d.item_count) ed_del_weapon(e, e->sel_fit);   /* DELETE WEAPON */
                         if (y >= 218 && y < 229 && x >= 322 && e->sel_fit >= 0 && e->sel_fit < e->d.item_count) ed_del_ammo(e, e->d.items[e->sel_fit].id);          /* DELETE AMMO */
@@ -3528,7 +3557,8 @@ static int run_customize(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fr
                 dlg_w(551, 202, "\x02"); dlg_w(581, 202, "\x02");
             } else if (pg == 7 || pg == 8) {
                 int nw = 0, inst, j, ammo;
-                const mek_weapon *wi = NULL;
+                int weapon = ed_selected_weapon_type(e);
+                const mek_weapon *wi = weapon >= 0 ? &mek_weapons[weapon] : NULL;
                 dlg_g(224, 64, "WEAPONS AND AMMO");
                 for (k = 0; k < e->d.item_count && nw < 10; k++) {
                     int w = (int)(e->d.items[k].id / 100);
@@ -3543,17 +3573,21 @@ static int run_customize(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fr
                 for (; nw < 10; nw++) dlg_g(224, 86 + 11 * nw, "-");
                 dlg_w(224, 207, "ADD WEAPON"); dlg_w(324, 207, "ADD AMMO"); dlg_w(224, 218, "DELETE WEAPON"); dlg_w(324, 218, "DELETE AMMO");
                 dlg_g(224, 240, "WEAPON INFO");
-                if (e->sel_table >= 0) wi = &mek_weapons[TABLE_W[e->sel_table]];
-                else if (e->sel_fit >= 0 && e->sel_fit < e->d.item_count) wi = &mek_weapons[e->d.items[e->sel_fit].id / 100];
-                dlg_g(224, 262, "Type"); if (wi) dlg_g(274, 262, wi->name);
+                dlg_g(224, 262, "Type");
                 dlg_g(224, 284, "Heat"); dlg_g(324, 284, "Mass"); dlg_g(224, 295, "Damage"); dlg_g(324, 295, "Crit"); dlg_g(224, 306, "Range"); dlg_g(324, 306, "Ammo");
                 if (wi) {
+                    if (e->sel_fit >= 0) snprintf(t, sizeof t, "%s #%u", wi->name, (unsigned)(e->d.items[e->sel_fit].id % 100));
+                    else snprintf(t, sizeof t, "%s", wi->name);
+                    dlg_g(264, 262, t);
                     snprintf(t, sizeof t, "%d", wi->heat); dlg_g(274, 284, t);
-                    snprintf(t, sizeof t, "%.2f T", wi->weight_x100 / 100.0); dlg_g(374, 284, t);
-                    if (wi->damage < 0) snprintf(t, sizeof t, "%d / msl", -wi->damage); else snprintf(t, sizeof t, "%d", wi->damage); dlg_g(274, 295, t);
+                    snprintf(t, sizeof t, "%gT", wi->weight_x100 / 100.0); dlg_g(374, 284, t);
+                    if (wi->damage < 0) snprintf(t, sizeof t, "%d/missile", -wi->damage);
+                    else if (wi->damage > 0) snprintf(t, sizeof t, "%d", wi->damage);
+                    else snprintf(t, sizeof t, "-");
+                    dlg_g(274, 295, t);
                     snprintf(t, sizeof t, "%d", wi->crits); dlg_g(374, 295, t);
-                    snprintf(t, sizeof t, "%d m", wi->max_range_m); dlg_g(274, 306, t);
-                    if (wi->ammo_per_ton) snprintf(t, sizeof t, "%d / T", wi->ammo_per_ton); else snprintf(t, sizeof t, "-"); dlg_g(374, 306, t);
+                    snprintf(t, sizeof t, "%d", wi->max_range_m); dlg_g(274, 306, t);
+                    if (wi->ammo_per_ton) snprintf(t, sizeof t, "%d", wi->ammo_per_ton); else snprintf(t, sizeof t, "-"); dlg_g(374, 306, t);
                 }
                 dlg_g(444, 64, "WEAPONS TABLE");
                 for (k = 0; k < TABLE_N; k++) { if (k == e->sel_table) dlg_w(444, TABLE_Y[k], mek_weapons[TABLE_W[k]].name); else dlg_g(444, TABLE_Y[k], mek_weapons[TABLE_W[k]].name); }
