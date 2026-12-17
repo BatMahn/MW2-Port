@@ -11,7 +11,8 @@
 #define SFX_VOICES 24
 #define SFX_CACHE  512
 enum { SFX_SPEECH = 1, SFX_PRIORITY_SPEECH };
-enum { DOS_ONESHOT_CHANNELS = 8, DOS_SCENERY_CHANNELS = 8, DOS_SPEECH_WAIT_FEED = -1 };
+enum { DOS_ONESHOT_CHANNELS = 8, DOS_SCENERY_CHANNELS = 8 };
+enum { DOS_SPEECH_WAIT_SUFFIX = -1, DOS_SPEECH_WAIT_HEAD = -2 };
 
 typedef struct { unsigned char *data; int len; Uint32 last; } clip;
 typedef struct {
@@ -212,7 +213,7 @@ static int continue_speech(sfx *s, voice *v)
      * suffix, and the game thread feeds it on the next 0x407b0 visit. */
     if (s->dos) {
         v->pos = 0;
-        v->start_tick = DOS_SPEECH_WAIT_FEED;
+        v->start_tick = DOS_SPEECH_WAIT_SUFFIX;
     } else v->pos -= v->c->len;
     v->c = &s->cache[index];
     v->index = index;
@@ -340,7 +341,7 @@ static void mix(void *user, Uint8 *stream, int len)
             if (i >= n) {
                 if (vc->loop) { vc->pos = 0; i = 0; }
                 else if (continue_speech(s, vc)) {
-                    if (vc->start_tick == DOS_SPEECH_WAIT_FEED) break;
+                    if (vc->start_tick == DOS_SPEECH_WAIT_SUFFIX) break;
                     i = (int)vc->pos;
                     n = vc->c->len;
                 }
@@ -586,14 +587,16 @@ static int sfx_play_g(sfx *s, int index, float volume, float pan, double delay, 
         s->v[best].speech_volume = speech_volume;
         /* TEST ONLY: talk time is extended while the earlier line is held. */
         double old_end = s_sim_voice_end;
-        sim_voice(c->len, 11025);
+        if (s->dos) start_tick = DOS_SPEECH_WAIT_HEAD;
+        else sim_voice(c->len, 11025);
         if (suffix && mw2_development_env("MW2_SFX_SIMCLOCK")) {
             s->test_suffix = suffix;
-            s->test_suffix_at = s_sim_voice_end;
+            s->test_suffix_at = s->dos ? INFINITY : s_sim_voice_end;
             s->test_suffix_volume = s->v[best].speech_volume;
             if (!s->dos) s_sim_voice_end += (double)s->cache[suffix].len / 11025;
         }
-        if (mw2_development_env("MW2_SFX_SIMCLOCK") && s->next_is_voice == SFX_PRIORITY_SPEECH && old_end > sfx_log_time)
+        if (!s->dos && mw2_development_env("MW2_SFX_SIMCLOCK") &&
+            s->next_is_voice == SFX_PRIORITY_SPEECH && old_end > sfx_log_time)
             s_sim_voice_end += old_end - sfx_log_time;
     }
     s->v[best].is_voice = s->next_is_voice; s->next_is_voice = 0;
@@ -638,9 +641,9 @@ void sfx_dos_update(sfx *s, int tick)
 {
     if (!s) return;
     SDL_LockAudioStream(s->stream);
-    if (s->dos && s->test_suffix && mw2_development_env("MW2_SFX_SIMCLOCK") &&
-        (double)tick / 182.0 >= s->test_suffix_at) {
-        const double now = (double)tick / 182.0;
+    const int test_clock = mw2_development_env("MW2_SFX_SIMCLOCK") != NULL;
+    const double now = (double)tick / 182.0;
+    if (test_clock && s->test_suffix && now >= s->test_suffix_at) {
         sfx_log_at(now, "snd", s->test_suffix, s->test_suffix_volume * voice_gain(s), SFX_SPEECH, 0, 0);
         s_sim_voice_end = now + (double)s->cache[s->test_suffix].len / 11025;
         s->test_suffix = 0;
@@ -648,7 +651,11 @@ void sfx_dos_update(sfx *s, int tick)
     for (int i = 0; i < SFX_VOICES; i++) {
         voice *v = &s->v[i];
         if (v->c && v->start_tick && tick >= v->start_tick) {
-            if (v->start_tick != DOS_SPEECH_WAIT_FEED && mw2_development_env("MW2_SFX_LOG"))
+            if (v->start_tick == DOS_SPEECH_WAIT_HEAD && test_clock) {
+                s_sim_voice_end = now + v->c->len / (v->step * s->rate);
+                if (s->test_suffix) s->test_suffix_at = s_sim_voice_end;
+            }
+            if (v->start_tick != DOS_SPEECH_WAIT_SUFFIX && mw2_development_env("MW2_SFX_LOG"))
                 fprintf(stderr, "SFXSTART tick %d snd %d due %d\n", tick, v->index, v->start_tick);
             v->start_tick = 0;
         }
@@ -701,7 +708,7 @@ int sfx_play_pcm(sfx *s, const unsigned char *pcm, int len, int rate, float volu
     s->v[best].own.len = len;
     s->v[best].c = &s->v[best].own;
     s->v[best].suffix = s->v[best].speech_head = 0;
-    s->v[best].start_tick = 0;
+    s->v[best].start_tick = s->dos && s->next_is_voice ? DOS_SPEECH_WAIT_HEAD : 0;
     s->v[best].pos = 0;
     s->v[best].step = (double)rate / (double)s->rate;
     s->v[best].l = s->v[best].r = volume;
@@ -718,7 +725,7 @@ int sfx_play_pcm_voice(sfx *s, const unsigned char *pcm, int len, int rate, floa
     if (volume <= 0.0f || (!s->dos && voice_gain(s) <= 0.0f)) return -1;
     s->next_is_voice = SFX_SPEECH;
     int result = sfx_play_pcm(s, pcm, len, rate, volume, 0);
-    if (result == 0) sim_voice(len, rate);   /* TEST ONLY */
+    if (result == 0 && !s->dos) sim_voice(len, rate);   /* TEST ONLY */
     s->next_is_voice = 0;
     return result;
 }
@@ -729,8 +736,8 @@ int sfx_voice_busy(sfx *s)
     if (!s) return 0;
     const int test_clock = mw2_development_env("MW2_SFX_SIMCLOCK") != NULL;
     SDL_LockAudioStream(s->stream);
-    const int test_busy = test_clock && sfx_log_time >= 0 &&
-                          (sfx_log_time < s_sim_voice_end || (s->dos && s->test_suffix));
+    int test_busy = test_clock && sfx_log_time >= 0 &&
+                    (sfx_log_time < s_sim_voice_end || (s->dos && s->test_suffix));
     if (test_clock && !s->dos && s->test_suffix && sfx_log_time >= s->test_suffix_at) {
         sfx_log("snd", s->test_suffix, s->test_suffix_volume * voice_gain(s), SFX_SPEECH, 0, 0);
         s->test_suffix = 0;
@@ -739,8 +746,9 @@ int sfx_voice_busy(sfx *s)
         voice *v = &s->v[k];
         if (!v->c || !v->is_voice) continue;
         /* Keep the DOS handle pool in step with the test dispatch clock. */
-        if (s->dos && test_clock && !test_busy) v->c = NULL;
-        else on = 1;
+        if (!s->dos || !test_clock) on = 1;
+        else if (v->start_tick == DOS_SPEECH_WAIT_HEAD) test_busy = 1;
+        else if (!test_busy) v->c = NULL;
     }
     SDL_UnlockAudioStream(s->stream);
     return test_clock ? test_busy : on;

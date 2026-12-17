@@ -4901,9 +4901,7 @@ static void hud_message_v2(const char *m, int voice, int suffix)
     g_vq[at].order = order;
     g_vq_n++;
     g_sim.radio_busy = 1;   /* posted inside a sim step (a kill): the mission's end waits for it this step too (0x1000a9b0) */
-    /* An empty queue starts the message at once. Otherwise DOS retires
-     * the old head on the dispatch visit. */
-    if (!msim_dos_int || (g_vq_n == 1 && !g_radio_pending)) vq_drain();
+    if (!msim_dos_int) vq_drain();
 }
 /* a message with one voice line (0 = none: a plain acknowledgement, 0x16a ticks at 0x32) */
 static void hud_message_v(const char *m, int voice)
@@ -10190,7 +10188,7 @@ int main(int argc, char **argv)
             drop_screen_free();
         }
         sfx_log_time = g_sim_ok && g_world ? g_sim.now / 1000.0 : -1;   /* TEST ONLY (MW2_SFX_LOG) */
-        vq_drain();   /* the voice queue (0x100313d0) */
+        if (!msim_dos_int) vq_drain();   /* the 3D voice queue (0x100313d0) */
         if (g_sim_ok && g_world && g_sfx) {   /* missile lock tones: MECBYHLX as a guided weapon starts acquiring (0x40),
                                                * MECXLOCK when it locks (0x80) - by their names */
             static int t_trk = -1, t_lock = -1;
@@ -11797,8 +11795,15 @@ int main(int argc, char **argv)
                 g_sim.player_attacks = SDL_GetKeyboardState(NULL)[SDL_SCANCODE_F] != 0;
                 if (!g_mm_depth && !g_paused) msim_step(&g_sim, frame_ms);
             }
-            if (msim_dos_int && g_sim_ok && g_world && frame_ms > 0 && !g_mm_depth && !g_paused)
+            if (msim_dos_int && g_sim_ok && g_world && frame_ms > 0 && !g_mm_depth && !g_paused) {
+                /* DOS feeds pending handles at 0x15dc6, then dispatches speech
+                 * at 0x15dcb. Both run once per simulation update. */
                 sfx_dos_update(g_sfx, msim_dos_frame_ticks(0, g_sim.now));
+                const double previous_log_time = sfx_log_time;
+                sfx_log_time = g_sim.now / 1000.0;
+                vq_drain();
+                sfx_log_time = previous_log_time;
+            }
             if (g_pl_ok && g_pilot) {
                 /* camera: chase (behind and above the torso's facing) or cockpit */
                 float aim = (g_pl.heading + g_pl.twist) * 3.14159265f / 180.0f;

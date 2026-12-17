@@ -2304,6 +2304,13 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   Pyre Light regression verifies that the next mission line waits for
   the suffix to finish. Exact Sound Blaster buffer and interrupt timing
   remain unmodeled.
+- The DOS main loop services the audio handles at 0x15dc6 before
+  dispatching a new radio line at 0x15dcb. The first Pyre Light line
+  reserves its handle on tick 161 and feeds on tick 168 at 100,000
+  cycles, and reserves at tick 170 and feeds at tick 185 at 40,000
+  cycles. The port now runs the dispatcher on simulation updates
+  after the feed and keeps a newly reserved head silent until the next
+  feed, for both archived and loose-file speech.
 - Capturing the original stereo DMA bytes separately from the
   callbacks shows which differences reach the audio output. In the
   40,000-cycle Pyre Light run the opening transmission and Autopilot
@@ -2316,6 +2323,9 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   the interrupt two DMA blocks before the block containing the final
   sample. Each block contains 512 stereo frames at 11,025 Hz. The
   callback follows that interrupt by 0.32 to 4.95 ms.
+  Across the same eight clips the first feed precedes the IRQ that
+  generates the first block, with the clip starting at offset zero
+  in that block. Its PCM reaches the DMA output two blocks later.
 - With Effects muted and Voice full, all 420,608 matched source frames
   from both raw DMA captures equal the original SFLX bytes centered
   at zero, scaled by 101/128 and rounded down to an 8-bit sample.

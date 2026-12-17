@@ -3254,6 +3254,22 @@ def dos_radio_skips_unplayable_entries(c):
 
 
 @sequence
+def dos_radio_feeds_head_on_next_update(c):
+    """The DOS dispatcher reserves a new line after the current audio feed."""
+    opening, next_update = 168, 224
+    frames = ' '.join(map(str, [opening, *range(next_update, 630, 14)]))
+    run = c.run(secs=2, mission='YELLSCN1', dos_look=True, throttle=0, twist=0,
+                env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_TEST_PASSIVE': '1',
+                     'MW2_SFX_SIMCLOCK': '1', 'MW2_SFX_LOG': '1'})
+    reserve = re.search(r'^RADIO now=(\d+) yell00bS id=338$', run.out, re.M)
+    feed = re.search(r'^SFXSTART tick (\d+) snd 338 due -2$', run.out, re.M)
+    c(reserve is not None and int(reserve[1]) == (opening * 1000 + 181) // 182
+      and feed is not None and int(feed[1]) == next_update,
+      'the reserved opening transmission waits for the next audio feed',
+      str((reserve and reserve[1], feed and feed[1])))
+
+
+@sequence
 def dos_radio_suffix_survives_a_long_update(c):
     """The first update after a stall feeds the reserved second part."""
     after_stall = 3700
@@ -3299,9 +3315,9 @@ def dos_timeout_queues_result_under_speech(c):
     c(queued == ['12000'], 'the timeout line queues exactly once on the original DOS deadline', str(queued))
     c(played and played[0] == ('924', 'yell00bS'), 'the opening transmission is playing at the deadline', str(played))
     timeout_start = [t for t, name in played if name == 'BET68']
-    # The opening transmission is protected. The simultaneous power-up
-    # warning cannot interrupt it or extend the wait for the timeout line.
-    c(timeout_start == ['17000'], 'the timeout line plays as soon as the opening transmission clears',
+    # The protected opening transmission feeds at tick 182. In the PCM
+    # clock replay its 177,152 samples clear before the update at tick 3108.
+    c(timeout_start == ['17077'], 'the timeout line is reserved on the update when the opening transmission clears',
       str(timeout_start))
     with open(os.path.join(OUT, r.name, 'game', 'MW2MSN.CFG'), 'rb') as report:
         finished, status = struct.unpack_from('<ii', report.read(20), 12)
@@ -6047,7 +6063,7 @@ def dos_enemy_wake_alert_waits_behind_mission_speech(c):
     notices = re.findall(r'^MSGV now=(\d+) voice=74 Enemy power-up detected', r.out, re.M)
     speech = re.findall(r'^SFXLOG ([\d.]+) snd 74 .* voice$', r.out, re.M)
     c(len(notices) == 1 and 11900 <= int(notices[0]) <= 12300, 'the alert is posted when the enemy wakes', str(notices))
-    c(speech == ['17.000'], 'the alert plays when the opening transmission releases its channel', str(speech))
+    c(speech == ['17.077'], 'the alert reserves the channel when the opening transmission clears', str(speech))
 
 
 @sequence
