@@ -208,6 +208,8 @@ groups and 269,132 passing assertions on the same seed and case count.
   the remaining shots and starts recycling on the following update.
   This applies even with Unlimited Ammo. The port now matches four
   consecutive updates for an empty LRM 5, Machine Gun and Gauss Rifle.
+  At 0x522a8 a ready empty weapon enters the firing cycle silently.
+  The native trigger plays sound 329 for a recycling or spent weapon.
   An initially empty launcher in a custom Timber Wolf displays a green
   zero without a selection frame. The DOS and port green pixel masks
   agree in the 105 × 50 weapon-list crop at 640 × 480.

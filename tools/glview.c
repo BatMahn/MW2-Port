@@ -11624,8 +11624,9 @@ int main(int argc, char **argv)
                         else if (g_sel_weapon >= 0 && g_sel_weapon < g_sim.player_unit.weapon_count) {
                             const combat_unit *pu2 = &g_sim.player_unit;
                             const combat_weapon *cw2 = &pu2->weapons[g_sel_weapon];
+                            /* DOS 0x522a8 uses the weapon state alone to distinguish a ready empty weapon from a spent one. */
                             if (!g_fire_was && !(g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP")) &&
-                                !(cw2->state == CW_READY && cw2->ammo != 0 && !pu2->shutdown && !pu2->loc_gone[cw2->location]) && g_sfx)
+                                !(cw2->state == CW_READY && (msim_dos_int || cw2->ammo != 0) && !pu2->shutdown && !pu2->loc_gone[cw2->location]) && g_sfx)
                                 sfx_play(g_sfx, 0x149, 0x64, 0.0f);   /* 0x100439c7: (0x149, 0x64, 0x40, 5, 0x32) */
                             mask |= 1u << g_sel_weapon;
                         }
