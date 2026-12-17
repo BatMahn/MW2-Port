@@ -2306,8 +2306,7 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   the next game update. A direct mixer check exercises the held channel,
   resumed audio, and cancellation before the first feed. The stalled
   Pyre Light regression verifies that the next mission line waits for
-  the suffix to finish. Exact Sound Blaster buffer and interrupt timing
-  remain unmodeled.
+  the suffix to finish.
 - The DOS main loop services the audio handles at 0x15dc6 before
   dispatching a new radio line at 0x15dcb. The first Pyre Light line
   reserves its handle on tick 161 and feeds on tick 168 at 100,000
@@ -2330,6 +2329,15 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   Across the same eight clips the first feed precedes the IRQ that
   generates the first block, with the clip starting at offset zero
   in that block. Its PCM reaches the DMA output two blocks later.
+  The port now renders the DOS digital voices in 512-frame blocks at
+  11,025 Hz, reports completion as it fills a block, and outputs the
+  preceding block. It interpolates between source samples at the SDL
+  stream rate. Replaying the captured feed schedule through this mixer
+  matches 854,784 stereo sample bytes across both runs, including the
+  silence between lines, and reproduces all eight completion events.
+  The live block clock follows the host stream. The DOS interrupt
+  phase relative to live game updates and host device latency can
+  still differ from the captures.
 - With Effects muted and Voice full, all 420,608 matched source frames
   from both raw DMA captures equal the original SFLX bytes centered
   at zero, scaled by 101/128 and rounded down to an 8-bit sample.
