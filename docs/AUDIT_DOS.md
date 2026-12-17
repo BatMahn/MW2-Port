@@ -202,6 +202,8 @@ groups and 269,132 passing assertions on the same seed and case count.
   Native selector calls confirm that a fitted empty weapon is eligible and a spent weapon is skipped.
   The Iron Piston Mad Dog replay puts its two pulse lasers in group 2 and checks that the group key
   and the next-group control both choose the left mount first.
+  The numbered firing shortcuts run only in reactor state 2 (0x52098). A replay verifies that
+  startup and shutdown both leave the selection alone, and that the same key fires the group online.
 - A DOS weapon fitted without ammunition starts its firing cycle on the
   trigger update. Its first release returns at 0x52653 before it consumes
   ammunition, allocates a projectile or adds heat. The dispatcher clears

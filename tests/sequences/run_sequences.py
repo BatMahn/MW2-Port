@@ -663,6 +663,20 @@ def dos_group_selection_follows_weapon_panel(c):
 
 
 @sequence
+def dos_group_fire_requires_reactor_online(c):
+    """The numbered fire keys leave the selected weapon alone until the reactor is online."""
+    r = c.run(secs=13, dos_look=True, mission='BLONSCN1', mech='maddog/mdg00std',
+              keys=[(10, 's')], hold=[(5, 5.2, 'kpdivide'), (9, 9.2, 'kpdivide'), (11, 11.2, 'numlock')],
+              env={'MW2_CLAN': '1', 'MW2_GROUPS': '2:2,3'})
+    initial, startup, online, down, offline = (r.at(t) for t in (4.5, 5.5, 9.5, 10.5, 11.5))
+    c(startup['pow'] == 1 and startup['sel'] == initial['sel'] and startup['fired'] == 0,
+      'the group key is ignored during startup')
+    c(online['pow'] == 2 and online['sel'] == 3 and online['fired'] == 2, 'both pulse lasers fire once online')
+    c(offline['shut'] and offline['sel'] == down['sel'] and offline['fired'] == down['fired'],
+      'the group key is ignored after shutdown')
+
+
+@sequence
 def repeat_while_held(c):
     """the machine gun (repeating) keeps firing while the trigger is held; stops on release"""
     r = c.run(secs=16, keys=[(9.5, 'backslash')], hold=[(10, 13, 'space')])

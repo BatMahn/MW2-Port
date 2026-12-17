@@ -11652,8 +11652,8 @@ int main(int argc, char **argv)
                         group_trigger = 1;
                         if (sel_group() >= 0) mask |= g_groups[sel_group()];   /* +0x27 -> 0x1005f3c8 */
                     }
-                    if (!controls_paused) {   /* weapon_fire_group_1..3 (+0x28..+0x2a): a weapon of that group is selected (0x1005eec3), then the
-                         * group fires; an empty group fires nothing */
+                    if (!controls_paused && weapon_online) {   /* DOS 0x52098 gates the group shortcuts on reactor state.
+                         * weapon_fire_group_1..3 (+0x28..+0x2a) select the group and then fire it. */
                         static const char *const FG[3] = {"weapon_fire_group_1", "weapon_fire_group_2", "weapon_fire_group_3"};
                         int fg;
                         for (fg = 0; fg < 3; fg++) if (H(FG[fg])) {
