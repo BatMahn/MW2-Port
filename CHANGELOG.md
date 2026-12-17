@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.73 (2026-12-17)
+
+- Restore thin edges and one-pixel spans in the DOS renderer, including horizontal joins, narrow faces and overlapping flat polygons. OpenGL and software Vulkan matched the original DOS game pixel for pixel in 85 cockpit views across all three original resolutions.
+- Restore DOS MechLab armor allocation. The front and rear torso arrows transfer points between faces when the allowance is used up. The separate Add button buys half a ton, and reopening a saved variant recalculates its allowance and displayed armor weight from the fitted points.
+- Select armor locations by clicking the MechLab diagram, as in DOS. Clicking a row in the armor list leaves the current location selected.
+- Ship stripped Windows x64 and x86 Legacy builds with development diagnostics disabled. Verify the packaged executables and bundled SDL libraries for debug metadata and COFF symbol tables.
+
 ## v2.72 (2026-12-17)
 
 - Start DOS mission radio clips on the next simulation audio update. A clip waiting to start reserves the radio channel, so queued mission and cockpit announcements stay in order.
