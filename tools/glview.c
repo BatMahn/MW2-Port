@@ -5338,13 +5338,18 @@ static int sel_group(void)   /* the selected weapon's group, -1 none */
     for (g = 0; g < 3; g++) if (g_groups[g] & (1u << g_sel_weapon)) return g;
     return -1;
 }
-static int group_select(int g)   /* 0x1005eec3: the selected weapon already in group g, else the first one there (slot order) */
+static int group_select(int g)   /* DOS 0x52a60, Win95 0x1005eec3: keep the current member or select the first eligible slot */
 {
-    int w;
+    const combat_unit *pu = &g_sim.player_unit;
     if (g < 0 || g > 2) return 0;
     if (sel_group() == g) return 1;
-    for (w = 0; w < g_sim.player_unit.weapon_count && w < 32; w++)
-        if ((g_groups[g] & (1u << w)) && group_weapon_ok(w)) { g_sel_weapon = w; return 1; }
+    for (int i = 0; i < pu->weapon_count && i < 32; i++) {
+        const int w = combat_weapon_slot(pu, i);
+        if (group_weapon_ok(w) && (g_groups[g] & (1u << w))) {
+            g_sel_weapon = w;
+            return 1;
+        }
+    }
     return 0;
 }
 static void group_next(void)   /* NEXT_WEAPON_GROUP, 0x1005ed6b: the first weapon of the next group that has one */

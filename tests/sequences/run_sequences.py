@@ -652,6 +652,17 @@ def dos_group_dispatch_follows_weapon_panel(c):
 
 
 @sequence
+def dos_group_selection_follows_weapon_panel(c):
+    """Entering a group starts on its first eligible cockpit row."""
+    run = c.run(secs=13, dos_look=True, mission='BLONSCN1', mech='maddog/mdg00std',
+                keys=[(10, 'quote'), (11, 'quote')], hold=[(9, 9.2, 'kpdivide')],
+                env={'MW2_CLAN': '1', 'MW2_GROUPS': '2:2,3', 'MW2_RENDER': '320x200'})
+    selection = [(run.at(t)['curgrp'], run.at(t)['sel']) for t in (8.5, 9.5, 10.5, 11.5)]
+    c(selection == [(0, 1), (1, 3), (0, 1), (1, 3)],
+      'the group key and group cycling choose the left mount first', str(selection))
+
+
+@sequence
 def repeat_while_held(c):
     """the machine gun (repeating) keeps firing while the trigger is held; stops on release"""
     r = c.run(secs=16, keys=[(9.5, 'backslash')], hold=[(10, 13, 'space')])

@@ -198,6 +198,10 @@ groups and 269,132 passing assertions on the same seed and case count.
   positions and animation step.
 - In DOS mode, manual weapon selection begins when the reactor is online. The test presses the weapon selector
   twice during startup and once after the mech comes online.
+- DOS group selection at 0x52a60 and next-group selection at 0x529d0 scan the cockpit panel from its first row.
+  Native selector calls confirm that a fitted empty weapon is eligible and a spent weapon is skipped.
+  The Iron Piston Mad Dog replay puts its two pulse lasers in group 2 and checks that the group key
+  and the next-group control both choose the left mount first.
 - A DOS weapon fitted without ammunition starts its firing cycle on the
   trigger update. Its first release returns at 0x52653 before it consumes
   ammunition, allocates a projectile or adds heat. The dispatcher clears
