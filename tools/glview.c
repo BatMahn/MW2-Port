@@ -5359,6 +5359,12 @@ static void group_next(void)   /* NEXT_WEAPON_GROUP, 0x1005ed6b: the first weapo
     for (k = 1; k < 3; k++) if (group_select((g0 + k) % 3)) return;
 }
 
+static void toggle_fire_mode(void)
+{
+    g_group_fire = !g_group_fire;
+    hud_message_v2(g_group_fire ? "Group fire engaged." : "Chain fire engaged.", g_group_fire ? 19 : 18, 80);
+}
+
 static void select_next_group_member(const combat_unit *pu)
 {
     const int group = sel_group();
@@ -7750,6 +7756,7 @@ static int load(glr *r, SDL_Window *win, prj_archive *ma, prj_archive *ta, int a
         g_exit_state = DOS_EXIT_INACTIVE;
         msim_use_titanium_16bit(g_edition == PORTCFG_ED_RENDITION);
         g_sim_ok = msim_init(&g_sim, ma, scene, g_actors, g_actor_count) == 0;
+        if (msim_dos_int) g_group_fire = 0;
         cheat_reset();   /* the cheats last one mission (the Combat Variables come back from MW2DIF.CFG with the sim) */
         if (g_sim_ok && !g_drop_tex) music_start(g_sim.music_track);   /* with the drop screen: when it fades (main loop) */
         if (MW2_DEVELOPMENT_LOGS) g_sim.log = sim_log;
@@ -10181,6 +10188,7 @@ int main(int argc, char **argv)
     const char *test_frame_ticks = g_auto_on ? mw2_development_env("MW2_TEST_FRAME_TICKS") : NULL;
     double exit_started = 0;
     int dos_exit_requested = 0;
+    int dos_toggle_fire_mode = 0;
     int exit_actor_layer_replaced = 0;
     Uint64 drop_fade_t0 = 0;
     int drop_fading = 0, drop_music_started = 0;
@@ -10578,11 +10586,8 @@ int main(int argc, char **argv)
                 else if (g_world && A("FEET_TO_TORSO")) g_feet_to_torso = 1;
                 else if (g_world && g_sim_ok && A("INSPECT_TARGET")) inspect_now();
                 else if (g_world && A("TOGGLE_GROUP_FIRE")) {
-                    /* \ : chain fire <-> group fire - engine 0x100437d4 (DAT_1025a668 = chain): 0x10031870(7 or 6, 1),
-                     * message "Group fire" (voice 19) / "Chain fire" (18) with suffix 1 "engaged" (80) - both ways;
-                     * DOSBox YELLSCN1 (no sound): "Group fire engaged." then "Chain fire engaged." */
-                    g_group_fire = !g_group_fire;
-                    hud_message_v2(g_group_fire ? "Group fire engaged." : "Chain fire engaged.", g_group_fire ? 19 : 18, 80);
+                    if (msim_dos_int) dos_toggle_fire_mode = 1;
+                    else toggle_fire_mode();   /* Win95 0x100437d4 */
                 }
                 else if (g_world && g_sim_ok && A("NEXT_WEAPON_GROUP")) group_next();
                 else if (g_world && A("COCKPIT_VIEW") && !(g_sim_ok && g_sim.player_unit.destroyed)) {   /* action 9: not once dead (+0x14 & 2) */
@@ -11645,7 +11650,7 @@ int main(int argc, char **argv)
                                         if (g_sfx) sfx_play(g_sfx, 0xfd, 0x32, 0.0f);   /* engine 0x1001adf0: the selector click (0x1001ae5a / 0x1001ae96: volume 0x32, centred) */
                                         break;
                                 case 1: group_next(); break;   /* weapon_cycle_group: as NEXT_WEAPON_GROUP */
-                                case 2: g_group_fire = !g_group_fire; hud_message_v2(g_group_fire ? "Group fire engaged." : "Chain fire engaged.", g_group_fire ? 19 : 18, 80); break;   /* as \ (0x100437d4) */
+                                case 2: if (msim_dos_int) dos_toggle_fire_mode = 1; else toggle_fire_mode(); break;
                                 case 3: select_target(TARGET_NEXT); break;
                                 case 4: select_target(TARGET_PREVIOUS); break;
                                 case 5: select_target(TARGET_RETICLE); break;
@@ -11664,6 +11669,9 @@ int main(int argc, char **argv)
                     const int current = g_im_ok && im_action_held(&g_im, "FIRE_WEAPON_GROUP", ks);
                     combat_unit *pu = &g_sim.player_unit;
                     if (msim_dos_int) {
+                        /* 0x520b2 reads the action once before evaluating the triggers, with the reactor online. */
+                        if (dos_toggle_fire_mode && weapon_online && !controls_paused) toggle_fire_mode();
+                        dos_toggle_fire_mode = 0;
                         int group = -1;
                         for (int i = 0; i < 3; i++) if (H(fire_group_keys[i])) { group = i; break; }
                         dos_player_trigger(pu, weapon_online && !controls_paused, single, current, group);

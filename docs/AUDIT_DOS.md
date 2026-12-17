@@ -209,6 +209,9 @@ groups and 269,132 passing assertions on the same seed and case count.
   current-group action. Releasing every fire control clears the latch and advances within the
   selected group. Native dispatcher calls and the Iron Piston replay check simultaneous presses,
   a handoff to another held key, release, and re-press.
+- At 0x520b2 DOS processes the chain/group toggle only with the reactor online, ahead of the
+  trigger in that update. In Iron Piston a simultaneous toggle and main-trigger press changes
+  mode before both group members fire. The same replay presses the toggle during startup and shutdown.
 - A DOS weapon fitted without ammunition starts its firing cycle on the
   trigger update. Its first release returns at 0x52653 before it consumes
   ammunition, allocates a projectile or adds heat. The dispatcher clears

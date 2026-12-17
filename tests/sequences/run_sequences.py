@@ -694,6 +694,21 @@ def dos_fire_groups_share_trigger_latch(c):
 
 
 @sequence
+def dos_fire_mode_toggle_requires_reactor_online(c):
+    """The toggle is ignored offline and precedes the trigger when pressed together online."""
+    r = c.run(secs=13, dos_look=True, mission='BLONSCN1', mech='maddog/mdg00std',
+              keys=[(5, 'backslash'), (9, 'backslash'), (10, 's'), (11, 'backslash')],
+              hold=[(9, 9.2, 'space')], env={'MW2_CLAN': '1', 'MW2_GROUPS': '1:0,1;2:2,3;3:4,5'})
+    startup, online, shutdown = (r.at(t) for t in (5.5, 9.5, 11.5))
+    c(startup['pow'] == 1 and startup['group'] == 0, 'startup leaves chain fire selected')
+    c(online['pow'] == 2 and online['group'] == 1 and online['fired'] == 2,
+      'the two lasers use the new group mode on the same press', str((online['group'], online['fired'])))
+    c(shutdown['pow'] == 3 and shutdown['group'] == 1, 'shutdown leaves group fire selected')
+    messages = re.findall(r'^MSGV now=\d+ voice=(18|19) .* \+80$', r.out, re.M)
+    c(messages == ['19'], 'only the online toggle posts an acknowledgement', str(messages))
+
+
+@sequence
 def repeat_while_held(c):
     """the machine gun (repeating) keeps firing while the trigger is held; stops on release"""
     r = c.run(secs=16, keys=[(9.5, 'backslash')], hold=[(10, 13, 'space')])
