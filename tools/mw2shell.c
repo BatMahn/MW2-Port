@@ -2734,20 +2734,22 @@ static int mech_lab_kdmt(int clan)   /* the mission's tonnage limit (BRF2 SDSC);
 }
 
 /* ==== the Mech Lab editor (CUSTOMIZE): laid out from DOS captures (docs/reference/dos_customize_*.png).
- * A working copy of the design plus a pool of unassigned critical slots (one entry per slot). Clan rules:
+ * A working copy of the design plus a pool of unassigned items with their critical slot counts. Clan rules:
  * engine rating = walk MP x tonnage (FASTER / SLOWER), rating / 25 heat sinks inside the engine (no slots), the first 10
  * sinks free; double heat sinks 2 slots; jump jets 1 slot each (at most walk MP); XL engine 2 slots in each side torso;
  * Endo-steel 7 slots (half the internal mass); Ferro-fibrous 7 slots (19.2 points a ton, else 16); armour bought in half
  * tons, at most 9 in the head and twice the internal structure elsewhere; weapons their table's slots; ammo 1 slot a ton;
  * MASC (tons x 4 + 50) / 100 tons and slots (0x31661, masc_tons). Slot ids as in the MEK data (equipment base + instance / side). */
+enum { LAB_POOL_LIMIT = 78 };
+typedef struct { uint16_t id; int slots; } lab_critical;
 typedef struct {
     mek_def  d;
     int      halftons;            /* armor mass in half-ton increments */
     int      armor_factor;        /* points available for allocation */
-    uint16_t pool[128];
+    lab_critical pool[LAB_POOL_LIMIT];
     int      npool;
     int      page;                /* 0 engine, 3 heat sinks, 4 jump jets, 5 internal, 6 armor, 7 weapons, 8 ammo, 9 equipment, 10 criticals */
-    int      armor_loc, crit_loc, sel_fit, sel_table, sel_pool;
+    int      armor_loc, crit_loc, sel_fit, sel_table;
     int      masc;                /* tons */
     int      dbl;                 /* double heat sinks (else single: 1 slot, dissipation 1 each) */
     int      sink_mass;           /* hundredths of a ton above the ten free heat sinks */
@@ -2774,7 +2776,7 @@ static int ed_count(const medit *e, uint16_t id)   /* slots holding id, placed o
 {
     int n = 0, l, k;
     for (l = 0; l < MEK_LOC_COUNT; l++) for (k = 0; k < e->d.loc[l].slot_count; k++) if (e->d.loc[l].slots[k] == id) n++;
-    for (k = 0; k < e->npool; k++) if (e->pool[k] == id) n++;
+    for (k = 0; k < e->npool; k++) if (e->pool[k].id == id) n += e->pool[k].slots;
     return n;
 }
 static int ed_has_base(const medit *e, int base)   /* any slot with an id in base+1 .. base+49 */
@@ -2789,11 +2791,34 @@ static uint16_t ed_free_id(const medit *e, int base)
     for (k = 1; k < 99; k++) if (!ed_count(e, (uint16_t)(base + k))) return (uint16_t)(base + k);
     return (uint16_t)(base + 99);
 }
-static void ed_pool_add(medit *e, uint16_t id, int n) { while (n-- > 0 && e->npool < 128) e->pool[e->npool++] = id; }
+static void ed_pool_add(medit *e, uint16_t id, int n)
+{
+    if (n <= 0) return;
+    for (int k = 0; k < e->npool; k++) {
+        if (e->pool[k].id == id) {
+            e->pool[k].slots += n;
+            return;
+        }
+    }
+    if (e->npool < LAB_POOL_LIMIT) e->pool[e->npool++] = (lab_critical){id, n};
+}
+
+static void ed_pool_remove(medit *e, int index)
+{
+    e->npool--;
+    memmove(e->pool + index, e->pool + index + 1, (size_t)(e->npool - index) * sizeof e->pool[0]);
+}
+
 static int ed_remove(medit *e, uint16_t id, int n)   /* n slots of id: the pool first, then the 'Mech; returns how many */
 {
     int k, l, done = 0;
-    for (k = e->npool - 1; k >= 0 && done < n; k--) if (e->pool[k] == id) { memmove(e->pool + k, e->pool + k + 1, (size_t)(e->npool - k - 1) * 2); e->npool--; done++; }
+    for (k = 0; k < e->npool && n > 0; k++) {
+        if (e->pool[k].id != id) continue;
+        done = e->pool[k].slots < n ? e->pool[k].slots : n;
+        e->pool[k].slots -= done;
+        if (e->pool[k].slots == 0) ed_pool_remove(e, k);
+        break;
+    }
     for (l = MEK_LOC_COUNT - 1; l >= 0 && done < n; l--) for (k = e->d.loc[l].slot_count - 1; k >= 0 && done < n; k--) if (e->d.loc[l].slots[k] == id) { e->d.loc[l].slots[k] = 0; done++; }
     return done;
 }
@@ -2808,7 +2833,7 @@ static void ed_sync_sinks(medit *e)   /* heat sinks beyond the engine's capacity
     int per = e->dbl ? 2 : 1, need = 10 + e->sink_mass / 100 - ed_rating(e) / 25, have = 0, k;
     if (need < 0) need = 0;
     for (k = 1; k < 99; k++) if (ed_count(e, (uint16_t)(6000 + k))) have++;
-    while (have < need) { ed_pool_add(e, ed_free_id(e, 6000), per); have++; }
+    while (have < need && e->npool < LAB_POOL_LIMIT) { ed_pool_add(e, ed_free_id(e, 6000), per); have++; }
     while (have > need) { for (k = 98; k >= 1; k--) if (ed_count(e, (uint16_t)(6000 + k))) { ed_remove(e, (uint16_t)(6000 + k), 9); break; } have--; }
 }
 static int ed_armor_alloc(const medit *e)
@@ -2843,7 +2868,7 @@ static void ed_init(medit *e, const mek_def *d)
     e->d = *d;
     e->armor_factor = ed_armor_alloc(e);   /* 0x31460: the saved points set the initial allowance */
     e->halftons = armor_halftons(e->armor_factor, ed_ferro(e));
-    e->sel_fit = e->sel_table = e->sel_pool = -1;
+    e->sel_fit = e->sel_table = -1;
     e->crit_loc = MEK_HEAD;
     if (ed_count(e, 5001)) e->masc = masc_tons((int)e->d.tonnage);
     ed_split_links(e);
@@ -2948,7 +2973,7 @@ static void ed_add_weapon(medit *e, int w)   /* ADD WEAPON (0x2eee0): the weapon
     mek_def *d = &e->d;
     uint32_t id;
     int inst = 1, k;
-    if (d->item_count >= 10 || d->item_count + d->link_count >= MEK_MAX_ITEMS || e->npool + mek_weapons[w].crits > 78) return;
+    if (d->item_count >= 10 || d->item_count + d->link_count >= MEK_MAX_ITEMS || e->npool >= LAB_POOL_LIMIT) return;
     for (k = 0; k < d->item_count; k++) if (d->items[k].id / 100 == (uint32_t)w && d->items[k].id < 5000) inst++;   /* the type's weapons + 1 */
     id = (uint32_t)(w * 100 + inst);
     memmove(d->items + d->item_count + 1, d->items + d->item_count, (size_t)d->link_count * sizeof d->items[0]);
@@ -2998,7 +3023,8 @@ static void ed_del_weapon(medit *e, int item)   /* DELETE WEAPON (0x2f230): the 
             uint16_t v = d->loc[l].slots[s];
             if (v < 5000 && v / 100 == id / 100 && v % 100 > id % 100) d->loc[l].slots[s]--;
         }
-    for (k = 0; k < e->npool; k++) if (e->pool[k] < 5000 && e->pool[k] / 100 == id / 100 && e->pool[k] % 100 > id % 100) e->pool[k]--;
+    for (k = 0; k < e->npool; k++)
+        if (e->pool[k].id < 5000 && e->pool[k].id / 100 == id / 100 && e->pool[k].id % 100 > id % 100) e->pool[k].id--;
 }
 static void ed_add_ammo(medit *e, int item)   /* ADD AMMO (0x2f590): a bin numbered the weapon's bins + 1, to the unassigned list */
 {
@@ -3006,7 +3032,7 @@ static void ed_add_ammo(medit *e, int item)   /* ADD AMMO (0x2f590): a bin numbe
     uint32_t id = d->items[item].id;
     uint16_t tok;
     if (d->item_count + d->link_count >= MEK_MAX_ITEMS || mek_weapons[id / 100].ammo_per_ton <= 0) return;
-    if (d->link_count >= 25 || ed_ammo_bins(e, id) >= 10 || e->npool >= 78) return;
+    if (d->link_count >= 25 || ed_ammo_bins(e, id) >= 10 || e->npool >= LAB_POOL_LIMIT) return;
     tok = ed_new_token(e, id);
     d->items[d->item_count + d->link_count].id = tok;
     d->items[d->item_count + d->link_count].linked_id = (int32_t)id;
@@ -3059,10 +3085,9 @@ static const char *crit_equip_name(int id)
 }
 static void crit_text(const medit *e, int loc, int s, int pool_j, char *t, size_t tn)
 {
-    uint16_t id = loc >= 0 ? e->d.loc[loc].slots[s] : e->pool[pool_j];
-    int cnt = 1, k;
+    uint16_t id = loc >= 0 ? e->d.loc[loc].slots[s] : e->pool[pool_j].id;
+    int cnt = loc >= 0 ? 1 : e->pool[pool_j].slots;
     const char *nm;
-    if (loc < 0 && id < 10000) for (cnt = 0, k = 0; k < e->npool; k++) if (e->pool[k] == id) cnt++;   /* the item's slots */
     if (id == 0) snprintf(t, tn, "-");
     else if (id < 5000 && id / 100 < mek_weapon_count) {
         if (loc >= 0) snprintf(t, tn, "%s #%d", mek_weapons[id / 100].name, id % 100);
@@ -3075,33 +3100,21 @@ static void crit_text(const medit *e, int loc, int s, int pool_j, char *t, size_
         if (loc >= 0) snprintf(t, tn, "%s", nm); else snprintf(t, tn, "%s (%d)", nm, cnt);
     } else snprintf(t, tn, "BAD CRITICAL %d", id);
 }
-static int crit_pool_line(const medit *e, int j)   /* j starts an unassigned line: every ammo bin, else an item's first slot */
-{
-    int q;
-    if (e->pool[j] >= 10000) return 1;
-    for (q = 0; q < j; q++) if (e->pool[q] == e->pool[j]) return 0;
-    return 1;
-}
-static int ed_single(uint16_t id);
 /* assign the selected pool item into location loc (FUN_0002ae40): the whole item into the location's first free slots,
  * not necessarily together; ammo bins one at a time. Returns 1 placed, -1 not enough free slots, -2 jump jets outside
  * the torso / legs (0x2fbad) */
-static int ed_assign(medit *e, int loc, int s)
+static int ed_assign(medit *e, int loc, int pool_index)
 {
     mek_loc *l = &e->d.loc[loc];
-    uint16_t id;
-    int n, k, need, nfree = 0;
-    (void)s;
-    if (e->sel_pool < 0 || e->sel_pool >= e->npool) return 0;
-    id = e->pool[e->sel_pool];
+    const uint16_t id = e->pool[pool_index].id;
+    const int need = id >= 10000 ? 1 : e->pool[pool_index].slots;
+    int n, k, nfree = 0;
     if (id >= 7000 && id < 8000 && (loc == 0 || loc == 4 || loc == 5)) return -2;
-    for (n = 0, k = 0; k < e->npool; k++) if (e->pool[k] == id) n++;
-    need = id >= 10000 ? 1 : n;
     for (k = 0; k < l->slot_count; k++) if (!l->slots[k]) nfree++;
     if (nfree < need) return -1;
     for (k = 0, n = 0; k < l->slot_count && n < need; k++) if (!l->slots[k]) { l->slots[k] = id; n++; }
-    for (k = 0; k < need; k++) { int j; for (j = 0; j < e->npool; j++) if (e->pool[j] == id) { memmove(e->pool + j, e->pool + j + 1, (size_t)(e->npool - j - 1) * 2); e->npool--; break; } }
-    if (e->sel_pool >= e->npool) e->sel_pool = e->npool - 1;
+    e->pool[pool_index].slots -= need;
+    if (e->pool[pool_index].slots == 0) ed_pool_remove(e, pool_index);
     return 1;
 }
 static int ed_single(uint16_t id) { return (id >= 7000 && id < 10000) || id >= 10000; }   /* jets, Endo, Ferro, ammo */
@@ -3247,7 +3260,7 @@ static int run_customize(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fr
         }
         for (l2 = 0; l2 < MEK_LOC_COUNT; l2++)
             for (s2 = 0; s2 < e->d.loc[l2].slot_count; s2++) { crit_text(e, l2, s2, -1, tb, sizeof tb); if (e->d.loc[l2].slots[s2] >= 10000 || e->d.loc[l2].slots[s2] < 5000) printf("crit loc %d slot %d: %s\n", l2, s2, tb); }
-        for (j2 = 0; j2 < e->npool; j2++) if (crit_pool_line(e, j2)) { crit_text(e, -1, 0, j2, tb, sizeof tb); printf("crit pool: %s\n", tb); }
+        for (j2 = 0; j2 < e->npool; j2++) { crit_text(e, -1, 0, j2, tb, sizeof tb); printf("crit pool: %s\n", tb); }
         wd = e->d; ed_renumber_links(&wd);
         printf("saved links:");
         for (j2 = wd.item_count; j2 < wd.item_count + wd.link_count; j2++) printf(" %u>%d", wd.items[j2].id, wd.items[j2].linked_id);
@@ -3266,7 +3279,7 @@ static int run_customize(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fr
             q++;
         }
         for (s2 = 0; s2 < e->d.loc[e->crit_loc].slot_count; s2++) { crit_text(e, e->crit_loc, s2, -1, tb, sizeof tb); printf("crit slot: %s\n", tb); }
-        for (j2 = 0; j2 < e->npool; j2++) if (crit_pool_line(e, j2)) { crit_text(e, -1, 0, j2, tb, sizeof tb); printf("crit pool: %s\n", tb); }
+        for (j2 = 0; j2 < e->npool; j2++) { crit_text(e, -1, 0, j2, tb, sizeof tb); printf("crit pool: %s\n", tb); }
         fflush(stdout);
     }
     {   /* tests: MW2_LAB_CLICKS="x,y;x,y;..." - left clicks fed through the screen's own input handling */
@@ -3408,19 +3421,13 @@ static int run_customize(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fr
                         if (y >= 130 && y < 141) ed_toggle_actuator(e, 5, 0);
                         if (y >= 141 && y < 152) ed_toggle_actuator(e, 5, 1);
                     } else if (pg == 10) {
-                        int g = (y - 86) / 11, seen = 0, j;
-                        for (j = 0; j < e->npool; j++) {   /* the unassigned lines, in order */
-                            if (!crit_pool_line(e, j)) continue;
-                            if (seen == g) { e->sel_pool = j; break; }
-                            seen++;
-                        }
+                        int index = (y - 86) / 11;
                         /* MW2SHELL 0x2fb70: clicking an unassigned item puts it straight into the location picked on the
                          * diagram - its first free slots (0x2ae40; refused and undone when they run out) */
-                        if (y >= 86 && e->sel_pool >= 0 && e->sel_pool < e->npool) {
-                            int r2 = ed_assign(e, e->crit_loc, 0);
+                        if (y >= 86 && index < e->npool) {
+                            int r2 = ed_assign(e, e->crit_loc, index);
                             if (r2 == -1) shell_message(rd, tx, headless, "Insufficient criticals|for item placement.#Ok");
                             if (r2 == -2) shell_message(rd, tx, headless, "Jump Jets may only|be assigned to torso|or leg sections.#Ok");
-                            e->sel_pool = -1;
                         }
                     }
                 }
@@ -3565,7 +3572,7 @@ static int run_customize(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fr
                     if (e->d.items[k].id >= 5000 || w >= mek_weapon_count) continue;
                     for (inst = 0, j = 0; j <= k; j++) if (e->d.items[j].id < 5000 && (int)(e->d.items[j].id / 100) == w) inst++;
                     for (ammo = 0, j = e->d.item_count; j < e->d.item_count + e->d.link_count; j++) if (e->d.items[j].linked_id == (int32_t)e->d.items[k].id) ammo++;
-                    if (ammo) snprintf(t, sizeof t, "%s #%d (ammo %dT/%d)", mek_weapons[w].name, inst, ammo, ammo * mek_weapons[w].ammo_per_ton);
+                    if (mek_weapons[w].ammo_per_ton) snprintf(t, sizeof t, "%s #%d (ammo %dT/%d)", mek_weapons[w].name, inst, ammo, ammo * mek_weapons[w].ammo_per_ton);
                     else snprintf(t, sizeof t, "%s #%d", mek_weapons[w].name, inst);
                     if (k == e->sel_fit) dlg_w(224, 86 + 11 * nw, t); else dlg_g(224, 86 + 11 * nw, t);
                     nw++;
@@ -3601,15 +3608,14 @@ static int run_customize(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fr
             } else if (pg == 10) {
                 const mek_loc *L = &e->d.loc[e->crit_loc];
                 char nb[64];
-                int g = 0, j;
                 dlg_w(224, 64, LOC_NAME[e->crit_loc]);
                 for (k = 0; k < L->slot_count; k++) { crit_text(e, e->crit_loc, k, -1, nb, sizeof nb); dlg_g(224, 79 + 11 * k, nb); }   /* 0x2cb30 */
                 dlg_g(444, 64, "UNASSIGNED CRITICALS");
-                for (j = 0; j < e->npool; j++) {   /* 0x2ccf0 */
-                    if (!crit_pool_line(e, j)) continue;
+                for (int j = 0; j < e->npool; j++) {   /* 0x2ccf0 */
                     crit_text(e, -1, 0, j, t, sizeof t);
-                    if (g_cmx >= 440 && g_cmx <= 626 && g_cmy >= 86 + 11 * g && g_cmy < 97 + 11 * g) dlg_w(444, 86 + 11 * g, t); else dlg_g(444, 86 + 11 * g, t);   /* the item under the pointer: a click assigns it */
-                    g++;
+                    int y = 86 + 11 * j;
+                    if (g_cmx >= 440 && g_cmx <= 626 && g_cmy >= y && g_cmy < y + 11) dlg_w(444, y, t);
+                    else dlg_g(444, y, t);
                 }
             }
         }
@@ -3841,7 +3847,7 @@ static int run_mech_lab(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fra
                     for (j = 0; j <= k; j++) if (d.items[j].id < 5000 && (int)(d.items[j].id / 100) == w) inst++;
                     for (j = d.item_count; j < d.item_count + d.link_count; j++) if (d.items[j].linked_id == (int32_t)d.items[k].id) ammo++;
                     (void)nb;
-                    if (ammo) snprintf(t, sizeof t, "%s #%d (ammo %dT/%d)", mek_weapons[w].name, inst, ammo, ammo * mek_weapons[w].ammo_per_ton);
+                    if (mek_weapons[w].ammo_per_ton) snprintf(t, sizeof t, "%s #%d (ammo %dT/%d)", mek_weapons[w].name, inst, ammo, ammo * mek_weapons[w].ammo_per_ton);
                     else snprintf(t, sizeof t, "%s #%d", mek_weapons[w].name, inst);
                     draw_text(&g_fthin, 444, 86 + 11 * line++, t, pal, 6);
                 }

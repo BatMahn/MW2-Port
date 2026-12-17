@@ -264,6 +264,13 @@ sweep also completed all 59 scenarios using `-dos -no-fallback`.
   item adds it and double-clicking a fitted item removes it in both
   live MechLabs. The Weapon Info panel now shows the selected fitted
   weapon's instance number and uses the DOS stat formatting.
+- The ammo table tops out at ten bins per weapon and 25 per design.
+  Adding a launcher at the total limit fits the launcher without a
+  bin and displays `ammo 0T/0`. The unassigned table counts items,
+  with a separate slot count for each entry (0x2ef73 and 0x2f6a8).
+  With 42 double sinks pending, DOS and the port both accept a
+  second LRM 5 with its bin. Removing the extra sinks and fitting
+  the launcher and ammo produces identical 522-byte saves.
 
 ## Render comparison
 

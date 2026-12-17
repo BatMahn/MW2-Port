@@ -12737,6 +12737,18 @@ def lab_creates_numbered_copies_and_moves_weapon_selection(c):
         arm = struct.unpack_from('<12H', fitted, 24 + 4 * 40 + 12)
         c(arm[9] == 2303, 'Add Weapon copies the selected medium laser type instead of the old catalog LRM')
 
+    edit('tbr01usr',
+         '45,146;' + '450,134;' * 42 + '45,188;454,364;235,211;45,146;' + '450,146;' * 42 +
+         '45,266;242,306;453,90;453,90;100,433', 'lab-critical-pool-capacity')
+    variant = os.path.join(mek_dir, 'tbr06usr.mek')
+    if c(os.path.isfile(variant), 'save after fitting the weapon added while 42 double sinks were pending'):
+        with open(variant, 'rb') as f:
+            fitted = f.read()
+        c(struct.unpack_from('<IH', fitted, 16) == (10, 6),
+          '42 double sinks leave room for another pending weapon and ammo bin')
+        arm = struct.unpack_from('<12H', fitted, 24 + 4 * 40 + 12)
+        c(arm[9:11] == (302, 10302), 'the second LRM 5 and its ammo can be assigned after removing the extra sinks')
+
 
 @sequence
 def lab_delete_variant_confirms_and_reuses_number(c):
