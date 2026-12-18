@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.74 (2026-12-18)
+
+- Restore DOS MechLab weapon-list selection and double-click behavior. Deleting a user variant now asks for confirmation, moves the selection correctly, and makes its number available again.
+- Match DOS XL engine critical placement, heat-sink rounding when reopening a design, and the way the editor counts unassigned critical slots. Verify actuator, MASC, and ammunition placement and deploy a custom variant in Sable Flame.
+- A weapon fitted without ammunition now starts and recycles its firing cycle as in DOS. The initial press is silent, and the HUD shows a green zero without the selection frame.
+- Select the first eligible weapon in cockpit display order when entering a fire group. Numbered group keys and the chain/group toggle now respect reactor state. A simultaneous toggle and trigger press uses the new mode.
+- Restore the shared DOS trigger latch. Current-group fire takes priority, followed by numbered groups and then single fire. Releasing every fire control advances the weapon selection and allows another press.
+- Match the DOS ammo jettison sound cues, HUD acknowledgement, and selected weapon state.
+- Ship stripped Windows x64 and x86 Legacy builds with development diagnostics disabled. The release workflow checks the packaged executables and SDL libraries for debug metadata and COFF symbols.
+
 ## v2.73 (2026-12-17)
 
 - Restore thin edges and one-pixel spans in the DOS renderer, including horizontal joins, narrow faces and overlapping flat polygons. OpenGL and software Vulkan matched the original DOS game pixel for pixel in 85 cockpit views across all three original resolutions.
