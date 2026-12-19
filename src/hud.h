@@ -8,6 +8,7 @@
 #define MW2_HUD_H
 
 #include "prj.h"
+#include "rb.h"
 
 typedef struct {
     unsigned tex;                /* rb_tex (0: none) */
@@ -65,6 +66,8 @@ void hud_draw_f(hud *h, const hud_sprite *s, float x, float y, float k);
  * a 4:3 screen it spans) */
 /* a sprite stretched into the virtual rectangle (x, y, w, hgt), tinted (NULL: white), point-sampled */
 void hud_draw_rect_tex(hud *h, const hud_sprite *s, float x, float y, float w, float hgt, const float tint[4]);
+/* Present a texture in clip space. An optional palette resolves an indexed frame. */
+void hud_draw_screen_texture(rb_tex tex, float x0, float y0, float x1, float y1, float level, rb_tex palette);
 /* a sprite from an RGBA image (w x hgt, rows top down); free with hud_sprite_free */
 int  hud_sprite_rgba(hud_sprite *out, const uint8_t *rgba, int w, int hgt);
 int  hud_sprite_abgr(hud_sprite *out, const uint32_t *pixels, int w, int hgt);

@@ -1,6 +1,7 @@
 /* combat.c - see combat.h (what is from the game and what is assumed is listed there). */
 #include "development.h"
 #include "combat.h"
+#include "dos_trig.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -282,7 +283,6 @@ static void release_due(combat_unit *u, combat_weapon *cw)
              * 0x525df then clears the trigger latch and starts recycling. */
             u->ai_latch = 0;
             u->fire_prev = 0;
-            u->dos_fire_latched = 0;
             cw->dos_volley_marker = 0;
             cw->shots = 0;
             cw->t = 0;
@@ -294,7 +294,6 @@ static void release_due(combat_unit *u, combat_weapon *cw)
              * and remaining shots, then the next update begins recycling. */
             u->ai_latch = 0;
             u->fire_prev = 0;
-            u->dos_fire_latched = 0;
             cw->shots = 0;
             break;
         }
@@ -310,7 +309,6 @@ static void release_due(combat_unit *u, combat_weapon *cw)
             if (combat_dos) {
                 u->ai_latch = 0;
                 u->fire_prev = 0;
-                u->dos_fire_latched = 0;
             }
             if (cw->shots == sw->per_volley) cw->volley_start = 0;
             cw->shots = 0;
@@ -320,7 +318,7 @@ static void release_due(combat_unit *u, combat_weapon *cw)
         cw->t10 = cw->t;
         cw->shots--;
         u->heat += combat_test_wheat[cw->weapon] > 0 ? combat_test_wheat[cw->weapon] : sw->heat;   /* TEST ONLY override */
-        int repeat_trigger = combat_dos ? u->fire_held != 0 || u->dos_trigger_held || u->dos_group_trigger
+        int repeat_trigger = combat_dos ? u->fire_held != 0 || u->dos_group_trigger
                                         : (u->fire_held & (1u << (cw - u->weapons))) != 0;
         if (cw->shots == 0 && sw->repeat && repeat_trigger) {
             /* DOS 0x52595 tests the trigger inputs even when the active slot changed mid-volley. */
@@ -358,10 +356,9 @@ static void begin_weapon_tick(combat_unit *u, float ticks)
     /* DOS 0x52098 skips the trigger latch until the player is online. */
     u->fire_edge = 0;
     if (!combat_dos || !u->human || (!u->shutdown && !u->offline)) {
-        u->fire_edge = (u->fire_held & ~u->fire_prev) | u->fire_pending;
+        u->fire_edge = u->fire_held & ~u->fire_prev;
         u->fire_prev = u->fire_held;
     }
-    u->fire_pending = 0;
     u->heat_warning = 0;
     u->seq_alarm = 0;
     u->auto_shutdown = 0;
@@ -1239,62 +1236,86 @@ float combat_jets_dy(const combat_unit *u, int jetting, float dt)
     return (0.5f * a * ticks + u->vy) * ticks;
 }
 
+/* DOS 0x20916 / 0x20abe calculate the fixed-point damage before splitting it
+ * across the unit's locations or truncating it to whole scenery hit points. */
+int32_t combat_dos_collision_damage(int32_t speed)
+{
+    if (speed <= 200000) return 0;
+    return (int32_t)((int64_t)(speed - 200000) * 65536 / 1300000) * 3;
+}
+
 /* engine 0x1000c1f0: where a collision lands, by the contact normal (pointing from what was struck toward the unit, y up):
  * normal y below -0.866 (struck from above: the unit ran up into it) - the head, the damage x max(1, 2 x the other's
  * tonnage / its own) when the other is a unit; normal y above 0.7071 (ground-like, or on top of a unit) - half to each
  * leg; else by the bearing of the struck surface from the torso's facing: 45-135 degrees to a side that arm, else that
  * side's torso */
-static void collide(combat_unit *u, float speed, float ny, float rel_deg, int other_tons, int latch, unsigned *rng)
+static void collide(combat_unit *u, float speed, const float normal[3], float heading, float twist,
+                    int other_tons, int latch, unsigned *rng)
 {
-    /* DOS MW2.EXE 0x208fb..0x20916 / 0x20aa5: S over 200000 (16.16 cm/tick): ((S - 200000) << 16) / 1300000 x 3 (the 3Dfx
-     * DLL 3.069 / 0.0501 x 3, nearly the same) */
-    float dmg = (speed - 3.0693676f) * 0.050123077f * 3.0f;
-    if (combat_dos) {
-        const int32_t excess = (int32_t)(speed * 65536.0f) - 200000;
-        const int32_t fixed = (int32_t)((int64_t)excess * 65536 / 1300000);
-        dmg = fixed * (3.0f / 65536.0f);
-    }
+    const float ny = normal[1];
+    const int32_t fixed = combat_dos ? combat_dos_collision_damage((int32_t)(speed * 65536.0f)) : 0;
+    const int32_t normal_y = combat_dos ? (int32_t)lrintf(ny * 65536.0f) : 0;
+    float dmg = combat_dos ? fixed / 65536.0f : (speed - 3.0693676f) * 0.050123077f * 3.0f;
     if (latch) u->blocked = 1;   /* terrain (0x10019d84 -> 0x1000c3c0) and a unit (0x10019d77 -> 0x1000c160) alike: every contact
                                   * frame - the impact cuts the velocity to a quarter (msim_world_impact), so pressing on stays
                                   * under the threshold; blocked = the contact (the player's impact-sound latch 0x1007c338) */
     if (dmg <= 0 || u->destroyed || u->invulnerable || u->no_collision_damage || mw2_development_env("MW2_NO_COLLISION_DAMAGE")) return;   /* Combat Variables */
-    if (ny < -0.8660254f) {                       /* from above: the head (0x1000c212) */
+    if (combat_dos ? normal_y < -56756 : ny < -0.8660254f) {   /* from above: the head */
         if (other_tons > 0) {
-            /* x 2 x the other's tonnage / its own in the 3Dfx DLL; DOS x 4 (0x2094c..0x20969: lea [esi*4], at least x 1) */
-            float k = (combat_dos ? 4.0f : 2.0f) * (float)other_tons / (float)(u->tons > 0 ? u->tons : 1);
-            if (k > 1.0f) dmg *= k;
+            const int own_tons = u->tons > 0 ? u->tons : 1;
+            if (combat_dos) {
+                /* 0x2095f truncates the weight-scaled damage before applying it. */
+                const int64_t scaled = (int64_t)fixed * 4 * other_tons / own_tons;
+                if (scaled > fixed) dmg = (float)scaled / 65536.0f;
+            } else {
+                const float k = 2.0f * (float)other_tons / (float)own_tons;
+                if (k > 1.0f) dmg *= k;
+            }
         }
         apply_damage_at(u, dmg, 0, 1, rng);
         return;
     }
-    if (ny > 0.70710677f) {                       /* ground-like: half to each leg */
-        apply_damage_at(u, dmg * 0.5f, 0, 7, rng);
-        apply_damage_at(u, dmg * 0.5f, 0, 8, rng);
+    if (combat_dos ? normal_y > COMBAT_DOS_WALKABLE_NORMAL_Y : ny > 0.70710677f) {
+        const float each = combat_dos ? (fixed >> 1) / 65536.0f : dmg * 0.5f;
+        apply_damage_at(u, each, 0, 7, rng);
+        apply_damage_at(u, each, 0, 8, rng);
         return;
     }
-    while (rel_deg > 180.0f) rel_deg -= 360.0f;
-    while (rel_deg < -180.0f) rel_deg += 360.0f;
-    if (combat_dos) {   /* DOS 0x209d5..: (0, 180] 45-135 the right arm (5) else the right torso (2); else -135..-45 the left
-                              * arm (6) else the left torso (4) - the band edges included */
-        if (rel_deg > 0) apply_damage_at(u, dmg, 0, (rel_deg >= 45.0f && rel_deg <= 135.0f) ? 5 : 2, rng);
-        else apply_damage_at(u, dmg, 0, (rel_deg >= -135.0f && rel_deg <= -45.0f) ? 6 : 4, rng);
-        return;
+    int loc;
+    if (combat_dos) {
+        /* 0x209a6 uses the 16.16 contact normal and the last placed torso,
+         * then adjusts the angle by one revolution at 0x209bb. */
+        int32_t bearing = dos_atan2(-(int32_t)lrintf(normal[0] * 65536.0f),
+                                   -(int32_t)lrintf(normal[2] * 65536.0f));
+        bearing -= (int32_t)lrintf(heading * 65536.0f) + (int32_t)lrintf(twist * 65536.0f);
+        if (bearing < -180 * 65536) bearing += 360 * 65536;
+        else if (bearing > 180 * 65536) bearing -= 360 * 65536;
+        const int32_t angle = bearing < 0 ? -bearing : bearing;
+        const int arm = angle >= 45 * 65536 && angle <= 135 * 65536;
+        loc = bearing > 0 ? (arm ? 5 : 2) : (arm ? 6 : 4);
+    } else {
+        float bearing = atan2f(-normal[0], -normal[2]) * 57.29578f - (heading + twist);
+        while (bearing > 180.0f) bearing -= 360.0f;
+        while (bearing < -180.0f) bearing += 360.0f;
+        const float angle = fabsf(bearing);
+        const int arm = angle > 45.0f && angle < 135.0f;
+        loc = bearing >= 0 ? (arm ? 5 : 2) : (arm ? 6 : 4);
     }
-    if (rel_deg < 0) apply_damage_at(u, dmg, 0, (rel_deg > -135.0f && rel_deg < -45.0f) ? 6 : 4, rng);   /* left arm / left torso (groups 6 / 4) */
-    else apply_damage_at(u, dmg, 0, (rel_deg > 45.0f && rel_deg < 135.0f) ? 5 : 2, rng);                 /* right arm / right torso (groups 5 / 2) */
+    apply_damage_at(u, dmg, 0, loc, rng);
 }
 
-void combat_collision(combat_unit *u, float speed, float ny, float rel_deg, unsigned *rng)
+void combat_collision(combat_unit *u, float speed, const float normal[3], float heading, float twist, unsigned *rng)
 {
     combat_damage_src = "terrain";
-    collide(u, speed, ny, rel_deg, 0, 1, rng);
+    collide(u, speed, normal, heading, twist, 0, 1, rng);
     combat_damage_src = "weapon";
 }
 
-void combat_collision_unit(combat_unit *u, float dv, const float n[3], float facing_deg, int other_tons, unsigned *rng)
+void combat_collision_unit(combat_unit *u, float dv, const float normal[3], float heading, float twist,
+                           int other_tons, unsigned *rng)
 {
     combat_damage_src = "unit";
-    collide(u, dv, n[1], atan2f(-n[0], -n[2]) * 57.29578f - facing_deg, other_tons, 0, rng);
+    collide(u, dv, normal, heading, twist, other_tons, 0, rng);
     combat_damage_src = "weapon";
 }
 

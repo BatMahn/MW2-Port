@@ -260,9 +260,14 @@ test_inputmap: tests/test_inputmap.c tools/inputmap.h tools/inputmap_defaults.h 
 	$(SDL3_CHECK)
 	$(CC) -std=c99 -D_DEFAULT_SOURCE -Itools -Isrc $(SDL3_CFLAGS) tests/test_inputmap.c src/datapath.c $(SDL3_LIBS) -o $@
 
+build/test_sfx_boundary: tests/test_sfx_boundary.c src/sfx.c src/sfx.h src/prj.c src/datapath.c $(HDRS)
+	$(SDL3_CHECK)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(SDL3_CFLAGS) tests/test_sfx_boundary.c src/prj.c src/datapath.c -o $@ $(SDL3_LIBS) -lm
+
 # make check MUSIC=/path/to/rip MW2=/path/to/install [ISO=/path/to/mw2cd.iso] [TITANIUM=/path/to/MW2-game/titanium]
 TITANIUM ?= $(MW2)/../MW2-game/titanium
-check: all mw2 test_inputmap test_cockpitcfg test_sc55 build/test-sfx-dos
+check: all mw2 test_inputmap test_cockpitcfg test_sc55 build/test-sfx-dos build/test_sfx_boundary
 	./prjtool verify "$(MW2)/MW2.PRJ"
 	./mektool "$(MW2)/MW2.PRJ" list
 	./bwdtool "$(MW2)/MW2.PRJ" verify
@@ -275,6 +280,7 @@ check: all mw2 test_inputmap test_cockpitcfg test_sc55 build/test-sfx-dos
 	./test_cockpitcfg "$(MW2)"
 	./test_sc55 "$(MW2)"
 	./build/test-sfx-dos
+	./build/test_sfx_boundary
 	MW2_LAB_MASSES=1 MW2_CONFIG=/tmp/mw2check.cfg ./mw2 "$(MW2)"
 
 clean:

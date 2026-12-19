@@ -611,6 +611,60 @@ def dos_weapon_selection_after_startup(c):
 
 
 @sequence
+def dos_late_weapon_selection(c):
+    """The DOS controller fires, cycles, changes group, then applies jettison."""
+    schedule = ' '.join(map(str, range(14, 561, 14)))
+    env = {'MW2_TEST_FRAME_TICKS': schedule, 'MW2_MUZZLE_TRACE': 1, 'SDL_AUDIODRIVER': 'none',
+           'MW2_GROUPS': '2:1;3:8'}
+    for suffix, keys, selected in (('_cycle', [], 1),
+                                    ('_combined', [(1.31, 'quote'), (1.31, 'quote'), (1.31, 'k')], 8)):
+        run = c.run(suffix, secs=3, dos_look=True, nostart=True, throttle=0, twist=0, keys=keys,
+                    hold=[(1.31, 1.47, 'enter'), (1.31, 1.53, 'space')], dump='/0.001', env=env)
+        states = {round(row['now'] * 182 / 1000): row for row in run.states}
+        c(states[252]['sel'] == 0 and states[266]['sel'] == selected,
+          suffix[1:] + ' selects the new weapon on the same update',
+          str((states[252]['sel'], states[266]['sel'])))
+        shots = re.findall(r'^muzzle w (\d+) loc (\d+) .* tick (\d+)$', run.out, re.M)
+        c(shots == [('22', '5', '322')], suffix[1:] + ' fires the original arm mount', str(shots))
+        if keys:
+            c(states[266]['w'][8][2] == 0 and states[266]['w'][9][2] == 120,
+              'jettison uses the selection after cycling and changing group', str(states[266]['w'][8:]))
+            c(states[266]['rcl'] == 0, 'the reticle shows the firing weapon during the update')
+
+    idle = c.run('_startup', secs=8, dos_look=True, throttle=0, keys=[(1.5, 'quote'), (7.5, 'quote')],
+                 dump='1,2,7.25,7.85', env={'MW2_GROUPS': '2:1;3:8', 'SDL_AUDIODRIVER': 'none'})
+    selected = [idle.at(t)['sel'] for t in (1, 2, 7.25, 7.85)]
+    c(selected == [0, 0, 0, 1], 'a group command during startup expires and a fresh one works online',
+      str(selected))
+
+
+    mapped = {'INPUT.MAP': _input_map_plus('weapon_cycle_group {\r\n\t+ keyboard\tQuote\r\n}\r\n')}
+    for fps in (240, 600):
+        run = c.run(f'_mapped_{fps}', secs=1.05, dos_look=True, nostart=True, throttle=0, files=mapped,
+                    keys=[(0.705, 'quote'), (0.705, 'quote')], hold=[(0.705, 0.719, 'quote')],
+                    dump='/0.001', env={'MW2_TEST_FPS': fps, 'MW2_GROUPS': '2:8;3:9', 'SDL_AUDIODRIVER': 'none'})
+        changed = next((row for row in run.states if row['sel'] == 8), None)
+        if c(changed is not None, f'{fps} FPS: both input paths choose group two once', str(run.last['sel'])):
+            displayed = [row['rcl'] for row in run.states if row['now'] == changed['now']]
+            after = next(row['rcl'] for row in run.states if row['now'] > changed['now'])
+            c(set(displayed) == {-1} and after == 2 and run.last['sel'] == 8,
+              f'{fps} FPS: the reticle keeps the old selection until the next world update',
+              str((displayed, after, run.last['sel'])))
+
+
+@sequence
+def dos_weapon_cycle_binding_edges(c):
+    """An overlapping press on the other stock cycle binding has its own edge."""
+    run = c.run(secs=1.03, dos_look=True, nostart=True, throttle=0,
+                hold=[(0.105, 0.82, 'enter'), (0.405, 0.60, 'kpperiod')],
+                dump='0.10,0.25,0.54,0.95',
+                env={'MW2_TEST_FPS': 240, 'SDL_AUDIODRIVER': 'none'})
+    selections = [run.at(t)['sel'] for t in (0.1, 0.25, 0.54, 0.95)]
+    c(len(set(selections[:3])) == 3 and selections[2] == selections[3],
+      'Enter advances once and keypad Delete advances again while Enter stays down', str(selections))
+
+
+@sequence
 def dos_trigger_stays_latched_through_restart(c):
     """The weapon controller waits for a release after powering up with the trigger held."""
     r = c.run(secs=23, throttle=0, dos_look=True,
@@ -633,6 +687,56 @@ def group_fire(c):
     lrm = [i for i, w in enumerate(a['w']) if w[0] == 0]
     for i in lrm:
         c(a['w'][i][2] - r.at(12)['w'][i][2] == 20, 'LRM: one volley per press while held', 'ammo %d -> %d' % (a['w'][i][2], r.at(12)['w'][i][2]))
+
+
+@sequence
+def dos_fire_mode_toggle_request(c):
+    """One mode change per DOS update, before a new trigger reaches the weapon panel."""
+    times = (0.10, 0.19, 0.36, 0.62, 1.0)
+    for fps in (30, 240, 600):
+        startup = fps == 30
+        origin = 9 if startup else 0
+        # At high refresh the final press ends before the next game update.
+        pulse_end = 0.78 if startup else 0.719
+        keys = [(origin + t, 'backslash') for t in (0.245, 0.245, 0.505, 0.505, 0.705, 0.705)]
+        if startup:
+            keys.insert(0, (2, 'backslash'))
+        run = c.run(suffix=f'_{fps}', secs=1.15 + origin, dos_look=True, nostart=not startup, throttle=0,
+                    mech='maddog/mdg00std', keys=keys,
+                    hold=[(origin + 0.12, origin + 0.41, 'space'), (origin + 0.705, origin + pulse_end, 'space')],
+                    dump=','.join(f'{origin + t:.2f}' for t in times),
+                    env={'MW2_TEST_FPS': fps, 'MW2_TEST_PASSIVE': 1, 'SDL_AUDIODRIVER': 'none'})
+        states = [run.at(origin + t) for t in times]
+        modes = [s['group'] for s in states]
+        volleys = [s['fired'] for s in states]
+        c(modes == [0, 0, 1, 0, 1], f'{fps} FPS: each online pair switches the mode once', str(modes))
+        c(volleys[:4] == [0, 1, 1, 1], f'{fps} FPS: changing modes with a held trigger starts no new weapon',
+          str(volleys))
+        c(volleys[4] - volleys[3] > 1, f'{fps} FPS: a fresh press uses the new group mode', str(volleys))
+        voices = re.findall(r'^MSGV now=\d+ voice=(18|19) ', run.out, re.M)
+        c(voices == ['19', '18', '19'], f'{fps} FPS: one announcement per accepted request', str(voices))
+
+
+@sequence
+def dos_fire_trigger_priority(c):
+    """The DOS latch accepts one trigger in controller order, even for an empty group."""
+    run = c.run(secs=9.4, dos_look=True, nostart=True, mech='warhawk/whk00std', throttle=0,
+                hold=[(1, 1.24, 'space'), (1, 1.24, 'numlock'), (1, 1.9, 'kpdivide'), (2.2, 2.35, 'kpdivide'),
+                      (6.2, 6.35, 'semicolon'), (6.2, 6.35, 'numlock'), (7.2, 7.35, 'semicolon'),
+                      (8.8, 8.95, 'semicolon'), (8.8, 8.95, 'numlock')],
+                keys=[(7, 'backslash')], dump='0.9,1.16,1.75,2.55,6.6,7.5,9.1',
+                env={'MW2_GROUPS': '2:1;3:2,3,4,5,6,7,8,9', 'MW2_TEST_PASSIVE': 1, 'SDL_AUDIODRIVER': 'none'})
+    samples = [run.at(t) for t in (0.9, 1.16, 1.75, 2.55, 6.6, 7.5, 9.1)]
+    state = [(row['sel'], row['fired']) for row in samples]
+    c(state == [(2, 0), (0, 1), (0, 1), (1, 2), (1, 3), (1, 3), (0, 4)],
+      'current-group fire takes priority in chain mode, then the numbered groups, then primary',
+      str(state))
+    empty = c.run(suffix='_empty', secs=2.8, dos_look=True, nostart=True, mech='warhawk/whk00std', throttle=0,
+                  hold=[(1, 1.24, 'numlock'), (1, 1.9, 'kpdivide'), (2.2, 2.35, 'kpdivide')],
+                  dump='0.9,1.16,1.75,2.55',
+                  env={'MW2_GROUPS': '2:0;3:1,2,3,4,5,6,7,8,9', 'MW2_TEST_PASSIVE': 1})
+    shots = [empty.at(t)['fired'] for t in (0.9, 1.16, 1.75, 2.55)]
+    c(shots == [0, 0, 0, 1], 'an empty higher-priority group takes the latch until every button is released', str(shots))
 
 
 @sequence
@@ -836,6 +940,29 @@ def vision_modes(c):
 
 
 @sequence
+def dos_image_enhancement_uses_vga_palette(c):
+    """DOS enhancement outlines follow the startup fade with either viewport fill mode."""
+    view = (100 / 640, 50 / 480, 530 / 640, 270 / 480)
+
+    def ink(colour):
+        return lambda r, g, b: (r == colour[0]) & (g == colour[1]) & (b == colour[2])
+
+    for mission, clan, faded_blue, full_blue in (
+            ('YELLSCN1', '0', (0, 12, 60), (0, 48, 215)),
+            ('CINDSCN1', '1', (8, 16, 48), (32, 60, 170))):
+        r = c.run('_' + mission, secs=4.2, throttle=0, dos_look=True, mech=None, mission=mission, size='640x480',
+                  shots=[(0.15, 'black'), (0.75, 'fading'), (3.8, 'ready')],
+                  env={'MW2_VISION': '2', 'SDL_AUDIODRIVER': 'none', 'MW2_RENDER': '640x480', 'MW2_CLAN': clan,
+                       'MW2_TEST_FRAME_TICKS': ' '.join(map(str, range(28, 900, 7)))})
+        for shot, blue_ink, red_ink in (('fading', faded_blue, (16, 0, 0)), ('ready', full_blue, (60, 0, 0))):
+            blue = count_px(r.shots.get(shot), ink(blue_ink), view)
+            red = count_px(r.shots.get(shot), ink(red_ink), view)
+            c(blue > 500 and red > 500, mission + ' ' + shot + ' outlines use the current palette', str((blue, red)))
+        lit = count_px(r.shots.get('black'), lambda red, green, blue: (red | green | blue) != 0, view)
+        c(lit == 0, mission + ' outlines remain dark in the initial black palette', str(lit))
+
+
+@sequence
 def wreck_in_image_enhancement(c):
     """image enhancement on a mech 60 m ahead: blue before; destroyed -> its wreck in dark red (60,0,0), not blue"""
     r = c.run(secs=16, env={'MW2_KILL_ACTOR': '0,11', 'MW2_VISION': 2}, shots=[(10.5, 'alive'), (14, 'wreck')])
@@ -889,6 +1016,31 @@ def esc_menu_pause(c):
     c(r.at(16)['now'] > s['now'] + 1000, 'time runs again')
     c(r.at(16)['kmh'] > 20, 'walking again (throttle kept)', 'kmh %.1f' % r.at(16)['kmh'])
     c(hud_green(r.shots['after']) > 500, 'HUD back after the menu')
+
+
+@sequence
+def dos_pause_feeds_both_cues(c):
+    """Pause holds the mission while the original pause and resume cues use the DOS audio feeder."""
+    r = c.run(secs=5, throttle=0, nostart=True, dos_look=True, dump='/0.1',
+              keys=[(1.5, 'alt+p'), (3.5, 'x')], env={'MW2_SFX_LOG': '1'})
+    held, later, resumed = (r.at(t) for t in (1.8, 3.3, 4.0))
+    c(held['now'] == later['now'] < resumed['now'], 'Pause holds and resumes the DOS mission clock')
+    c(held['sel'] == resumed['sel'], 'The resume key is consumed by Pause')
+    requests = re.findall(r'^SFXLOG (\d+\.\d+) snd (198|241) vol ', r.out, re.M)
+    starts = re.findall(r'^SFXSTART tick (\d+) snd (198|241) due ', r.out, re.M)
+    c([sound for _, sound in requests] == ['198', '241'], 'Pause and resume request their own DOS cues', str(requests))
+    c([sound for _, sound in starts] == ['198', '241'], 'Both cues reach the DOS audio feeder', str(starts))
+    if len(starts) == 2:
+        c(starts[0][0] == starts[1][0], 'Both cues start on the held DOS tick', str(starts))
+    if len(requests) == 2:
+        c(requests[0][0] == requests[1][0] == f"{held['now'] / 1000:.3f}",
+          'Both cues are requested while the world clock is held', str(requests))
+    queued = c.run('_queue', secs=19, throttle=0, nostart=True, dos_look=True,
+                   keys=[(3, 'alt+p'), (4.5, 'x')],
+                   env={'MW2_TEST_RADIO': '2:BET10,2:BET22,2:BET14_1',
+                        'MW2_TEST_PASSIVE': '1', 'MW2_SFX_SIMCLOCK': '1'})
+    played = re.findall(r'^RADIO now=\d+ (\S+) id=', queued.out, re.M)
+    c(played == ['yell00bS', 'BET10'], 'The first waiting radio line survives Pause', str(played))
 
 
 @sequence
@@ -949,6 +1101,37 @@ def autopilot_engage_disengage(c):
     c(r.at(17.2)['autopilot'] == 1, 'a engages again')
     c(r.at(20.3)['autopilot'] == 0, 'a leg turn disengages')
     c(r.at(14)['kmh'] > 20, 'walks under autopilot')
+
+
+@sequence
+def dos_autopilot_shared_toggle_request(c):
+    """The DOS controller applies the key, target and manual-turn requests only once per update."""
+    groups = ('a a', 'a a', 'a t', 'a t', 't a', 't', 'a', 'a')
+    times = [1.5 + i * 0.5 for i in range(len(groups))]
+    run = c.run(secs=5.6, throttle=0, nostart=True, dos_look=True, dump='/0.05',
+                keys=[(t, key) for t, group in zip(times, groups) for key in group.split()],
+                hold=[(times[-1], times[-1] + 0.25, 'left')],
+                env={'MW2_TEST_PASSIVE': 1, 'SDL_AUDIODRIVER': 'none'})
+    actual = [(run.at(t + 0.2)['autopilot'], run.at(t + 0.2)['nav'], run.at(t + 0.2)['tgt'])
+              for t in times]
+    expected = [(1, 8, -1), (0, 8, -1), (1, 8, -1), (0, -1, 0),
+                (1, 8, -1), (0, -1, 0), (1, 8, -1), (0, 8, -1)]
+    c(actual == expected, 'The autopilot and selected waypoint or unit match the DOS controller', str(actual))
+    announcements = re.findall(r'^MSGV now=\d+ voice=65 Autopilot (engaged|disengaged)\.', run.out, re.M)
+    c(announcements == ['engaged', 'disengaged'] * 4,
+      'Each change of mode posts one matching announcement', str(announcements))
+
+    run = c.run('_startup', secs=10, throttle=0, dos_look=True, dump='/0.05',
+                keys=[(1.5, 'a'), (1.5, 'a')], env={'MW2_TEST_PASSIVE': 1, 'SDL_AUDIODRIVER': 'none'})
+    c(run.last['pow'] == 2 and all(not state['autopilot'] for state in run.states),
+      'An offline controller discards the pending toggle')
+
+    run = c.run('_manual', secs=2.5, throttle=0, nostart=True, dos_look=True, dump='/0.001',
+                keys=[(1.5, 'a')], hold=[(1.49, 2, 'right')],
+                env={'MW2_TEST_PASSIVE': 1, 'SDL_AUDIODRIVER': 'none'})
+    engaged = {state['now'] for state in run.states if state['autopilot']}
+    c(len(engaged) == 1 and not run.last['autopilot'],
+      'A held leg turn cancels autopilot on the update after engagement', str(sorted(engaged)))
 
 
 @sequence
@@ -1325,6 +1508,89 @@ def throttle_keys(c):
 
 
 @sequence
+def dos_keyboard_throttle_short_press(c):
+    """Use the original throttle increments in live play and on recorded updates."""
+    def throttle_trace(run):
+        return [(float(t), round((float(v) + 1) * 512)) for t, v in
+                re.findall(r'^SINK t=([\d.]+).*? thr=(-?[\d.]+)', run.out, re.M)]
+
+    for fps in (120, 240):
+        run = c.run('_%d' % fps, secs=2.9, nostart=True, dos_look=True, mission='TNJ1SCN1', dump='/0.025',
+                    hold=[(1.009, 1.028, 'equal'), (1.7, 2.25, 'equal'), (2.36, 2.72, 'minus')],
+                    keys=[(1.5, 'backquote')], env={'MW2_TEST_FPS': fps, 'MW2_TEST_PASSIVE': '1',
+                                                  'MW2_SINK_TRACE': '1', 'SDL_AUDIODRIVER': 'none'})
+        trace = throttle_trace(run)
+        retained = {v for t, v in trace if 1.15 <= t < 1.46}
+        full = next((t - 1.7 for t, v in trace if t >= 1.7 and v == 1024), None)
+        c(retained in ({9}, {15}), '%d fps: a 19 ms throttle tap keeps three or four DOS ticks' % fps, str(retained))
+        c(full is not None and 0.16 <= full <= 0.24 and run.at(2.25)['throttle'] <= -0.99,
+          '%d fps: holding = reaches full reverse throttle in about 0.20 seconds' % fps, str(full))
+        c(run.at(2.8)['throttle'] == 0, '%d fps: holding - stops at zero' % fps)
+
+    ticks = ' '.join(map(str, range(168, 750, 14)))
+    run = c.run('_recorded', secs=3.2, nostart=True, dos_look=True, mission='TNJ1SCN1',
+                hold=[(0.98, 1.45, 'equal'), (1.54, 1.85, 'minus'), (2.05, 2.8, 'equal')],
+                keys=[(2.35, '5')], env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_TEST_PASSIVE': '1',
+                                       'MW2_SINK_TRACE': '1', 'SDL_AUDIODRIVER': 'none'})
+    trace = throttle_trace(run)
+    recorded = [v for t, v in trace if 1.0 <= t <= 1.847]
+    native = [21, 63, 126, 210, 315, 441, 441, 441, 420, 378, 315, 231]
+    c(recorded == native, 'recorded increase, release, and reversal match the original at 14 ticks', str(recorded))
+    after_preset = [v for t, v in trace if 2.38 <= t <= 2.539]
+    c(after_preset == [473, 515, 578], 'pressing 5 while holding = restarts the ramp from 452', str(after_preset))
+
+
+@sequence
+def dos_keyboard_leg_turn_short_press(c):
+    """The live DOS leg servo responds to short taps between movement updates."""
+    for fps in (120, 240, 600):
+        run = c.run('_%d' % fps, secs=4.0, throttle=0, nostart=True, dos_look=True, mission='TNJ1SCN1',
+                    hold=[(1.003, 1.022, 'right'), (2.253, 2.308, 'left')], dump='/0.01',
+                    env={'MW2_TEST_FPS': fps, 'MW2_TEST_PASSIVE': '1', 'SDL_AUDIODRIVER': 'none'})
+        before_left = run.at(2.18)['heading']
+        # The DOS turn compiled from the input sink, controller and heading
+        # servo ends at 0.062 or 0.148 degrees for a three- or four-tick tap.
+        c(before_left == 0.1, '%d fps: a 19 ms right tap moves the legs' % fps, str(before_left))
+        release, later, final = (run.at(t)['heading'] for t in (2.32, 2.66, 3.95))
+        c(release - later > 0.6 and later - final > 0.3,
+          '%d fps: the left turn coasts after release' % fps, str((release, later, final)))
+        c(2.1 <= before_left - final <= 3.3,
+          '%d fps: a 55 ms left tap ends within the original nine- to eleven-tick turn' % fps,
+          str(before_left - final))
+
+
+@sequence
+def dos_mapped_leg_steering(c):
+    """The final DOS leg axis binding writes or clears the sink unless a turn key claims it."""
+    files = {'INPUT.MAP': _input_map_plus(
+        'legs_pan_delta {\r\n\t+ mouse\tLeft/Right\r\n}\r\n'
+        'legs_pan_delta {\r\n\t+ mouse\tUp/Down\r\n\t+ keyboard\tControl\r\n}\r\n'
+        'legs_pan_minus {\r\n\t+ keyboard\tSemicolon\r\n}\r\n')}
+    recorded = ' '.join(map(str, range(168, 880, 14)))
+    for label, timing in (('120', {'MW2_TEST_FPS': 120}), ('600', {'MW2_TEST_FPS': 600}),
+                          ('recorded', {'MW2_TEST_FRAME_TICKS': recorded})):
+        run = c.run('_' + label, secs=4.7, throttle=0, nostart=True, dos_look=True, mission='TNJ1SCN1',
+                    files=files, dump='/0.01', hold=[(1.40, 2.85, 'ctrl+v'), (1.95, 2.23, 'semicolon')],
+                    env={**timing, 'MW2_TEST_PASSIVE': '1', 'SDL_AUDIODRIVER': 'none',
+                         'MW2_MOUSE': '0.95:-128:128'})
+
+        def heading(t):
+            return (run.at(t)['heading'] + 180) % 360 - 180
+
+        c(heading(1.36) == 0, label + ' clears the initial turn at the later inactive binding', str(heading(1.36)))
+        c(heading(1.90) - heading(1.62) > 3, label + ' lets the later active axis turn the mech right',
+          str((heading(1.62), heading(1.90))))
+        c(heading(1.90) - heading(2.36) > 2, label + ' lets the left key claim the shared sink',
+          str((heading(1.90), heading(2.36))))
+        c(heading(2.78) > heading(2.62), label + ' picks up the same right axis value after key release',
+          str((heading(2.62), heading(2.78))))
+        c(heading(3.40) > heading(2.78), label + ' coasts after the modifier clears the turn',
+          str((heading(2.78), heading(3.40))))
+        c(abs(heading(4.64) - heading(4.48)) < 0.2, label + ' settles despite the retained mouse offsets',
+          str((heading(4.48), heading(4.64))))
+
+
+@sequence
 def dos_reverse_waits_for_the_queued_gait(c):
     """The Firemoth finishes its current stride before using the new reverse request."""
     end = 4214
@@ -1451,10 +1717,45 @@ def dos_jettison_ammo(c):
     c(after['w'][selected][:3] == (0, -1, 0), 'the selected LRM is spent after the dump', str(after['w'][selected]))
     c(before['w'][:selected] + before['w'][selected + 1:] == after['w'][:selected] + after['w'][selected + 1:],
       'the other weapons and their ammunition are unchanged')
-    c(len(re.findall(r'^MSG now=\d+ Ammo for current weapon jettisonned\.$', r.out, re.M)) == 1,
+    c(len(re.findall(r'^MSGV now=\d+ voice=0 Ammo for current weapon jettisonned\.$', r.out, re.M)) == 1,
       'the original acknowledgement is displayed once')
     cues = re.findall(r'^SFXLOG ([\d.]+) snd 179 ', r.out, re.M)
     c(cues == ['11.000', '11.000'], 'both cues play on the first dump', str(cues))
+
+
+@sequence
+def dos_jettison_ammo_request(c):
+    """Jettison waits for reactor state 2 and follows the current weapon dispatch."""
+    choose_lrm = [(10 + start, 10 + stop, key) for start, stop, key in LRM_SELECT]
+    off = c.run(secs=26, dos_look=True, throttle=0, twist=0, hold=choose_lrm,
+                keys=[(15, 's'), (15.35, 'k'), (15.35, 'k'), (16, 's')],
+                dump='/0.001', env={'MW2_SFX_LOG': 1, 'MW2_TEST_PASSIVE': 1})
+    slot = off.at(14.6)['sel']
+    states = [off.at(t) for t in (14.6, 15.7, 16.5, 25)]
+    stock = states[0]['w'][slot][2]
+    ammo = [row['w'][slot][2] for row in states]
+    c(states[0]['w'][slot][0] == 0 and stock > 0, 'the selected weapon is a loaded LRM')
+    c(states[1]['shut'] and states[2]['pow'] != 2 and states[3]['pow'] == 2 and ammo == [stock, stock, stock, 0],
+      'the loaded LRM is retained through shutdown and startup, then emptied', str(ammo))
+    posts = re.findall(r'^MSGV now=\d+ voice=0 Ammo for current weapon jettisonned\.', off.out, re.M)
+    cues = re.findall(r'^SFXLOG .* snd 179 ', off.out, re.M)
+    c(len(posts) == 1 and len(cues) == 2, 'one original message and two sound requests after restarting', str((posts, cues)))
+
+    emptied = next((i for i, row in enumerate(off.states) if row['w'][slot][2] == 0), -1)
+    if c(0 <= emptied < len(off.states) - 1, 'the replay captures the jettison update'):
+        reticles = [row['rcl'] for row in off.states[emptied:emptied + 2]]
+        c(reticles == [2, 0], 'the reticle becomes inoperative on the update after the ammunition dump', str(reticles))
+
+    # An LRM needs 11 ticks for its first shot. Give each recorded update 14.
+    armed = c.run(suffix='_with_trigger', secs=3.5, dos_look=True, nostart=True, throttle=0, twist=0,
+                  keys=[(2.11, 'k')], hold=[(2.11, 2.31, 'numlock')], dump='1.9,2.6',
+                  env={'MW2_GROUPS': '2:0,1,2,3,4,5,6,7,8', 'MW2_TEST_PASSIVE': 1,
+                       'MW2_TEST_FRAME_TICKS': ' '.join(map(str, range(14, 645, 14)))})
+    before, after = armed.at(1.9), armed.at(2.6)
+    selected = after['sel']
+    c(after['w'][selected][0] == 0 and after['w'][selected][2] == 0 and after['shots'] - before['shots'] == 1,
+      'a same-update trigger releases a projectile before jettisoning its ammunition',
+      str((selected, after['w'][selected], before['shots'], after['shots'])))
 
 
 @sequence
@@ -1464,6 +1765,27 @@ def masc_not_fitted(c):
     r = c.run(secs=14, keys=[(UP, '0'), (12, 'v')])
     c(r.msg_time('Not equipped with MASC') is not None, 'message')
     c(abs(r.at(13.5)['kmh'] - r.before(12)['kmh']) < 3, 'no MASC speed', '%.1f -> %.1f' % (r.before(12)['kmh'], r.at(13.5)['kmh']))
+
+
+@sequence
+def dos_masc_toggle_request(c):
+    """The post-draw controller coalesces MASC presses and waits for the reactor."""
+    run = c.run(secs=11, throttle=0, dos_look=True, mech='firemoth/frm00std',
+                keys=[(t, 'v') for t in (2.01, 2.01, 9.01, 9.01, 10.01, 10.01)], dump='/0.02',
+                env={'MW2_TEST_FPS': 240, 'MW2_SFX_LOG': 1})
+    cues = [(float(at), int(sound)) for at, sound in
+            re.findall(r'^SFXLOG (\d+\.\d+) snd (202|203) ', run.out, re.M)]
+    c([sound for _, sound in cues] == [203, 202, 203], 'duplicate presses play one MASC cue for each change',
+      str(cues))
+    online = next((state['now'] for state in run.states if state['pow'] == 2), None)
+    if c(bool(cues) and online is not None, 'startup completes and the pending MASC request plays'):
+        c(abs(cues[0][0] * 1000 - online) <= 34, 'the request waits through startup', str((cues[0], online)))
+    fitted = re.findall(r'^MSGV now=\d+ voice=61 MASC engaged\.', run.out, re.M)
+    c(len(fitted) == 2, 'the engine announces engagement only', str(fitted))
+    unfitted = c.run(suffix='_unfitted', secs=3, throttle=0, dos_look=True, nostart=True,
+                     keys=[(1.01, 'v'), (1.01, 'v')], env={'MW2_TEST_FPS': 240})
+    posts = re.findall(r'^MSGV now=\d+ voice=0 Not equipped with MASC\.', unfitted.out, re.M)
+    c(len(posts) == 1, 'a mech without MASC posts one message for the pair', str(posts))
 
 
 @sequence
@@ -1694,6 +2016,28 @@ def ordinance_view(c):
         c(g > 200, 'the HUD stays (green)', 'green px %d' % g)
     r2 = c.run('_c', secs=9, nostart=True, env=grp, keys=[(6.3, 'f10'), (7, 'c')], hold=fire)
     c(r2.at(6.6)['camode'] == 3 and r2.at(7.3)['camode'] == 0, 'COCKPIT_VIEW returns to the cockpit', 'camode %d / %d' % (r2.at(6.6)['camode'], r2.at(7.3)['camode']))
+
+
+@sequence
+def dos_ordnance_view_after_laser(c):
+    """A successful laser launch clears the DOS camera's next missile selection."""
+    settings = {'MW2_GROUPS': '2:0;3:8', 'SDL_AUDIODRIVER': 'none'}
+    missile = (6, 6.12, 'kpmultiply')
+    laser = (8, 8.12, 'kpdivide')
+    mixed = c.run('_mixed', secs=9.4, nostart=True, throttle=0, dos_look=True, env=settings,
+                  hold=[missile, laser], keys=[(8.5, 'f9'), (8.8, 'f10')], dump='/0.05')
+    c(mixed.at(8.45)['shots'] > mixed.at(7.9)['shots'] > 1,
+      'the laser fires while the earlier LRM volley is still in flight')
+    inset, ordnance = mixed.at(8.7), mixed.at(9.1)
+    c(inset['vport'] == 3 and inset['follow'] == 0, 'F9 leaves the weapon monitor idle after the laser')
+    c(ordnance['camode'] == 0 and ordnance['follow'] == 0, 'F10 keeps the cockpit after the laser')
+
+    following = c.run('_following', secs=9.4, nostart=True, throttle=0, dos_look=True, env=settings,
+                      hold=[missile, laser], keys=[(6.5, 'f10'), (8.8, 'f10')], dump='/0.05')
+    before, after = following.at(7.9), following.at(8.7)
+    c(before['camode'] == after['camode'] == 3 and before['follow'] == after['follow'] > 0,
+      'an already active camera stays on its missile when a laser fires')
+    c(following.at(9.1)['camode'] == 0, 'trying to acquire the latest shot returns to the cockpit')
 
 
 # ---------------------------------------------------------------- main
@@ -2924,6 +3268,34 @@ def walk_into_structure(c):
 
 
 @sequence
+def dos_scenery_collision_damage_switch(c):
+    """A Firemoth collides with the chemical plant while pursuing the player."""
+    hits = []
+    for enabled in (1, 0):
+        r = c.run('_%d' % enabled, secs=11, keys=[(5, '0')], nostart=True, dos_look=True,
+                  files={'MW2DIF.CFG': bytes((0, 0, 1, enabled, 1, 1, 0, 0))},
+                  env={'MW2_START': '319122,262000', 'MW2_START_HEADING': 180, 'MW2_DAMAGE_LOG': '1',
+                       'MW2_TEST_PASSIVE': '1', 'SDL_AUDIODRIVER': 'none'})
+        hits.append(re.findall(r'^damage structure Chem\.Plant by none ([0-9.]+)$', r.out, re.M))
+    c(hits == [['2.000'], []], 'the plant loses two hit points with Collision Damage on and zero with it off',
+      str(hits))
+
+
+@sequence
+def dos_player_wall_hit_uses_previous_torso(c):
+    """A turning Firemoth hits the Pyre Light plant before its torso bearing advances."""
+    run = c.run(secs=6.1, twist=43, keys=[(2, '0')], hold=[(5.65, 6.02, 'right')],
+                nostart=True, mech='firemoth/frm04std', dos_look=True,
+                files={'MW2DIF.CFG': bytes((0, 0, 1, 1, 0, 1, 0, 0))},
+                env={'MW2_START': '319122,262000', 'MW2_START_HEADING': 180, 'MW2_DAMAGE_LOG': '1',
+                     'SDL_AUDIODRIVER': 'none'})
+    hit = re.search(r'^damage terrain player FRM04STD loc (\d+) ([\d.]+)$', run.out, re.M)
+    c(hit is not None and hit.groups() == ('4', '2.280'),
+      'the first wall impact hits the left torso using the previous pose',
+      hit.groups() if hit else 'no collision damage reported')
+
+
+@sequence
 def downhill_flight(c):
     """no snap-down (engine 0x10019310 -> 0x10019e28: the unit stands only with its feet at or under the ground, asked at
     its centre height 0x10010080; off anything lower it is airborne, +0x78 clear, and falls at 0.0296 cm/tick^2): CYANSCN1
@@ -3337,7 +3709,7 @@ def dos_radio_feeds_head_on_next_update(c):
                 env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_TEST_PASSIVE': '1',
                      'MW2_SFX_SIMCLOCK': '1', 'MW2_SFX_LOG': '1'})
     reserve = re.search(r'^RADIO now=(\d+) yell00bS id=338$', run.out, re.M)
-    feed = re.search(r'^SFXSTART tick (\d+) snd 338 due -2$', run.out, re.M)
+    feed = re.search(r'^SFXSTART tick (\d+) snd 338 due 0$', run.out, re.M)
     c(reserve is not None and int(reserve[1]) == (opening * 1000 + 181) // 182
       and feed is not None and int(feed[1]) == next_update,
       'the reserved opening transmission waits for the next audio feed',
@@ -3350,21 +3722,23 @@ def dos_radio_suffix_survives_a_long_update(c):
     after_stall = 3700
     ticks = [*range(168, 3151, 14), *range(after_stall, 4200, 14)]
     run = c.run(secs=22, mission='YELLSCN1', dos_look=True, throttle=0, twist=0,
+                files=dos_voice_cfg(0x10000, True),
                 env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, ticks)),
                      'MW2_TEST_PASSIVE': '1', 'MW2_SFX_SIMCLOCK': '1', 'MW2_SFX_LOG': '1',
                      'MW2_TEST_RADIO': '17.1:BET10'}, keys=[(1757 / 182, 'a')])
-    voices = re.findall(r'^SFXLOG ([\d.]+) snd (65|80) vol ([\d.]+) voice$', run.out, re.M)
+    voices = list(re.finditer(r'^SFXLOG ([\d.]+) snd (65|80) vol ([\d.]+) voice$', run.out, re.M))
     mission = re.search(r'^RADIO now=(\d+) BET10 id=', run.out, re.M)
     resumed_ms = (after_stall * 1000 + 181) // 182
-    c([index for _, index, _ in voices] == ['65', '80']
-      and round(float(voices[0][0]) * 1000) < resumed_ms
-      and abs(round(float(voices[1][0]) * 1000) - resumed_ms) <= 5
+    c([voice[2] for voice in voices] == ['65', '80']
+      and round(float(voices[0][1]) * 1000) < resumed_ms
+      and abs(round(float(voices[1][1]) * 1000) - resumed_ms) <= 5
       and mission is not None and resumed_ms + 865 <= int(mission[1]) <= resumed_ms + 955,
       'the resumed update feeds the suffix before the queued mission line',
-      str((voices, mission and mission[1], resumed_ms)))
-    c([volume for _, _, volume in voices] == ['0.79', '0.79']
+      str(([voice.groups() for voice in voices], mission and mission[1], resumed_ms)))
+    c([voice[3] for voice in voices] == ['0.79', '0.79']
       and re.search(r'^SFXLOG [\d.]+ snd 338 vol 0\.79 voice$', run.out, re.M),
-      'both Autopilot parts and the archived opening transmission use the DOS voice gain', str(voices))
+      'both Autopilot parts and the archived opening transmission use the DOS voice gain',
+      str([voice.groups() for voice in voices]))
 
 
 @sequence
@@ -3578,6 +3952,29 @@ def dos_vga_cockpit_raster(c):
     end = run.tag('over') or {}
     c(end.get('exitsteps') == 52, 'back-facing DropShip exhaust does not extend the VGA exit fade',
       str(end.get('exitsteps')))
+
+
+@sequence
+def dos_vga_pane_aspect(c):
+    """The rear and target views inherit the 320×200 display's pixel aspect."""
+    from PIL import Image
+
+    run = c.run(secs=11.8, throttle=0, nostart=True, mech='maddog/mdg00std', size='640x480', dos_look=True,
+                keys=[(8.5, 'f7'), (9.5, 'e')], shots=[(11.5, 'panes')],
+                env={'MW2_RENDER': '320x200', 'SDL_AUDIODRIVER': 'none'})
+    with Image.open(run.shots['panes']) as image:
+        pixels = image.load()
+
+        def vga_pixel(x, y):
+            return pixels[2 * x + 1, int((y + 0.5) * 2.4)]
+
+        wire = [(x, y) for y in range(145, 179) for x in range(10, 62) if vga_pixel(x, y) == (0, 48, 215)]
+        extent = (min(x for x, _ in wire), min(y for _, y in wire),
+                  max(x for x, _ in wire), max(y for _, y in wire)) if wire else None
+        ridge = [vga_pixel(x, y) for x, y in ((300, 156), (300, 158), (284, 160))]
+    c(extent == (24, 150, 46, 177), 'the Firemoth wireframe uses the VGA vertical scale', str(extent))
+    c(ridge == [(125, 109, 73), (105, 89, 60), (109, 93, 65)],
+      'the rear hillside projects with the same display aspect', str(ridge))
 
 
 @sequence
@@ -4428,11 +4825,13 @@ def dos_missile_lock_order(c):
            'MW2_TEST_HOLD_ACTOR': '0', 'MW2_MISSILE_TRACE': '1'}
     select = [(0.15 + 0.25 * i, 0.25 + 0.25 * i, 'enter') for i in range(7)]
     for j, want in enumerate((-2, 0)):
-        press = 3.688 + j / 30
+        # The late weapon cycle selects the LRM at 1700 ms. Its first
+        # original lock update is 1733 ms and it locks at 3766 ms.
+        press = 3.72 + j / 30
         r = c.run('_%d' % j, secs=6, nostart=True, dump='/0.02', dos_look=True, env=env,
                   hold=select + [(press, press + 0.04, 'space')])
         pressed = next((i for i, s in enumerate(r.states) if s['attacks']), 0)
-        c(pressed > 0 and r.states[pressed]['lock'] & 0x80 and
+        c(pressed > 0 and r.states[pressed]['now'] == (3766, 3800)[j] and r.states[pressed]['lock'] & 0x80 and
           bool(r.states[pressed - 1]['lock'] & 0x80) == (j == 1),
           'fire on the lock acquisition frame or the following frame')
         paths, _ = missile_paths(r)
@@ -4529,6 +4928,31 @@ def dos_weapon_fire_visible(c):
     r = c.run('_ie', secs=12.5, env=env, hold=[(11, 11.1, 'numlock')], shots=[(10.8, 'before'), (11.3, 'after')], dos_look=True)
     r0, r1 = count_px(r.shots['before'], red, box), count_px(r.shots['after'], red, box)
     c(r1 > r0 + 100, 'DOS image enhancement: lasers and missiles red', 'red px %d -> %d' % (r0, r1))
+
+@sequence
+def dos_image_enhancement_weapon_winding(c):
+    """PPC and Gauss outlines use the placed DOS pool polygon at the release frame."""
+    cases = (
+        ('whk00std', 138, (276, 233), (276, 232), 403),
+        ('whk02std', 180, (154, 309), (153, 309), 241),
+    )
+    for model, frame, on_edge, off_edge, pixels in cases:
+        r = c.run('_' + model, secs=2.8, throttle=0, twist=0, nostart=True, dos_look=True,
+                  mech='warhawk/' + model, mission='YELLSCN1', size='640x480',
+                  hold=[(1.0, 1.10, 'space')], shots=[(frame / 120, 'card')],
+                  env={'MW2_VISION': 2, 'MW2_RENDER': '640x480', 'MW2_TEST_PASSIVE': 1, 'MW2_TEST_FPS': 120,
+                       'MW2_TEST_STANDOFF': 30000, 'SDL_AUDIODRIVER': 'none', 'MW2_TEST_AIM': '500,100,30000'})
+        c(r.last.get('fired') == 1, model + ' fires the selected weapon')
+        w, _, rgb = ppm(r.shots['card'])
+        red = bytes((255, 24, 24))
+        def colour(p):
+            offset = 3 * (p[1] * w + p[0])
+            return rgb[offset:offset + 3]
+        c(colour(on_edge) == red and colour(off_edge) != red, model + ' preserves the original edge step')
+        count = count_px(r.shots['card'], lambda r, g, b: (r == 255) & (g == 24) & (b == 24),
+                         (130 / 640, 30 / 480, 560 / 640, 380 / 480))
+        c(count == pixels, model + ' draws the expected red outline coverage', str(count))
+
 
 @sequence
 def titanium_sky_scrub(c):
@@ -5002,6 +5426,54 @@ def cockpit_zoom_reset_held(c):
     reset = r.span(2.2, 3.4)
     c(reset and all(s['zoom'] == 1 for s in reset), 'zoom stays at 1× through and after the reset')
     c(r.at(3.92)['zoom'] > 2, 'a new Z press zooms in again')
+
+
+@sequence
+def dos_cockpit_zoom_short_press(c):
+    """Live taps use the DOS clock and captured replays retain their update cadence."""
+    def zoom_trace(run):
+        return [(float(t), float(z)) for t, z in re.findall(r'^RAMP t=([\d.]+).*?zoom=([\d.]+)', run.out, re.M)]
+
+    for fps in (120, 240):
+        run = c.run('_%d' % fps, secs=2.7, throttle=0, nostart=True, dos_look=True,
+                    hold=[(1.003, 1.020, 'z'), (2.0, 2.55, 'z')],
+                    env={'MW2_TEST_FPS': fps, 'MW2_TEST_PASSIVE': '1', 'MW2_RAMP_TRACE': '1'})
+        trace = zoom_trace(run)
+        after_tap = {z for t, z in trace if 1.2 <= t < 1.9}
+        full = next((t - 2 for t, z in trace if t >= 2 and z == 4), None)
+        c(after_tap in ({1.026}, {1.044}), '%d fps: the tap applies three or four native ticks and then holds' % fps,
+          str(sorted(after_tap)))
+        c(full is not None and 0.16 <= full <= 0.24, '%d fps: a held Z reaches 4× in about 0.20 seconds' % fps,
+          str(full))
+
+    ticks = ' '.join(map(str, range(168, 650, 14)))
+    run = c.run('_recorded', secs=2.4, throttle=0, nostart=True, dos_look=True,
+                hold=[(0.98, 1.45, 'z'), (1.54, 1.85, 'shift+z')],
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_TEST_PASSIVE': '1', 'MW2_RAMP_TRACE': '1'})
+    recorded = [z for t, z in zoom_trace(run) if 1.0 <= t <= 1.847]
+    native = [1.062, 1.185, 1.369, 1.615, 1.923, 2.292, 2.292, 2.292, 2.230, 2.107, 1.923, 1.677]
+    c(recorded == native, 'the recorded 14-tick updates follow the native increase, release and reversal', str(recorded))
+
+
+@sequence
+def dos_cockpit_zoom_mouse_axis(c):
+    """The optional DOS zoom axis shares the original sink with the keys and resets to 1×."""
+    files = {'INPUT.MAP': _input_map_plus(
+        'zoom_factor {\r\n\t+ mouse\tUp/Down\r\n}\r\n'
+        'zoom_factor_reset {\r\n\t+ keyboard\tBackSlash\r\n}\r\n')}
+    for fps in (120, 600):
+        run = c.run('_%d' % fps, secs=2.92, throttle=0, nostart=True, dos_look=True, mission='TNJ1SCN1',
+                    files=files, dump='/0.01', keys=[(2.26, 'ctrl+z'), (2.53, 'c'), (2.70, 'c')],
+                    hold=[(1.0, 1.15, 'z'), (1.70, 1.77, 'backslash')],
+                    env={'MW2_TEST_FPS': fps, 'MW2_TEST_PASSIVE': '1', 'SDL_AUDIODRIVER': 'none',
+                         'MW2_MOUSE': '0.82:128:128,1.06:0:128,1.92:0:64,2.36:0:128', 'MW2_SINK_TRACE': '1'})
+        actual = [run.at(t)['zoom'] for t in (0.75, 0.94, 1.12, 1.30, 1.86, 2.08, 2.33, 2.45, 2.86)]
+        c(actual[:2] == [1, 2.88] and actual[2] > 3.25 and actual[3] == 3.25,
+          '%d fps: the mouse sets native zoom and a held Z takes priority until release' % fps, str(actual[:4]))
+        c(actual[4:] == [1, 2.69, 1, 2.88, 1],
+          '%d fps: the custom reset, Ctrl+Z and cockpit return recenter mouse zoom' % fps, str(actual[4:]))
+        c(any(line.startswith('SINK t=1.8') and line.endswith('mouse=128,0') for line in run.out.splitlines()),
+          '%d fps: resetting zoom preserves the unbound horizontal axis' % fps)
 
 
 @sequence
@@ -5854,44 +6326,46 @@ def dos_satellite_native_plant_outline(c):
 
 @sequence
 def dos_satellite_radar_damage(c):
-    """Radar damage can interrupt Satellite View independently of target display static."""
+    """DOS enlarges the reduced radar image while the cockpit instruments are hidden."""
+    import numpy as np
     from PIL import Image
 
     shots = [(2.5, 'target_damage')]
     shots += [(4.0 + i * 0.45, f'damage{i}') for i in range(30)]
-    run = c.run(secs=18.1, mission='YELLSCN1', dos_look=True, mech='jenner/jnr00std',
-                size='640x480', throttle=0, nostart=True, shots=shots,
-                keys=[(0.5, 'f3'), (1.0, 'shift+x')],
-                env={'MW2_TEST_DISPLAY': '1.5:13:3', 'MW2_TEST_PHIT': '3:2:11:4',
-                     'MW2_CLAN': '0', 'SDL_AUDIODRIVER': 'none'})
-    damaged = run.at(4.0)
-    c(damaged['gone'] & 2 and int(damaged['lvl'].split(',')[0]) > 0,
-      "damage destroys the Jenner's left torso and hits the radar", str((damaged['gone'], damaged['lvl'])))
-    with Image.open(run.shots['target_damage']) as image:
-        normal = image.getpixel((48, 180))
-    c(max(normal) > 40, 'target display damage leaves the radar picture full size', str(normal))
-    widths = set()
-    full_size = False
-    first_shrink = None
-    for time, name in shots[1:]:
-        with Image.open(run.shots[name]) as image:
-            row = [image.getpixel((x, 180)) for x in range(272)]
-        full_size |= row[48] == normal
-        if row[48] == (0, 0, 0):
-            if first_shrink is None:
-                first_shrink = time
-            visible = next((x for x in range(48, len(row)) if row[x] == normal), -1)
-            if visible > 48:
-                widths.add(visible)
-    c(first_shrink is not None and first_shrink <= 6.1 and full_size,
-      'the radar can glitch within 546 ticks of a critical, then recover', str(first_shrink))
-    c(len(widths) >= 3 and min(widths) >= 158,
-      'the damaged map changes size and is at most half the viewport width', str(sorted(widths)))
+    for render, aa, size in (('320x200', 1, '640x480'), ('desktop', 4, '640x480'),
+                             ('1024x768', 1, '1024x768')):
+        run = c.run('_' + render, secs=18.1, mission='YELLSCN1', dos_look=True, mech='jenner/jnr00std',
+                    size=size, throttle=0, nostart=True, shots=shots,
+                    keys=[(0.5, 'f3'), (1.0, 'shift+x')],
+                    files={'../mw2port.cfg': f'aa={aa}\nhud_layout=original\n'.encode()},
+                    env={'MW2_RENDER': render, 'MW2_TEST_DISPLAY': '1.5:13:3,3.0:0:1',
+                         'MW2_TEST_PASSIVE': '1', 'MW2_CLAN': '0', 'SDL_AUDIODRIVER': 'none'})
+
+        def collect(name):
+            with Image.open(run.shots[name]) as image:
+                px = np.asarray(image.convert('RGB'))
+            h, w = px.shape[:2]
+            compass = px[h // 15:3 * h // 16, 3 * w // 10:2 * w // 3]
+            green = (compass[:, :, 0] < 35) & (compass[:, :, 1] > 110) & (compass[:, :, 2] < 35)
+            cone = np.all(px == (121, 97, 0), axis=-1)
+            edges = tuple(px[h // 4, [w // 25, 24 * w // 25]].ravel())
+            return int(green.sum()), int(cone.sum()), edges
+
+        compass, thin, ground = collect('target_damage')
+        c(compass > 30 and thin > 100 and min(ground) > 40,
+          render + ': lower-left static leaves the instruments and normal map visible', str((compass, thin, ground)))
+        frames = [collect(name) for _, name in shots[1:]]
+        thick = {pixels for text, pixels, edge in frames if text == 0 and edge == ground and pixels > thin * 1.3}
+        c(len(thick) >= 3, render + ': damage fills the screen with different widths of enlarged lines',
+          str(sorted(thick)))
+        c(any(text > 30 and pixels == thin and edge == ground for text, pixels, edge in frames),
+          render + ': normal line width and instruments return', str(frames[-3:]))
 
 
 @sequence
 def dos_satellite_radar_damage_reentry(c):
-    """Leaving Satellite View briefly does not restart the radar's undamaged interval."""
+    """Leaving Satellite View briefly does not restart the radar's damage cycle."""
+    import numpy as np
     from PIL import Image
 
     shots = [(5.35, 'before')]
@@ -5906,7 +6380,9 @@ def dos_satellite_radar_damage_reentry(c):
     interiors = []
     for _, name in shots:
         with Image.open(r.shots[name]) as image:
-            interiors.append(image.getpixel((48, 180)) == (0, 0, 0))
+            pixels = np.asarray(image.convert('RGB'))
+            red, green, blue = np.moveaxis(pixels[35:88, 192:425], -1, 0)
+            interiors.append(not np.any((red < 35) & (green > 110) & (blue < 35)))
     c(interiors[0] and sum(interiors[1:]) >= 3,
       'the viewport still flickers when the damaged map is reopened', str(interiors))
 
@@ -6575,6 +7051,67 @@ def archive_jade_falcon(c):
 
 
 @sequence
+def dos_mouse_torso_binding_history(c):
+    """An unchanged torso binding retains its last reading while another binding is active."""
+    files = {'INPUT.MAP': _input_map_plus(
+        'torso_pan {\r\n\t+ mouse\tLeft/Right\r\n\t- keyboard\tControl\r\n}\r\n'
+        'torso_pan {\r\n\t- mouse\tLeft/Right\r\n\t+ keyboard\tControl\r\n}\r\n'
+        'torso_tilt {\r\n\t+ mouse\tUp/Down\r\n\t- keyboard\tControl\r\n}\r\n'
+        'torso_tilt {\r\n\t- mouse\tUp/Down\r\n\t+ keyboard\tControl\r\n}\r\n'
+        'torso_pan_reset {\r\n\t+ keyboard\tBackSlash\r\n}\r\n')}
+    recorded = ' '.join(map(str, range(168, 504, 14)))
+    for label, timing in (('120', {'MW2_TEST_FPS': 120}), ('600', {'MW2_TEST_FPS': 600}),
+                          ('recorded', {'MW2_TEST_FRAME_TICKS': recorded})):
+        run = c.run('_' + label, secs=2.73, throttle=0, nostart=True, dos_look=True, mission='TNJ1SCN1',
+                    files=files, dump='/0.025', hold=[(1.415, 1.738, 'ctrl+v'), (1.96, 2.13, 'period'),
+                                                        (2.39, 2.49, 'backslash')],
+                    env={**timing, 'MW2_TEST_PASSIVE': '1', 'MW2_SINK_TRACE': '1', 'SDL_AUDIODRIVER': 'none',
+                         'MW2_MOUSE': '1.005:128:128,2.0:64:64'})
+        trace = [tuple(map(float, row)) for row in re.findall(
+            r'^SINK t=([\d.]+).*?dtw=(-?[\d.]+) dpi=(-?[\d.]+) mouse=(-?\d+),(-?\d+)', run.out, re.M)]
+        first, inverted, released, held, moved, reset = (next(row[1:] for row in trace if row[0] >= t)
+                                                        for t in (1.35, 1.62, 1.86, 2.07, 2.28, 2.60))
+        c(first[:2] == (22.5, -15) and inverted[:2] == released[:2] == (-22.5, 15),
+          label + ' matches the original binding changes through modifier release', str((first, inverted, released)))
+        c(held[0] < 22.5 and held[1] == -22.5 and moved[:2] == (33.75, -22.5),
+          label + ' gives the held pan key priority while the pitch follows the mouse', str((held, moved)))
+        c(reset == (0, -22.5, 0, 192), label + ' recenters the mapped pan axis and preserves pitch', str(reset))
+
+
+@sequence
+def dos_analog_torso_servo_short_input(c):
+    """The live pan and pitch servos respond to a mouse pulse between world updates."""
+    mapped = {'INPUT.MAP': _input_map_plus(
+        'torso_pan {\r\n\t+ mouse\tLeft/Right\r\n}\r\n'
+        'torso_tilt {\r\n\t- mouse\tUp/Down\r\n}\r\n')}
+    for label, files in (('default', None), ('mapped', mapped)):
+        run = c.run('_' + label, secs=2.05, throttle=0, nostart=True, dos_look=True, mission='TNJ1SCN1',
+                    files=files, env={'MW2_TEST_FPS': 600, 'MW2_TEST_PASSIVE': '1', 'MW2_SINK_TRACE': '1',
+                                      'SDL_AUDIODRIVER': 'none', 'MW2_MOUSE': '1.003:128:128,1.024:-128:-128'})
+        steps = []
+        for row in re.findall(r'^SINK .*? twist=(-?[\d.]+) pitch=(-?[\d.]+) dtw=(-?[\d.]+) dpi=(-?[\d.]+)', run.out, re.M):
+            state = tuple(map(float, row))
+            if not steps or steps[-1] != state:
+                steps.append(state)
+        begin = next((i for i, state in enumerate(steps) if state[2:] == (22.5, 15)), len(steps))
+        end = next((i for i in range(begin, len(steps)) if steps[i][2:] == (0, 0)), len(steps))
+        c(3 <= end - begin <= 5 and end + 3 <= len(steps),
+          label + ' tracks the short input and its release on distinct DOS ticks', str(steps[begin:end + 3]))
+        angle = [0, 0]
+        demand = [0, 0]
+        expected = []
+        for state in steps[begin:end + 3]:
+            for axis in range(2):
+                angle[axis] += int((demand[axis] - angle[axis]) / 36)
+                demand[axis] = int(state[axis + 2] * 65536)
+            expected.append(tuple(v / 65536 for v in angle))
+        c(bool(expected) and all(abs(actual[i] - native[i]) <= 0.006
+                                for actual, native in zip(steps[begin:end + 3], expected) for i in range(2)),
+          label + ' advances both 36-tick servos with each preceding demand',
+          str((steps[begin:end + 3], expected)))
+
+
+@sequence
 def input_sinks(c):
     """agent SH: the throttle and the torso as the engine's analog sinks (0x10039ee0 / 0x1003a0a0, control table
     0x10256540), per frame at 30 fps (182 / 30 ticks): a held key adds (ticks x 3) << shift to the velocity, the value
@@ -7078,39 +7615,92 @@ def torso_servo(c):
     38 -> 50 degrees over ~0.4 s after Period's release (the engine's ramp + servo at those frames: 39.8 -> 51), Keypad 5
     held: 31 -> 22 -> 16 -> 12 -> 9 (0.71 = 1 - 10.4 / 36.2 a frame) to 0; a sub-frame tap (xdotool) is not seen at all"""
     t0 = UP
-    hold = [(t0, t0 + 1.0, 'period'), (t0 + 0.5, t0 + 0.8, 'up'), (t0 + 2.5, t0 + 2.7, 'kp5')]
-    for ed in ('enhanced', 'dos'):
-        r = c.run('_' + ed, secs=t0 + 4, throttle=-9, hold=hold, env={'MW2_SINK_TRACE': '1'}, edition=ed)
+    recorded = ' '.join(map(str, range(168, int((t0 + 5) * 182), 6)))
+    for label, ed, timing in (('enhanced', 'enhanced', {}),
+                              ('dos_recorded', 'dos', {'MW2_TEST_FRAME_TICKS': recorded}),
+                              ('dos_live', 'dos', {'MW2_TEST_FPS': 182})):
+        # Release during the ramp so the servo has a demand left to catch.
+        release = t0 + (0.4 if ed == 'dos' else 1.0)
+        hold = [(t0, release, 'period'), (t0 + 0.5, t0 + 0.8, 'up'), (t0 + 2.5, t0 + 2.7, 'kp5')]
+        r = c.run('_' + label, secs=t0 + 4.3, throttle=-9, hold=hold, env={'MW2_SINK_TRACE': '1', **timing}, edition=ed)
         sk = []
         for l in r.out.splitlines():
             if l.startswith('SINK '):
                 sk.append(dict((k, float(v.split(',')[0])) for k, v in (kv.split('=') for kv in l.split()[1:])))
         if not sk:
-            c(False, '%s: SINK trace' % ed)
+            c(False, '%s: SINK trace' % label)
             continue
         def at(t):
             return next((d for d in sk if d['t'] >= t), sk[-1])
-        rel = at(t0 + 1.05)
-        c(rel['twist'] < rel['dtw'] - 3, '%s: at the release the twist lags its demand' % ed, '%.2f / %.2f' % (rel['twist'], rel['dtw']))
+        rel = at(release + 0.05)
+        c(rel['twist'] < rel['dtw'] - 3, '%s: at the release the twist lags its demand' % label, '%.2f / %.2f' % (rel['twist'], rel['dtw']))
         c(abs(at(t0 + 2.4)['twist'] - at(t0 + 2.4)['dtw']) < 0.05 and abs(at(t0 + 2.4)['dtw'] - rel['dtw']) < 1e-3,
-          '%s: the demand held after release, the twist eased onto it' % ed, '%.2f / %.2f' % (at(t0 + 2.4)['twist'], at(t0 + 2.4)['dtw']))
+          '%s: the demand held after release, the twist eased onto it' % label, '%.2f / %.2f' % (at(t0 + 2.4)['twist'], at(t0 + 2.4)['dtw']))
         errors = {'twist': [], 'pitch': []}
         for a, b, after in zip(sk, sk[1:], sk[2:]):
             if not t0 + 2.55 <= a['t'] <= t0 + 3.0:
                 continue
             # The trace prints the pose after the update with the timestamp at the start of that frame.
-            ticks = round(after['t'] * 1000) * 182 // 1000 - round(b['t'] * 1000) * 182 // 1000
-            k = 1 - ticks / 36 if ed == 'dos' else 1 - (182.0 / 30) / 36.2
+            if label == 'dos_live':
+                # At 182 FPS each advance is one input tick, even between world updates.
+                k = 35 / 36
+            elif label == 'dos_recorded':
+                ticks = round(after['t'] * 1000) * 182 // 1000 - round(b['t'] * 1000) * 182 // 1000
+                k = 1 - ticks / 36
+            else:
+                k = 1 - (182.0 / 30) / 36.2
             demand_frame = a if ed == 'dos' else b
             for angle, demand in (('twist', 'dtw'), ('pitch', 'dpi')):
+                if label == 'dos_live' and a[angle] == b[angle]:
+                    continue
                 if abs(a[angle]) > 0.5 and demand_frame[demand] == 0:
                     errors[angle].append(abs(b[angle] - a[angle] * k))
         for angle, minimum in (('twist', 5), ('pitch', 3)):
             residuals = errors[angle]
-            c(len(residuals) >= minimum and max(residuals) <= 0.011, '%s: Keypad 5 eases %s by the expected game ticks' % (ed, angle),
+            c(len(residuals) >= minimum and max(residuals) <= 0.011, '%s: Keypad 5 eases %s by the expected game ticks' % (label, angle),
               'maximum error %.4f degrees over %d frames' % (max(residuals, default=0), len(residuals)))
-        c(abs(at(t0 + 3.9)['twist']) < 0.05 and abs(at(t0 + 3.9)['pitch']) < 0.05, '%s: fully recentred' % ed,
-          '%.3f %.3f' % (at(t0 + 3.9)['twist'], at(t0 + 3.9)['pitch']))
+        centred = at(t0 + 4.1)
+        c(abs(centred['twist']) < 0.05 and abs(centred['pitch']) < 0.05, '%s: fully recentred' % label,
+          '%.3f %.3f' % (centred['twist'], centred['pitch']))
+
+
+@sequence
+def dos_keyboard_torso_reversal(c):
+    """The Warhawk's full reversal follows the original one-tick DOS keyboard and servo steps."""
+    reverse_at = 4.0
+    hold = [(1.0, 3.5, 'comma'), (reverse_at, 7.0, 'period')]
+    for fps in (30, 120):
+        r = c.run('_%d' % fps, secs=7.2, throttle=0, mech='warhawk/whk00std', hold=hold,
+                  dos_look=True, nostart=True, files=full_effects_cfg(),
+                  env={'MW2_TEST_FPS': fps, 'MW2_SINK_TRACE': '1', 'MW2_SFX_LOG': '1', 'MW2_TEST_PASSIVE': '1'})
+        steer = [(float(t), float(twist), float(demand)) for t, twist, demand in
+                 re.findall(r'^SINK t=([\d.]+).*? twist=(-?[\d.]+).*? dtw=(-?[\d.]+)', r.out, re.M)]
+        left = next((twist for t, twist, _ in steer if reverse_at - 0.04 <= t < reverse_at), 0)
+        centre = next((t - reverse_at for t, twist, _ in steer if t >= reverse_at and twist >= 0), 0)
+        full = next((t - reverse_at for t, _, demand in steer if t >= reverse_at and demand == 90), 0)
+        motor = [float(t) for t in re.findall(r'^SFXLOG ([\d.]+) snd 316 vol', r.out, re.M) if float(t) >= reverse_at]
+        duration = motor[-1] - motor[0] if motor else 0
+        c(left < -89.9, '%d fps: starts the reversal at the left stop' % fps, '%.2f°' % left)
+        c(0.52 <= centre <= 0.60, '%d fps: the torso crosses centre in about 0.56 seconds' % fps, '%.3f s' % centre)
+        c(0.53 <= full <= 0.62, '%d fps: reaches the right demand in about 0.58 seconds' % fps, '%.3f s' % full)
+        c(1.16 <= duration <= 1.30, '%d fps: requests motor sound for about 1.23 seconds' % fps, '%.3f s' % duration)
+        if fps == 120:
+            c(len(motor) > 100, '120 fps: live motor requests continue between world updates', str(len(motor)))
+
+
+@sequence
+def dos_keyboard_torso_short_press(c):
+    """DOS torso twist and pitch keys work between world updates."""
+    for fps in (120, 240):
+        r = c.run('_%d' % fps, secs=2, throttle=0, mech='warhawk/whk00std', dos_look=True, nostart=True,
+                  hold=[(1.009, 1.028, 'period'), (1.009, 1.028, 'up')],
+                  env={'MW2_TEST_FPS': fps, 'MW2_SINK_TRACE': '1', 'MW2_TEST_PASSIVE': '1'})
+        samples = re.findall(r'^SINK .*? twist=(-?[\d.]+) pitch=(-?[\d.]+) dtw=(-?[\d.]+) dpi=(-?[\d.]+)', r.out, re.M)
+        twist, pitch, twist_demand, pitch_demand = map(float, samples[-1]) if samples else (0, 0, 0, 0)
+        c((twist_demand, pitch_demand) in ((0.20, -0.26), (0.33, -0.44)),
+          '%d fps: both presses contribute the same three or four DOS ticks' % fps, str((twist_demand, pitch_demand)))
+        c(abs(twist - twist_demand) <= 0.02 and abs(pitch - pitch_demand) <= 0.02,
+          '%d fps: both servos reach their retained demands after release' % fps, str((twist, pitch)))
 
 
 @sequence
@@ -7178,7 +7768,7 @@ def target_lost_no_marker(c):
 
 @sequence
 def dos_positional_sound_starts_on_due_update(c):
-    """The DOS mixer starts a delayed one-shot at the first eligible update."""
+    """DOS feeds a delayed sound when due and pans each feed against the current view."""
     cadence = list(range(168, 470, 14))
     for label, extra, expected in (('rounded', (), [(252, 246), (280, 269)]),
                                    ('exact', (246, 269), [(246, 246), (269, 269)])):
@@ -7189,6 +7779,14 @@ def dos_positional_sound_starts_on_due_update(c):
         starts = [(int(tick), int(due)) for tick, due in
                   re.findall(r'^SFXSTART tick (\d+) snd 260 due (\d+)$', r.out, re.M)]
         c(starts == expected, label + ' starts both startup sounds on their first eligible update', str(starts))
+    turn = c.run('_turn', secs=2, dos_look=True, nostart=True, throttle=0, twist=0,
+                 hold=[(0.96, 1.62, 'kp9')], env={'MW2_START': '315212,244208', 'MW2_START_HEADING': '0',
+                      'MW2_TEST_PASSIVE': '1', 'MW2_SFX_LOG': '1', 'MW2_TEST_FRAME_TICKS': ' '.join(map(str, cadence))},
+                 files=full_effects_cfg())
+    feeds = [tuple(map(int, m)) for m in
+             re.findall(r'^SFXPAN tick (\d+) snd 260 buffer ([01]) pan (\d+) ', turn.out, re.M)]
+    c(feeds == [(252, 0, 89), (266, 1, 91), (280, 0, 62), (294, 1, 63)],
+      'glancing between the request and playback changes the pan at each feed', str(feeds))
 
 
 @sequence
@@ -7197,9 +7795,8 @@ def camera_listener_sounds(c):
     player's mech (0x10032ad0 / 0x10032c10; 3D distance; the vector as the caller makes it - effects 0x10045fca, weapons
     0x10043b59, footsteps / gait 0x1000b370, object loops 0x10032cc0 pass camera - position: their pan is mirrored).
     The chem-plant pipe ~41 m ahead (cockpit_sound_rules): its impacts ~centred; with the view glanced right (Keypad 9,
-    +70) they pan hard RIGHT (pan 15 of 127 = +0.77; DOSBox YELLSCN1: LRMs fired straight ahead, glanced right - the
-    explosion L 0.095 R 0.435). The in-game menu's sounds are positional at the zero vector (0x10065f6d / 0x100662a9: yaw
-    45, not halved): YELLSCN1 heading 158 - pan 111 = -0.75 at 0.80 (DOSBox MECGCLX1 L 0.790 R 0.197); glanced right
+    +70) they pan hard RIGHT in the 3D edition (pan 15 of 127 = +0.77). The in-game menu's sounds are positional at
+    the zero vector (0x10065f6d / 0x100662a9: yaw 45, full gain). At heading 158 in YELLSCN1, pan 111 = -0.75 at 0.80. Glanced right
     (yaw 228) about centred. The chase view: a restart's MECTURX2 (0x1001ac01) from the camera behind - halved, started
     the camera's distance / 331 m/s late; footsteps late too"""
     settings = full_effects_cfg()
@@ -7441,7 +8038,7 @@ def cockpit_input_map_uses_game_target_rules(c):
         ('target_friendly', 'f', 'F'), ('advance_nav', 'n', 'N'),
         ('reset_target', 'z', 'Z'),
     )
-    game_map = b'RESET_TARGETTING z\nNEXT_NAVPOINT n\nPREV_TARGET r\nNEXT_TARGET t\nTARGET_NEAREST_ENEMY e\nTARGET_FRIENDLY f\n'
+    game_map = b'RESET_TARGET z\nNEXT_NAVPOINT n\nPREV_TARGET r\nNEXT_TARGET t\nTARGET_NEAREST_ENEMY e\nTARGET_FRIENDLY f\n'
     input_map = ''.join(f'{action} {{\n\t+ keyboard\t{key}\n}}\n'
                         for action, _, key in dict.fromkeys(bindings)).encode('ascii')
     keys = [(22 + i * 0.5, key) for i, (_, key, _) in enumerate(bindings)]
@@ -7453,10 +8050,92 @@ def cockpit_input_map_uses_game_target_rules(c):
                    files={'GAMEKEY.MAP': b'MAIN_MENU Esc\n', 'INPUT.MAP': input_map})
     c(control.at(22.2)['nav'] >= 0 and control.at(22.7)['tgt'] >= 0 and control.at(24.7)['nav'] >= 0,
       'the keyboard replay selects both a unit and a waypoint')
+    c((control.last['tgt'], control.last['nav']) == (0, -1),
+      'RESET_TARGET selects the first unit from a waypoint', str((control.last['tgt'], control.last['nav'])))
     for (action, _, _), (t, _) in zip(bindings, keys):
         expected = tuple(control.at(t + 0.2)[k] for k in ('tgt', 'thing', 'nav'))
         actual = tuple(mapped.at(t + 0.2)[k] for k in ('tgt', 'thing', 'nav'))
         c(actual == expected, f'{action} leaves the same selector state', f'{actual} vs {expected}')
+
+
+@sequence
+def dos_target_control_update_order(c):
+    """Repeated DOS requests coalesce, then the controller handles nav before combat targets."""
+    with open(os.path.join(GTEST, 'GAMEKEY.MAP'), 'rb') as stream:
+        gamekeys = stream.read() + b'\r\nRESET_NAVPOINT p\r\n'
+    groups = ('n n', 'shift+n n', 'n', 'n', 'p', 't t', 'shift+n', 't n', 'r t',
+              't ctrl+t', 'ctrl+t', 'shift+n')
+    times = [10 + i * 0.35 for i in range(len(groups))]
+    run = c.run(secs=times[-1] + 0.35, throttle=0, nostart=True, dos_look=True, dump='/0.05',
+                keys=[(t, key) for t, group in zip(times, groups) for key in group.split()],
+                files={'GAMEKEY.MAP': gamekeys}, env={'MW2_TEST_PASSIVE': 1, 'SDL_AUDIODRIVER': 'none'})
+    expected = [(8, -1), (8, -1), (9, -1), (10, -1), (8, -1), (-1, 0),
+                (10, -1), (-1, 0), (-1, 0), (-1, 0), (-1, -1), (8, -1)]
+    actual = [(run.at(t + 0.15)['nav'], run.at(t + 0.15)['tgt']) for t in times]
+    c(actual == expected, 'Waypoint and target selection follow the DOS controller order', str(actual))
+
+    run = c.run('_arrival', secs=2.2, mission='TNJ1SCN1', throttle=0, twist=0, nostart=True,
+                dos_look=True, keys=[(1.5, 'n'), (1.5, 'n')],
+                env={'MW2_START': '-14997,43824', 'MW2_START_HEADING': '0', 'MW2_SFX_LOG': 1})
+    c((run.last['nav'], run.last['navseen']) == (2, 2), 'Arrival is checked after selecting Nav Alpha once',
+      str((run.last['nav'], run.last['navseen'])))
+
+
+@sequence
+def dos_nav_binding_edges(c):
+    """Pressing a second mapped key advances the selector while its first key stays down."""
+    files = {'GAMEKEY.MAP': b'MAIN_MENU Esc\n',
+             'INPUT.MAP': b'advance_nav {\n+ keyboard N\n}\nadvance_nav {\n+ keyboard Y\n}\n'}
+    times = (0.2, 0.4, 0.64, 1.0)
+    for fps in (240, 600):
+        run = c.run(f'_{fps}', secs=1.05, dos_look=True, nostart=True, throttle=0, files=files,
+                    hold=[(0.25, 0.80, 'n'), (0.51, 0.67, 'y')], dump=','.join(map(str, times)),
+                    env={'MW2_TEST_FPS': fps, 'SDL_AUDIODRIVER': 'none'})
+        navs = [run.at(t)['nav'] for t in times]
+        c(navs == [-1, 8, 9, 9], f'{fps} FPS: each binding advances on its own rising edge', str(navs))
+
+
+@sequence
+def dos_inspection_follows_target_selection(c):
+    """Inspect consumes one request against the target chosen on the same DOS update."""
+    env = {'MW2_TEST_AIM': '0,5000,0', 'MW2_TEST_PASSIVE': 1, 'SDL_AUDIODRIVER': 'none'}
+    files = {'INPUT.MAP': _input_map_plus('inspect_target {\r\n\t+ keyboard\tQuote\r\n}\r\n')}
+    for suffix, fps, keys, hold in (
+            ('_ti', 240, ('t', 'i'), []),
+            ('_it', 600, ('i', 'i', 't'), []),
+            ('_mapped', 240, ('t', 'i'), [(2.05, 2.10, 'quote')])):
+        run = c.run(suffix, secs=2.55, dos_look=True, nostart=True, throttle=0, files=files,
+                    keys=[(2.05, key) for key in keys], hold=hold, dump='/0.05',
+                    env=dict(env, MW2_TEST_FPS=fps))
+        seen = re.findall(r'^INSPECT r=(\d) text=(.*)$', run.out, re.M)
+        c((run.at(1.95)['tgt'], run.last['tgt']) == (-1, 0) and seen == [('1', 'St.Cpt.Haines')],
+          f'{suffix}: one inspection of the newly selected Nova', str(seen))
+
+    run = c.run('_offline', secs=9.5, dos_look=True, throttle=0, keys=[(2, 't'), (2, 'i'), (9, 'i')],
+                dump='/0.1', env=env)
+    seen = re.findall(r'^INSPECT r=(\d)', run.out, re.M)
+    c(run.last['tgt'] == -1 and seen == ['0'],
+      'offline target and Inspect requests expire before the reactor starts', str((run.last['tgt'], seen)))
+
+
+@sequence
+def dos_inspection_nearest_enemy_pass(c):
+    """Nearest Enemy refreshes its candidate before the final DOS inspection pass."""
+    env = {'MW2_TEST_PASSIVE': 1, 'SDL_AUDIODRIVER': 'none'}
+    run = c.run('_nearest', secs=2.6, dos_look=True, nostart=True, throttle=0,
+                keys=[(2.05, 'e'), (2.05, 'i')], env=dict(env, MW2_TEST_AIM='0,5000,0'))
+    seen = re.findall(r'^INSPECT r=(\d) text=(.*)$', run.out, re.M)
+    c(run.last['tgt'] == 0 and seen == [('3', 'St.Cpt.Haines')],
+      'the final pass sees the Nova already inspected by Nearest Enemy', str(seen))
+
+    run = c.run('_friendly', secs=2.6, dos_look=True, nostart=True, throttle=0,
+                mission='MAROSCN1', dump='/0.05',
+                keys=[(1.63, 'e'), (1.63, 'f'), (1.63, 'i'), (1.97, 'e'), (2.22, 'i')],
+                env=dict(env, MW2_TEST_DROP='1.5:6:14000:0:0:0,1.5:0:11000:0:0:0'))
+    seen = re.findall(r'^INSPECT r=(\d) text=(.*)$', run.out, re.M)
+    c(run.at(1.8)['tgt'] == 6 and run.last['tgt'] == 0 and
+      seen == [('1', 'Josel Fetladral'), ('3', 'Nv.Col.Norman')],
+      'the limousine is displayed and the earlier enemy candidate stays inspected', str(seen))
 
 
 @sequence
@@ -7766,11 +8445,14 @@ def dos_fire_cards_face_camera(c):
 
 @sequence
 def dos_fire_cards_red_in_enhancement(c):
-    for mission, start, samples in (
-        ('TEALSCN1', None, ((67, 213), (177, 216), (247, 218), (135, 394))),
-        ('YELLSCN1', '271403,370767', ((302, 159), (372, 192), (293, 228), (293, 249))),
-        ('PLUMSCN1', '17200,23900', ((265, 251), (338, 251), (384, 282), (384, 318))),
-        ('MAROSCN1', None, ((448, 122), (416, 127), (398, 276), (457, 279))),
+    """The DOS outline rasterizer fills the flame edges in red."""
+    # The original rasterizer writes index 8 at these edges and 0 at the adjacent samples.
+    for mission, start, edges, background in (
+        ('TEALSCN1', None, ((67, 213), (177, 216), (247, 218), (135, 395)), ((135, 394),)),
+        ('YELLSCN1', '271403,370767', ((302, 159), (373, 192), (293, 228), (293, 249)), ((372, 192),)),
+        ('PLUMSCN1', '17200,23900', ((265, 251), (338, 250), (385, 282), (385, 318)),
+         ((338, 251), (384, 282), (384, 318))),
+        ('MAROSCN1', None, ((448, 122), (416, 127), (398, 277), (457, 280)), ((398, 276), (457, 279))),
     ):
         env = {'MW2_VISION': '2'}
         if start:
@@ -7778,8 +8460,9 @@ def dos_fire_cards_red_in_enhancement(c):
         run = c.run('_' + mission, secs=0.6, throttle=0, mission=mission, mech=None,
                     nostart=True, dos_look=True, size='640x480', env=env)
         width, _, pixels = ppm(run.shots['final'])
-        colours = [tuple(pixels[3 * (y * width + x):3 * (y * width + x) + 3]) for x, y in samples]
-        c(colours == [(60, 0, 0)] * len(samples), mission + ' flame cards have red enhancement outlines', str(colours))
+        colours = [tuple(pixels[3 * (y * width + x):3 * (y * width + x) + 3]) for x, y in edges + background]
+        expected = [(60, 0, 0)] * len(edges) + [(0, 0, 0)] * len(background)
+        c(colours == expected, mission + ' flame cards match DOS outline coverage', str(colours))
 
 
 
@@ -8161,11 +8844,15 @@ def sable_flame_native_slope_slide(c):
                 env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_WATCH_ACTOR': '1', 'MW2_AI_AIM_TRACE': '1'})
     states = {state['now'] * 182 // 1000: (state['w_x'], state['w_z']) for state in run.states
               if 'w_x' in state and 'w_z' in state}
+    first_impact = {13102: (-42830, 15488), 13121: (-42826, 15451), 13140: (-42842, 15449),
+                    13159: (-42822, 15449), 13178: (-42827, 15444), 13197: (-42973, 15408),
+                    13216: (-42972, 15409), 13368: (-42921, 15422), 13995: (-43226, 15152)}
     slide = {23875: (-25616, 36182), 24768: (-25616, 36195), 26478: (-25616, 36221)}
     exit_path = {26725: (-25781, 36191), 27466: (-26750, 36590)}
     rebound = {29290: (-34251, 35685), 29309: (-34262, 35805), 29461: (-34262, 35789),
                29746: (-35762, 35590)}
-    for expected, message in ((slide, 'the Mad Dog inches along the hill at the DOS coordinates'),
+    for expected, message in ((first_impact, 'the Mad Dog follows the first series of DOS ridge rebounds'),
+                              (slide, 'the Mad Dog inches along the hill at the DOS coordinates'),
                               (exit_path, 'the Mad Dog follows the DOS path off the hill'),
                               (rebound, 'a later diagonal slide and rebound follow the DOS path')):
         actual = {tick: states[tick] for tick in expected}
@@ -9225,6 +9912,31 @@ def radar_zoom_per_mode(c):
 
 
 @sequence
+def dos_radar_queued_mode_and_reset(c):
+    """DOS zoom acts on the visible descriptor until the pending mode takes effect."""
+    with open(os.path.join(GTEST, 'GAMEKEY.MAP'), 'rb') as stream:
+        gamekeys = stream.read() + b'\r\nRADAR_RESET_ZOOM p\r\n'
+    groups = ('f2 x', 'f2 f2', 'f2', 'f3 f3 x', 'x x', 'f2 p', 'x', 'f3 p', 'p', 'f3', 'f3')
+    times = [1.5 + i * 0.5 for i in range(len(groups))]
+    r = c.run(secs=7, throttle=0, nostart=True, dos_look=True, dump='/0.1',
+              keys=[(t, key) for t, group in zip(times, groups) for key in group.split()],
+              files={'GAMEKEY.MAP': gamekeys}, env={'MW2_SFX_LOG': '1'})
+    actual = [tuple(r.at(t + 0.25)[field] for field in ('radar_mode', 'radar_i', 'satmap', 'sat_i')) for t in times]
+    expected = [(2, 2, 0, 0), (0, 2, 0, 0), (1, 1, 0, 0), (1, 0, 1, 0), (1, 0, 1, 2), (1, 0, 1, 0),
+                (1, 0, 1, 1), (1, 0, 0, 0), (1, 2, 0, 0), (1, 2, 1, 0), (1, 2, 0, 0)]
+    c(actual == expected, 'Cockpit and satellite ranges follow the original command order', str(actual))
+    links = re.findall(r'^SFXLOG [\d.]+ snd 232 vol ', r.out, re.M)
+    c(len(links) == 4, 'One cue per committed Satellite View transition', str(len(links)))
+
+    lost = c.run('_loss', secs=5, throttle=0, nostart=True, dos_look=True, dump='/0.1',
+                 keys=[(1.5, 'f3'), (3, 'ctrl+alt+x')], env={'MW2_SFX_LOG': '1', 'MW2_TEST_PASSIVE': '1'})
+    before, after = lost.at(2.5), lost.at(3.6)
+    c(before['satmap'] and after['dead'] and not after['satmap'], 'Losing the player mech closes Satellite View')
+    links = re.findall(r'^SFXLOG [\d.]+ snd 232 vol ', lost.out, re.M)
+    c(len(links) == 2, 'Closing Satellite View on loss plays the link cue', str(len(links)))
+
+
+@sequence
 def external_world_structure(c):
     """A disk BWD supplies both the mesh and the GT hit points."""
     archive = os.path.join(GAME, '3d', 'models.prj')
@@ -9354,6 +10066,24 @@ def external_orbit_controls(c):
         box = (0.45, 0.42, 0.55, 0.58)
         g0, g1 = count_px(r.shots['pit'], grn, box), count_px(shot, grn, box)
         c(g0 > 10 and g1 == 0, 'the reticle only in the cockpit (DAT_1024e674: mode 0)', 'centre green px cockpit %d external %d' % (g0, g1))
+
+
+@sequence
+def dos_external_orbit_short_press(c):
+    """Short taps of the original orbit controls survive between world updates."""
+    for fps in (120, 240, 600):
+        run = c.run('_%d' % fps, secs=2.6, throttle=0, nostart=True, dos_look=True, mission='TNJ1SCN1',
+                    keys=[(0.4, 'c')], hold=[(1.003, 1.022, 'z'), (1.503, 1.558, 'ctrl+up'), (2.003, 2.058, 'kp7')],
+                    dump='/0.01', env={'MW2_TEST_FPS': fps, 'MW2_TEST_PASSIVE': '1', 'SDL_AUDIODRIVER': 'none'})
+        start, close, high, turned = (tuple(float(v) for v in run.at(t)['orb'].split(','))
+                                      for t in (0.8, 1.30, 1.80, 2.30))
+        # The original sink and 0x39248 apply the signed centimetre shift each tick.
+        c(start[0] - close[0] in (3, 5), '%d fps: a 19 ms Z tap moves the orbit in' % fps, str((start, close)))
+        c(high[1] - close[1] in (63, 82, 101), '%d fps: a 55 ms Ctrl+Up tap raises the orbit' % fps, str((close, high)))
+        c(turned[2] in (-0.6, -1.0, -1.4) and turned[:2] == high[:2],
+          '%d fps: a 55 ms keypad 7 tap pans independently of distance and height' % fps, str((high, turned)))
+        c(run.last['camode'] == 1 and run.last['orb'] == run.at(2.30)['orb'],
+          '%d fps: releasing the keys retains the new orbit' % fps)
 
 
 @sequence
@@ -9512,6 +10242,103 @@ def _input_map_plus(extra):
 EYEPOINT_TILT_MAP = ('eyepoint_tilt_plus {\r\n\t+ keyboard\tSemicolon\r\n}\r\n'
                      'eyepoint_tilt_minus {\r\n\t+ keyboard\tQuote\r\n}\r\n'
                      'eyepoint_tilt_reset {\r\n\t+ keyboard\tBackSlash\r\n}\r\n')
+
+
+@sequence
+def dos_external_orbit_mouse_axes(c):
+    """The custom DOS orbit axes supply motion to distance, height, and pan."""
+    files = {'INPUT.MAP': _input_map_plus(''.join(
+        name + ' {\r\n\t+ mouse\tLeft/Right\r\n}\r\n'
+        for name in ('track_distance_delta', 'track_height_delta', 'eyepoint_pan_delta')))}
+    recorded = ' '.join(map(str, range(168, 532, 14)))
+    for label, timing in (('120', {'MW2_TEST_FPS': 120}), ('600', {'MW2_TEST_FPS': 600}),
+                          ('recorded', {'MW2_TEST_FRAME_TICKS': recorded})):
+        run = c.run('_' + label, secs=2.8, throttle=0, nostart=True, dos_look=True, mission='TNJ1SCN1',
+                    files=files, dump='/0.02', keys=[(1.0, 'c')],
+                    env={**timing, 'MW2_TEST_PASSIVE': '1', 'SDL_AUDIODRIVER': 'none',
+                         'MW2_MOUSE': '1.35:128:0,2.35:-128:0'})
+        start, stop, settled = (run.at(t) for t in (1.26, 2.53, 2.74))
+        c(start['camode'] == stop['camode'] == settled['camode'] == 1, label + ' stays in external orbit')
+        before, after = (tuple(map(float, state['orb'].split(','))) for state in (start, stop))
+        distance, height, pan = (b - a for a, b in zip(before, after))
+        if label == 'recorded':
+            c(distance == height and distance in (828, 897, 966) and 16.5 < pan < 19.5,
+              label + ' applies the 900 cm/s and 18 degree/s axis to whole DOS frames', str((distance, height, pan)))
+        else:
+            c(distance == height and 712 <= distance <= 744 and 17.5 <= pan <= 18.5,
+              label + ' applies 4 cm and about 0.099 degrees per input tick', str((distance, height, pan)))
+        c(stop['orb'] == settled['orb'], label + ' stops all three axes when the mouse returns to centre')
+
+
+@sequence
+def dos_external_orbit_pan_reset(c):
+    """Both DOS pan resets clear the mapped input while retaining the orbit."""
+    files = {'INPUT.MAP': _input_map_plus(
+        'eyepoint_pan_delta {\r\n\t+ mouse\tLeft/Right\r\n}\r\n'
+        'track_height_delta {\r\n\t+ mouse\tUp/Down\r\n}\r\n'
+        'eyepoint_pan_reset {\r\n\t+ keyboard\tBackSlash\r\n}\r\n')}
+    recorded = ' '.join(map(str, range(168, 574, 14)))
+    for label, timing in (('120', {'MW2_TEST_FPS': 120}), ('600', {'MW2_TEST_FPS': 600}),
+                          ('recorded', {'MW2_TEST_FRAME_TICKS': recorded})):
+        run = c.run('_' + label, secs=3.06, throttle=0, nostart=True, dos_look=True, mission='TNJ1SCN1',
+                    files=files, dump='/0.01', keys=[(0.95, 'c'), (2.45, 'slash')],
+                    hold=[(1.40, 1.52, 'backslash')],
+                    env={**timing, 'MW2_TEST_PASSIVE': '1', 'SDL_AUDIODRIVER': 'none',
+                         'MW2_MOUSE': '1.025:128:128,2.0:128:0'})
+        first, first_later, resumed, second, second_later = (
+            tuple(map(float, run.at(t)['orb'].split(','))) for t in (1.64, 1.91, 2.30, 2.62, 2.91))
+        c(first[2] > 4 and first[2] == first_later[2] and first_later[1] - first[1] > 140,
+          label + ' recentres only the pan input and keeps the new bearing', str((first, first_later)))
+        c(4 < resumed[2] - first_later[2] < 9,
+          label + ' the next mouse movement starts from the new centre', str((first_later, resumed)))
+        c(second[2] > resumed[2] and second[2] == second_later[2] and second_later[1] - second[1] > 140,
+          label + ' global reset also stops pan while the height axis continues', str((resumed, second, second_later)))
+
+
+@sequence
+def dos_external_orbit_eyepoint_tilt(c):
+    """The optional DOS tilt binding retains brief inputs and uses the native replay cadence."""
+    files = {'INPUT.MAP': _input_map_plus(EYEPOINT_TILT_MAP)}
+    for fps in (120, 240, 600):
+        run = c.run('_%d' % fps, secs=2.7, throttle=0, nostart=True, dos_look=True, mission='TNJ1SCN1',
+                    keys=[(0.4, 'c'), (2.45, 'slash')], dump='/0.01', files=files,
+                    hold=[(1.003, 1.022, 'semicolon'), (1.58, 1.64, 'backslash'), (1.85, 2.21, 'quote')],
+                    env={'MW2_TEST_FPS': fps, 'MW2_TEST_PASSIVE': '1', 'SDL_AUDIODRIVER': 'none'})
+        retained = {s['orbtilt'] for s in run.span(1.17, 1.50)}
+        c(retained in ({0.07}, {0.12}), '%d fps: a 19 ms tilt tap holds three or four native ticks' % fps,
+          str(retained))
+        reset_limit_reset = (run.at(1.75)['orbtilt'], run.at(2.33)['orbtilt'], run.last['orbtilt'])
+        c(reset_limit_reset == (0, -16, 0),
+          '%d fps: the mapped reset, negative limit, and global reset all take effect' % fps, str(reset_limit_reset))
+
+    ticks = ' '.join(map(str, range(168, 490, 14)))
+    run = c.run('_recorded', secs=2.45, throttle=0, nostart=True, dos_look=True, mission='TNJ1SCN1',
+                keys=[(0.94, 'c')], hold=[(0.98, 1.45, 'semicolon'), (1.54, 1.85, 'quote')],
+                dump='/0.01', files=files, env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_TEST_PASSIVE': '1',
+                                                'SDL_AUDIODRIVER': 'none'})
+    observed = {round(s['now'] * 182 / 1000): s['orbtilt'] for s in run.states}
+    native = [0.16, 0.49, 0.98, 1.64, 2.46, 3.45, 3.45, 3.45, 3.28, 2.95, 2.46, 1.80]
+    actual = [observed.get(tick) for tick in range(196, 351, 14)]
+    c(actual == native, 'the recorded tilt follows the DOS increase, release, and reversal', str(actual))
+
+
+@sequence
+def dos_external_orbit_mouse_tilt(c):
+    """The optional DOS tilt axis follows mouse movement and shares priority with the keys."""
+    files = {'INPUT.MAP': _input_map_plus(EYEPOINT_TILT_MAP + 'eyepoint_tilt {\r\n\t+ mouse\tUp/Down\r\n}\r\n')}
+    for fps in (120, 600):
+        run = c.run('_%d' % fps, secs=2.65, throttle=0, nostart=True, dos_look=True, mission='TNJ1SCN1',
+                    keys=[(0.4, 'c'), (2.45, 'slash')], hold=[(1.43, 1.56, 'semicolon'), (1.81, 1.86, 'backslash')],
+                    files=files, dump='/0.01', env={'MW2_TEST_FPS': fps, 'MW2_TEST_PASSIVE': '1',
+                    'MW2_MOUSE': '0.9:128:128,1.17:0:128,1.50:0:-128,2.03:0:64', 'MW2_SINK_TRACE': '1',
+                    'SDL_AUDIODRIVER': 'none'})
+        observed = [run.at(t)['orbtilt'] for t in (0.8, 1.10, 1.37, 1.53, 1.70, 1.96, 2.26, 2.58)]
+        c(observed[:3] == [0, 4, 8], '%d fps: the original absolute-axis conversion' % fps, str(observed))
+        c(observed[3] > 8 and observed[4] == 4,
+          '%d fps: the mouse change takes effect after the held tilt key is released' % fps, str(observed[3:5]))
+        c(observed[5:] == [0, 2, 0], '%d fps: both resets recenter the mapped axis' % fps, str(observed[5:]))
+        c(any(line.startswith('SINK t=1.9') and line.endswith('mouse=128,0') for line in run.out.splitlines()),
+          '%d fps: resetting tilt preserves the unbound horizontal axis' % fps)
 
 
 @sequence
@@ -10725,36 +11552,35 @@ def dos_hud_windows_sweep(c):
     from PIL import Image
     import numpy as np
 
-    def cmp(tag, k, shot, ref, boxes, tol=None):
+    def cmp(tag, k, shot, ref, boxes=None):
         path = shot
         if not c(path and os.path.exists(path), '%s %s picture' % (tag, ref)):
             return
         B = np.array(Image.open(os.path.join(REPO, 'docs', 'reference', 'dos_hud_yell_%s_%s.png' % (tag, ref))).convert('RGB')).astype(np.int32)
         w, h, px = ppm(path)
         A = np.frombuffer(px, dtype=np.uint8, count=w * h * 3).reshape(h, w, 3).astype(np.int32)
+        if boxes is None:
+            bad = int((A != B).any(2).sum())
+            c(bad == 0, '%s %s: the complete frame matches DOSBox' % (tag, ref), '%d pixels differ' % bad)
+            return
         for name, b in boxes.items():
             x0, y0, x1, y1 = (int(round(v * k)) for v in b)
             a, bb = A[y0:y1, x0:x1], B[y0:y1, x0:x1]
             hud = ((a.max(2) - a.min(2)) > 60) | ((bb.max(2) - bb.min(2)) > 60)
             bad = int(((a != bb).any(2) & hud).sum())
-            lim = (tol or {}).get(name, 0)
-            c(hud.sum() > 20 and bad <= lim, '%s %s: the %s as DOSBox' % (tag, ref, name), '%d of %d HUD pixels differ' % (bad, hud.sum()))
+            c(hud.sum() > 20 and bad == 0, '%s %s: the %s as DOSBox' % (tag, ref, name), '%d of %d HUD pixels differ' % (bad, hud.sum()))
 
     for size, tag, k in (('640x480', '640', 0.625), ('1024x768', '1024', 1.0)):
-        r = c.run('_' + tag, secs=12, throttle=0, nostart=True, mech='maddog/mdg00std', size=size, dos_look=True,
-                  keys=[(8.5, 'n'), (10.5, 'e')], shots=[(10.0, 'nav'), (11.8, 'target')])
-        common = {'weapon list': (680, 50, 1000, 160), 'damage outline': (826, 558, 993, 688), 'heat bars': (340, 680, 670, 725),
-                  'throttle bar': (995, 535, 1024, 760), 'kph': (870, 715, 960, 745)}
-        # the radar: the Wolf Dropship's 2 x 2 blip the port still shows at 10 s (it moves; the DOSBox capture's clock is
-        # later) is allowed - the cone and the rest exact (dos_radar_integers)
-        rad = {'radar': (10, 10, 275, 270)}
-        cmp(tag, k, r.shots.get('nav'), 'nav', dict(common, **dict(rad, **{'target viewer, nav': (20, 550, 330, 740)})), {'radar': 4})
-        cmp(tag, k, r.shots.get('target'), 'target', dict(common, **dict(rad, **{'target viewer text': (20, 692, 330, 740)})), {'radar': 4})
+        # Wait for the departing Wolf DropShip to clear the radar as it has in the native frame.
+        r = c.run('_' + tag, secs=12.7, throttle=0, nostart=True, mech='maddog/mdg00std', size=size, dos_look=True,
+                  keys=[(8.5, 'n'), (12.0, 'e')], shots=[(11.5, 'nav'), (12.5, 'target')])
+        cmp(tag, k, r.shots.get('nav'), 'nav')
+        cmp(tag, k, r.shots.get('target'), 'target')
         r = c.run('_thr' + tag, secs=12, nostart=True, mech='maddog/mdg00std', size=size, dos_look=True, keys=[(9.0, '5')], shots=[(11.5, 'v')])
         cmp(tag, k, r.shots.get('v'), 'throttle', {'throttle bar at 5': (995, 535, 1024, 760)})
         r = c.run('_vp' + tag, secs=13, throttle=0, nostart=True, mech='maddog/mdg00std', size=size, dos_look=True, env={'MW2_VOICE_TEXT': '1'},
                   keys=[(8.5, 'l'), (9.5, 'l'), (10.5, 'F7')], shots=[(9.2, 'msg'), (12.0, 'vp')])
-        cmp(tag, k, r.shots.get('vp'), 'rearview', {'rear view frame and label': (826, 558, 993, 600), 'frame bottom': (826, 680, 993, 688)})
+        cmp(tag, k, r.shots.get('vp'), 'rearview')
         cmp(tag, k, r.shots.get('msg'), 'message', {'message text': (0, 12, 400, 34)})   # (both sizes: dos_message_bar_window)
 
 
@@ -12018,7 +12844,13 @@ def dos_opening_ranked_gouraud(c):
     frames = ' '.join(map(str, range(168, tick + 43, 14)))
     cases = (
         # The last triangle in this overlap paints the near-left edge.
-        ('IRENSCN1', '0', ((1, 350, (0, 0, 0)), (2, 350, (4, 4, 8)))),
+        ('IRENSCN1', '0', ((1, 350, (0, 0, 0)), (2, 350, (4, 4, 8)), (245, 247, (40, 28, 28)))),
+        # Vertical Gouraud triangles retain one pixel on each covered row.
+        ('RUSTSCN1', '1', ((193, 256, (20, 32, 44)), (193, 257, (20, 32, 44)))),
+        ('TAUPSCN1', '1', ((476, 243, (8, 52, 77)), (476, 244, (8, 52, 77)))),
+        ('UMBESCN1', '1', ((258, 220, (113, 48, 32)),)),
+        # The foreground face keeps its depth rank even when both faces share a sort key.
+        ('MARYSCN1', '1', ((312, 159, (0, 255, 85)),)),
         # Armor Veil's narrow terrain spans reach the edge of the sky.
         ('PUCESCN1', '1', ((51, 243, (0, 77, 113)), (540, 250, (0, 81, 121)))),
         # The DropShip's two point lights influence the order of terrain faces.
@@ -13153,30 +13985,40 @@ def cold_crescent_terraformer_blast(c):
     # Keep the mission open through the flash and protect the stationary player until relocation.
     keys = [(2 + i / 8, 'ctrl+alt+shift+' + key) for i, key in enumerate('hangaround')]
     keys += [(187.25 + i / 8, 'ctrl+alt+shift+' + key) for i, key in enumerate('blorb')]
-    run = c.run(secs=255, throttle=0, mission='CYANSCN1', dos_look=True, size='320x200', dump='/1',
+    scenario = dict(throttle=0, mission='CYANSCN1', dos_look=True, size='320x200', keys=keys,
+                    files={'MW2DIF.CFG': bytes((0, 1, 1, 1, 1, 1, 0, 0))})
+    env = {'MW2_TEST_FPS': '8', 'MW2_TEST_MISSION_STATE': '1',
+           'MW2_TEST_BLD_KILL': '3:16', 'MW2_TEST_PLACE_PLAYER': '187:-80000:96400'}
+    run = c.run(secs=255, dump='/1', **scenario,
                 shots=[(189, 'before'), (190.25, 'flash'), (191.125, 'middle'), (196, 'cleared'), (252, 'after')],
-                keys=keys, files={'MW2DIF.CFG': bytes((0, 1, 1, 1, 1, 1, 0, 0))},
-                env={'MW2_TEST_FPS': '8', 'MW2_TEST_MISSION_STATE': '1',
-                     'MW2_TEST_BLD_KILL': '3:16', 'MW2_TEST_PLACE_PLAYER': '187:-80000:96400',
-                     'MW2_FX_TRACE': '1', 'MW2_DAMAGE_LOG': '1'})
+                env={**env, 'MW2_FX_TRACE': '1', 'MW2_DAMAGE_LOG': '1'})
     c(run.at(189)['nuke_left'] == 0 and run.at(191)['nuke_left'] > 0,
       'the blast waits for the two script timers after the core is destroyed')
     c(len(re.findall(r'^fx .* type 16 at -310000,0,96400$', run.out, re.M)) == 1,
       'the scripted nuke effect starts once at the Teraformer marker')
     c(run.at(207)['enemies_dead'] > run.at(189)['enemies_dead'] + 1,
       'the expanding blast kills nearby defenders')
-    c(run.at(207)['nuke_r'] == 141000 and run.at(253)['nuke_left'] == 0,
+    c(run.at(207)['nuke_r'] == 141000 and run.at(253)['nuke_left'] <= 0,
       'the blast caps at the model radius times 100 and ends after 60 seconds')
     vulnerable_at = run.msg_time('Invulnerability OFF')
     c(vulnerable_at is not None and vulnerable_at < run.at(189)['now'] and not run.at(253)['dead'] and
       run.at(253)['health'] == run.at(189)['health'] > 0,
       'the player 2.3 km from the blast takes no damage')
-    c(re.search(r'^damage structure Teraformer by none ', run.out, re.M),
-      'the blast damages nearby scenery')
+    after_blast = run.out.split('type 16 at -310000,0,96400', 1)[-1]
+    scenery = set(re.findall(r'^damage structure (Vent|Ramp|Exhaust) by none 1\.000$', after_blast, re.M))
+    c(scenery == {'Vent', 'Ramp', 'Exhaust'},
+      'the blast deals one point per update to nearby destructible scenery', str(sorted(scenery)))
     white = [count_px(run.shots[when], lambda r, g, b: (r >= 125) & (g >= 125) & (b >= 125))
              for when in ('before', 'flash', 'middle', 'cleared', 'after')]
     c(white[1] > 55000 and white[2] > max(white[0], white[3]) + 10000 and abs(white[3] - white[4]) < 3000,
       'the authored white palette fades back on DOS updates, during the longer blast', str(white))
+    wire = c.run('_enhancement', secs=197, **scenario, env={**env, 'MW2_VISION': '2', 'SDL_AUDIODRIVER': 'none'},
+                 shots=[(189, 'before'), (190.25, 'flash'), (191.125, 'middle'), (196, 'cleared')])
+    crop = (60 / 320, 22 / 200, 260 / 320, 54 / 200)
+    wire_white = [count_px(wire.shots.get(when), lambda r, g, b: (r >= 125) & (g >= 125) & (b >= 125), crop)
+                  for when in ('before', 'flash', 'middle', 'cleared')]
+    c(wire_white == [0, 6400, 6400, 0],
+      'the flash recolors the DOS enhancement background and outlines before the palette returns', str(wire_white))
 
 
 @sequence
@@ -13208,26 +14050,106 @@ def cockpit_horizontal_glance_slews(c):
 
 @sequence
 def cockpit_pan_and_tilt_follow_elapsed_time(c):
-    """Keyboard look updates every rendered frame and holds its angle on release."""
+    """Keyboard look advances every rendered frame and settles at its demand after release."""
     angles = []
     for fps in (30, 60, 120):
-        run = c.run('_%d' % fps, secs=2.25, nostart=True, dos_look=True, dump='/0.005',
-                    hold=[(0.5, 0.8, 'ctrl+right'), (1.5, 1.8, 'ctrl+up')],
-                    keys=[(2.1, 'slash')], env={'MW2_TEST_FPS': fps})
+        run = c.run('_%d' % fps, secs=4.7, nostart=True, dos_look=True, mission='TNJ1SCN1',
+                    throttle=0, dump='/0.005', hold=[(0.5, 0.8, 'ctrl+right'), (1.8, 2.1, 'ctrl+up')],
+                    keys=[(3.1, 'slash')], env={'MW2_TEST_FPS': fps, 'MW2_TEST_PASSIVE': '1'})
         def yaw(s):
             return s['cam_yaw'] - s['heading'] - s['twist']
         pan = [yaw(s) for s in run.span(0.60, 0.77)]
-        tilt = [abs(s['campitch']) for s in run.span(1.60, 1.77)]
+        tilt = [abs(s['campitch']) for s in run.span(1.90, 2.07)]
         for axis, samples in (('pan', pan), ('tilt', tilt)):
             c(len(samples) >= 4 and all(a < b for a, b in zip(samples, samples[1:])),
               '%s advances on each rendered frame at %d fps' % (axis, fps), str(samples))
-        angles.append((yaw(run.at(0.95)), abs(run.at(1.95)['campitch'])))
-        c(angles[-1] == (yaw(run.at(1.25)), abs(run.at(2.05)['campitch'])),
-          'released keys hold the camera at %d fps' % fps)
-        c(abs(yaw(run.at(2.2))) < 0.1 and abs(run.at(2.2)['campitch']) < 0.1,
-          'reset recenters the camera at %d fps' % fps)
-    c(all(0 < min(axis) and max(axis) - min(axis) < 6 for axis in zip(*angles)),
+        reached = (yaw(run.at(1.7)), -run.at(3.05)['campitch'])
+        c(reached[0] > yaw(run.at(0.9)) + 10 and reached[1] > -run.at(2.2)['campitch'] + 10,
+          'both servos continue toward the retained demand at %d fps' % fps, str(reached))
+        c(all(57 < a <= limit for a, limit in zip(reached, (70, 60))),
+          'both axes approach the native demands at %d fps' % fps, str(reached))
+        angles.append(reached)
+        c(yaw(run.at(3.23)) > 5 and -run.at(3.23)['campitch'] > 5 and
+          abs(yaw(run.at(4.65))) < 0.1 and abs(run.at(4.65)['campitch']) < 0.1,
+          'reset eases both axes back to center at %d fps' % fps)
+    c(all(max(axis) - min(axis) < 4 for axis in zip(*angles)),
       'hold duration gives similar angles at all three frame rates', str(angles))
+
+
+@sequence
+def dos_cockpit_native_free_look(c):
+    """Compare the DOS keyboard sinks and camera servo at 14 ticks per update."""
+    mission = 'TNJ1SCN1'
+    ticks = ' '.join(map(str, range(168, 850, 14)))
+    run = c.run('_recorded', secs=4, throttle=0, nostart=True, dos_look=True, mission=mission, dump='/0.01',
+                hold=[(0.98, 1.45, 'ctrl+right'), (0.98, 1.45, 'ctrl+up'),
+                      (1.54, 1.85, 'ctrl+left'), (1.54, 1.85, 'ctrl+down'),
+                      (2.05, 3.3, 'ctrl+right'), (2.05, 3.3, 'ctrl+up')],
+                keys=[(3.32, 'c'), (3.62, 'c')],
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_TEST_PASSIVE': '1'})
+    expected = [(0.56, 0.48), (2.02, 1.73), (4.58, 3.93), (8.38, 7.19), (13.50, 11.57), (19.97, 17.12),
+                (23.93, 20.51), (26.35, 22.58), (27.27, 23.37), (26.71, 22.90), (24.70, 21.17), (21.23, 18.20),
+                (19.12, 16.39), (17.82, 15.28), (17.59, 15.08), (18.57, 15.91), (20.84, 17.86), (24.46, 20.96),
+                (29.46, 25.25), (35.87, 30.74), (43.69, 37.45), (52.94, 45.38), (59.57, 51.06), (63.63, 54.54),
+                (66.11, 56.66), (67.62, 57.96), (68.55, 58.75), (69.11, 59.24), (69.46, 59.53), (69.67, 59.72)]
+    angles = [(s['cam_yaw'] - s['heading'] - s['twist'], -s['campitch']) for s in run.span(1, 3.232)]
+    c(len(angles) == len(expected) and all(abs(a - x) <= 0.055 and abs(b - y) <= 0.01
+                                           for (a, b), (x, y) in zip(angles, expected)),
+      'camera matches the original hold, release, reversal, and approach to the stops', str(angles))
+    outside, returned = run.at(3.54), run.at(3.85)
+    c(outside['camode'] == 1 and returned['camode'] == 0 and abs(returned['campitch']) <= 0.01 and
+      abs(returned['cam_yaw'] - returned['heading'] - returned['twist']) <= 0.055,
+      'returning from the external camera resets both look axes')
+
+    live = c.run('_live', secs=4.6, throttle=0, nostart=True, dos_look=True, mission=mission, dump='/0.05',
+                 hold=[(0.5, 1.45, 'ctrl+up'), (2.38, 3.25, 'ctrl+down')], keys=[(2.2, 'slash')],
+                 env={'MW2_TEST_FPS': 120, 'MW2_TEST_PASSIVE': '1'})
+    limits = (live.at(2.1)['campitch'], live.at(4.55)['campitch'])
+    c(abs(limits[0] + 60) < 0.15 and abs(limits[1] - 60) < 0.15,
+      'both live camera limits approach the original 60° demands', str(limits))
+
+
+@sequence
+def dos_cockpit_free_look_short_press(c):
+    """A 19 ms look tap sets the original three- or four-tick camera demand."""
+    for fps in (120, 240):
+        run = c.run('_%d' % fps, secs=2.45, throttle=0, nostart=True, dos_look=True, mission='TNJ1SCN1',
+                    dump='/0.005', hold=[(1.009, 1.028, 'ctrl+right'), (1.009, 1.028, 'ctrl+up')],
+                    env={'MW2_TEST_PASSIVE': '1', 'MW2_TEST_FPS': fps, 'SDL_AUDIODRIVER': 'none'})
+        early, settled = run.at(1.13), run.at(2.4)
+        tilt = -settled['campitch']
+        yaw = settled['cam_yaw'] - settled['heading'] - settled['twist']
+        c((abs(yaw - 0.615) < 0.06 and abs(tilt - 0.527) < 0.015) or
+          (abs(yaw - 1.025) < 0.06 and abs(tilt - 0.879) < 0.015),
+          '%d fps: the camera settles on a native tap demand' % fps, str((yaw, tilt)))
+        c(0.1 < -early['campitch'] < tilt * 0.6, '%d fps: the camera keeps moving after release' % fps,
+          str((early['campitch'], settled['campitch'])))
+
+
+@sequence
+def dos_cockpit_mouse_free_look(c):
+    """Custom DOS mouse look follows the original servo and resets each bound axis independently."""
+    files = {'INPUT.MAP': _input_map_plus(
+        'pilot_pan {\r\n\t+ mouse\tLeft/Right\r\n}\r\n'
+        'pilot_tilt {\r\n\t+ mouse\tUp/Down\r\n}\r\n'
+        'pilot_pan_reset {\r\n\t+ keyboard\tBackSlash\r\n}\r\n')}
+    for fps in (120, 600):
+        run = c.run('_%d' % fps, secs=3.65, throttle=0, nostart=True, dos_look=True, mission='TNJ1SCN1',
+                    files=files, dump='/0.02', hold=[(2.06, 2.12, 'backslash')], keys=[(3.10, 'c'), (3.34, 'c')],
+                    env={'MW2_TEST_FPS': fps, 'MW2_TEST_PASSIVE': '1', 'MW2_MOUSE': '0.62:128:128',
+                         'MW2_SINK_TRACE': '1', 'SDL_AUDIODRIVER': 'none'})
+        first, reset, outside, returned = (run.at(t) for t in (1.90, 3.00, 3.23, 3.55))
+        c(abs(first['cam_yaw'] - 17.5) <= 0.10 and abs(first['campitch'] + 15) <= 0.10,
+          '%d fps: the mouse moves the cockpit to the native pan and tilt angles' % fps,
+          str((first['cam_yaw'], first['campitch'])))
+        c(abs(reset['cam_yaw']) <= 0.25 and abs(reset['campitch'] + 15) <= 0.05,
+          '%d fps: a dedicated pan reset preserves tilt' % fps, str((reset['cam_yaw'], reset['campitch'])))
+        c(any(line.startswith('SINK t=2.8') and line.endswith('mouse=0,128') for line in run.out.splitlines()),
+          '%d fps: the pan reset recenters only the horizontal mouse axis' % fps)
+        c(outside['camode'] == 1 and returned['camode'] == 0 and
+          abs(returned['cam_yaw']) <= 0.05 and abs(returned['campitch']) <= 0.02,
+          '%d fps: returning from orbit recenters the cockpit mouse look' % fps,
+          str((outside['camode'], returned['camode'], returned['cam_yaw'], returned['campitch'])))
 
 
 @sequence
@@ -13633,6 +14555,20 @@ def bronze_anvil_vform_starts_under_deck(c):
 
 
 @sequence
+def bronze_anvil_player_starts_under_deck(c):
+    """The DOS player probes for ground after the first vertical move."""
+    for start, floor in ((244, 0), (1000, 1792)):
+        run = c.run(f'_{start}', secs=1.1, mission='BRONSCN1', dos_look=True,
+                    mech='maddog/mdg00std', throttle=0, twist=0, dump='/0.001',
+                    env={'SDL_AUDIODRIVER': 'none', 'MW2_START': f'-92799,-26411,{start}',
+                         'MW2_TEST_FRAME_TICKS': '168 182 196 210'})
+        first = run.states[0] if run.states else {}
+        landed = first.get('y'), first.get('gnd')
+        c(run.rc == 0 and landed == (floor, floor),
+          f'a first fall from {start} cm settles at {floor} cm', str(landed))
+
+
+@sequence
 def bronze_anvil_native_flight(c):
     """The player stays at spawn and both gunships follow the recorded DOS opening route."""
     check_dos_aircraft_replay(c, 'bron_dos_flight.txt', 'BRONSCN1', ((4, 1, 2), (5, 3, 6)),
@@ -13970,13 +14906,13 @@ def bronze_anvil_native_player_wreck(c):
 @sequence
 def umber_wall_native_takeoff(c):
     """A landing before the player's startup roll shifts both aircraft's timers in stock DOS."""
-    check_dos_aircraft_replay(c, 'umber_dos_flight.txt', 'UMBESCN1', ((5, 1, 5), (6, 3, 1)), audio_driver='none')
+    check_dos_aircraft_replay(c, 'umber_dos_flight.txt', 'UMBESCN1', ((5, 1, 0), (6, 3, 0)), audio_driver='none')
 
 
 @sequence
 def umber_wall_native_attack_route(c):
     """The two gunships switch from the waypoint to the hangar attack in the native order."""
-    check_dos_aircraft_replay(c, 'umber_dos_attack.txt', 'UMBESCN1', ((5, 1, 7), (6, 3, 165)), audio_driver='none')
+    check_dos_aircraft_replay(c, 'umber_dos_attack.txt', 'UMBESCN1', ((5, 1, 0), (6, 3, 0)), audio_driver='none')
 
 
 @sequence
@@ -14057,6 +14993,10 @@ def cold_crescent_native_order_dependencies(c):
       'the third star receives its attack order one update after the others', str(orders))
 
 
+# The DOS Golden Spade captures used normal difficulty with invulnerability off.
+GOLDEN_SPADE_COMBAT_OPTIONS = {'MW2DIF.CFG': bytes((0, 0, 1, 1, 1, 1, 0, 0))}
+
+
 @sequence
 def golden_spade_native_irregular_steering(c):
     """Movement uses the keyboard ramp from the preceding DOS update."""
@@ -14065,6 +15005,7 @@ def golden_spade_native_irregular_steering(c):
                 mech='maddog/mdg00std', size='640x480', dump='/0.001',
                 keys=[(1765 / 182, '0'), (1882 / 182, 'a'), (3088.5 / 182, 't')],
                 hold=[(3265 / 182, 3749.5 / 182, 'space'), (3912.5 / 182, 4161.5 / 182, 'left')],
+                files=GOLDEN_SPADE_COMBAT_OPTIONS,
                 env={'SDL_AUDIODRIVER': 'none', 'MW2_TEST_FRAME_TICKS': ' '.join(map(str, ticks))})
     expected = {3938: (20377, -83199, -64.8), 3946: (20318, -83172, -65.1),
                 3965: (20181, -83108, -67.6), 3993: (19981, -83019, -73.1),
@@ -14084,6 +15025,7 @@ def golden_spade_native_footstep_range(c):
                 keys=[(1757 / 182, '0'), (1883 / 182, 'a'), (3017 / 182, 't'), (4200.5 / 182, '5')],
                 hold=[(3193.5 / 182, 3687.5 / 182, 'space'), (3858.5 / 182, 4105.5 / 182, 'left'),
                       (4561.5 / 182, 5074.5 / 182, 'space')],
+                files=GOLDEN_SPADE_COMBAT_OPTIONS,
                 env={'SDL_AUDIODRIVER': 'none', 'MW2_TEST_FRAME_TICKS': ' '.join(map(str, ticks))})
     expected = {10005: (7703, -98188, 0), 10537: (6751, -99364, 0), 10765: (6343, -99868, 0),
                 10993: (6105, -100162, 1)}
@@ -14115,7 +15057,7 @@ def golden_spade_native_chunk_spawns(c):
     with open(os.path.join(HERE, 'gold_dos_chunk_ticks.txt')) as capture:
         ticks = capture.read()
     run = c.run(secs=3572 / 182 + 0.01, throttle=0, twist=0, mission='GOLDSCN1', dos_look=True,
-                mech='maddog/mdg00std', dump='/0.001',
+                mech='maddog/mdg00std', dump='/0.001', files=GOLDEN_SPADE_COMBAT_OPTIONS,
                 env={'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'none',
                      'MW2_DEBRIS_TRACE': '2', 'MW2_WATCH_ACTOR': '1'})
     spawned = [(int(tick), int(body)) for tick, body in re.findall(r'^chunk (\d+) body (\d+)$', run.out, re.M)]
@@ -14135,7 +15077,7 @@ def golden_spade_native_ai_missile_volley(c):
     ticks = ' '.join(map(str, range(168, end + 1, 14)))
     run = c.run(secs=end / 182 + 0.01, throttle=0, twist=0, mission='GOLDSCN1', dos_look=True,
                 mech='maddog/mdg00std', size='640x480',
-                files={'MW2DIF.CFG': bytes((0, 0, 1, 1, 1, 1, 0, 0))},
+                files=GOLDEN_SPADE_COMBAT_OPTIONS,
                 env={'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'none', 'MW2_MISSILE_TRACE': '1'})
     warnings = re.findall(r'^mwarn ai (\d+) unit 0 weapon 2 target (-?\d+)$', run.out, re.M)
     c(warnings == [('2282', '-1')], 'the first LRM volley warns the player on the original updated tick', str(warnings))
@@ -14159,7 +15101,7 @@ def golden_spade_native_starmate_missile_lock(c):
     ticks = ' '.join(map(str, range(168, end + 1, 14)))
     run = c.run(secs=end / 182 + 0.01, throttle=-9, twist=0, mission='GOLDSCN1', dos_look=True,
                 mech=None, size='640x480', keys=[(1757 / 182, '5')],
-                files={'USERSTAR.BWD': star, 'MW2DIF.CFG': bytes((0, 0, 1, 1, 1, 1, 0, 0))},
+                files={**GOLDEN_SPADE_COMBAT_OPTIONS, 'USERSTAR.BWD': star},
                 env={'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'none', 'MW2_MISSILE_TRACE': '1'})
     warnings = re.findall(r'^mwarn ai (\d+) unit 1 weapon 2 target (-?\d+)$', run.out, re.M)
     c(warnings == [('2254', '0'), ('2436', '0')], 'both warnings use the original starmate and tick', str(warnings))
@@ -14173,7 +15115,7 @@ def golden_spade_native_starmate_missile_lock(c):
     run = c.run('_retaliation', secs=end / 182 + 0.01, throttle=-9, twist=-999,
                 mission='GOLDSCN1', dos_look=True, mech=None, size='640x480', keys=[(1757 / 182, '5')],
                 hold=[(1673 / 182, 1897 / 182, 'comma'), (2247 / 182, 2281 / 182, 'space')],
-                files={'USERSTAR.BWD': star, 'MW2DIF.CFG': bytes((0, 0, 1, 1, 1, 1, 0, 0))},
+                files={**GOLDEN_SPADE_COMBAT_OPTIONS, 'USERSTAR.BWD': star},
                 env={'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'none', 'MW2_MISSILE_TRACE': '1'})
     c('player hits Falcon Warhawk (GOLDENS1)' in run.out, 'the player provokes the Warhawk with live fire')
     warnings = [tuple(map(int, row)) for row in
@@ -14195,7 +15137,7 @@ def golden_spade_native_torso_pitch(c):
     run = c.run(secs=end / 182 + 0.01, throttle=-9, twist=0, mission='GOLDSCN1',
                 dos_look=True, mech='maddog/mdg00std', size='640x480',
                 hold=[(1673 / 182, end / 182, 'up')],
-                files={'MW2DIF.CFG': bytes((0, 0, 1, 1, 1, 1, 0, 0))},
+                files=GOLDEN_SPADE_COMBAT_OPTIONS,
                 env={'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'none', 'MW2_SINK_TRACE': '1'})
     # The native trace reports 16.16 degrees, positive down, at the end of the update.
     expected = {
@@ -14216,7 +15158,7 @@ def golden_spade_native_ppc_impact(c):
     with open(os.path.join(HERE, 'gold_dos_ppc_ticks.txt')) as capture:
         ticks = capture.read()
     run = c.run(secs=4639 / 182 + 0.01, throttle=0, twist=0, mission='GOLDSCN1', dos_look=True,
-                mech='maddog/mdg00std', dump='/0.001',
+                mech='maddog/mdg00std', dump='/0.001', files=GOLDEN_SPADE_COMBAT_OPTIONS,
                 env={'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'none',
                      'MW2_AI_AIM_TRACE': '1', 'MW2_DEBRIS_TRACE': '2'})
     impact = re.search(r'^plhit 15\.13 from 0 w 21 group 3 right (-?\d+) up (-?\d+) fwd (-?\d+)', run.out, re.M)
@@ -14247,7 +15189,7 @@ def golden_spade_native_pulse_repeat(c):
     with open(os.path.join(HERE, 'gold_dos_ppc_ticks.txt')) as capture:
         ticks = capture.read()
     run = c.run(secs=5071 / 182 + 0.01, throttle=0, twist=0, mission='GOLDSCN1', dos_look=True,
-                mech='maddog/mdg00std',
+                mech='maddog/mdg00std', files=GOLDEN_SPADE_COMBAT_OPTIONS,
                 env={'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'none', 'MW2_AI_AIM_TRACE': '1'})
     pulses = [t for t in re.findall(r'^aiaim (\d+\.\d+) actor 0 w 27 ', run.out, re.M)
               if 27.4 <= float(t) <= 27.9]
@@ -14260,7 +15202,7 @@ def golden_spade_native_wreck_update(c):
     with open(os.path.join(HERE, 'gold_dos_ppc_ticks.txt')) as capture:
         ticks = capture.read()
     run = c.run(secs=6104 / 182 + 0.01, throttle=0, twist=0, mission='GOLDSCN1', dos_look=True,
-                mech='maddog/mdg00std', size='640x480', dump='/0.001',
+                mech='maddog/mdg00std', size='640x480', dump='/0.001', files=GOLDEN_SPADE_COMBAT_OPTIONS,
                 env={'MW2_TEST_FRAME_TICKS': ticks, 'SDL_AUDIODRIVER': 'none',
                      'MW2_WATCH_ACTOR': '1', 'MW2_FX_TRACE': '1', 'MW2_DEBRIS_TRACE': '2'})
     samples = {state['now'] * 182 // 1000: state for state in run.states}
@@ -14558,8 +15500,8 @@ def taupe_native_jet_sound_origin(c):
                 mech='maddog/mdg00std', size='640x480', dump='/0.001',
                 env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, ticks)), 'MW2_SFX_LOG': '1',
                      'MW2_SFX_SIMCLOCK': '1', 'MW2_WATCH_ACTOR': '5'})
-    first = re.findall(r'^SFXLOG (59\.\d+) snd 223 vol [\d.]+ delay ([\d.]+) pan ([\d.]+)', run.out, re.M)
-    c(first[:2] == [('59.572', '1.500', '0.30'), ('59.687', '1.500', '0.30')],
+    first = re.findall(r'^SFXLOG (59\.\d+) snd 223 vol [\d.]+ delay ([\d.]+) pan (-[\d.]+)', run.out, re.M)
+    c(first[:2] == [('59.572', '1.500', '-0.30'), ('59.687', '1.500', '-0.30')],
       'the first audible jet cues use the recorded nozzle position', str(first[:2]))
 
     expected = {11696: (-34653, 69), 11710: (-34652, 68), 12907: (-26429, 3904)}
@@ -14594,9 +15536,9 @@ def nova_native_player_jet_cadence(c):
                 mech='nova/nva00std', size='640x480', dump='/0.001', hold=[(1869 / 182, 2093 / 182, 'j')],
                 files=full_effects_cfg(),
                 env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, ticks)), 'MW2_SFX_LOG': '1'})
-    cues = re.findall(r'^SFXLOG ([\d.]+) snd 223 vol 0\.40 pan -[\d.]+$', run.out, re.M)
+    cues = re.findall(r'^SFXLOG ([\d.]+) snd 223 vol 0\.40 pan [\d.]+$', run.out, re.M)
     c(len(cues) == 16 and cues[:2] == ['10.308', '10.385'] and cues[-1:] == ['11.462'],
-      'all 16 updates request the cockpit jet cue from the left nozzle', str(cues))
+      'all 16 updates request the cockpit jet cue from the recorded nozzle', str(cues))
     expected = {1876: 0, 1890: 6, 1904: 25, 2100: 843, 2240: 1282, 2800: 0}
     actual = {tick: state['y'] for state in run.states if (tick := state['now'] * 182 // 1000) in expected}
     c(actual == expected, 'the rise, coast and landing match the original height checkpoints', str(actual))
@@ -14642,7 +15584,7 @@ def golden_spade_native_lethal_impact(c):
     """A lethal missile retains the DOS player-torso impact flags."""
     ticks = dos_irregular_frames(6150)
     run = c.run(secs=ticks[-1] / 182, throttle=0, twist=0, mission='GOLDSCN1', dos_look=True,
-                mech='maddog/mdg00std', size='640x480', dump='/0.01',
+                mech='maddog/mdg00std', size='640x480', dump='/0.01', files=GOLDEN_SPADE_COMBAT_OPTIONS,
                 env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, ticks)), 'MW2_FX_TRACE': '1', 'SDL_AUDIODRIVER': 'none'})
     impacts = re.findall(r'^plfx 33\.57 group \d+ type (\d+)$', run.out, re.M)
     c(run.last['dead'] == 1 and impacts == ['16', '16', '17'],
@@ -14793,7 +15735,9 @@ def firemoth_native_masc_drive(c):
     ticks = [*range(168, 3109, 14), *range(3127, 5199, 19)]
     run = c.run(secs=5198 / 182 + 0.01, twist=0, mission='YELLSCN1', dos_look=True,
                 mech='firemoth/frm00std', size='640x480', dump='/0.001',
-                keys=[(9.66, '0'), (10.36, 'v')],
+                # Poll the request on tick 1890 so the gait samples it on 1904
+                # and the first boosted move is the recorded one on 1918.
+                keys=[(9.66, '0'), (1869 / 182, 'v')],
                 env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, ticks)), 'MW2_SFX_LOG': '1'})
     expected = {
         1904: (360418, 0, 346293),
@@ -14804,23 +15748,26 @@ def firemoth_native_masc_drive(c):
     positions = {round(state['now'] * 182 / 1000): (state['x'], state['y'], state['z']) for state in run.states}
     actual = {tick: positions.get(tick) for tick in expected}
     c(actual == expected, 'the Firemoth reaches the recorded positions at engagement and landing', str(actual))
+    c(re.search(r'^SFXSTART tick 1890 snd 203 ', run.out, re.M) is not None,
+      'the post-draw controller applies MASC one update before the gait sample')
     loops = re.findall(r'^LOOPLOG (\d+\.\d+) task \d+ jettaxi run \d+ vol (\d+) rate (\d+)$', run.out, re.M)
     c(loops[-2:] == [('9.154', '9', '11907'), ('9.231', '3', '10143')],
       'the dropship loop stays in range through the last original update', str(loops[-2:]))
 
 
 @sequence
-def firemoth_dos_masc_can_malfunction(c):
-    run = c.run(secs=65, twist=0, mission='YELLSCN1', dos_look=True, mech='firemoth/frm00std',
-                size='320x200', dump='/0.5', keys=[(9.66, '0'), (10.36, 'v')],
+def firemoth_dos_masc_uses_the_shared_table(c):
+    """The DOS mission seed never rolls a MASC malfunction."""
+    run = c.run(secs=64, twist=0, mission='YELLSCN1', dos_look=True, mech='firemoth/frm00std',
+                size='320x200', dump='/0.5', keys=[(9.66, '0'), (10.36, 'v'), (58, 'v')],
                 env={'MW2_SFX_LOG': '1', 'MW2_SFX_SIMCLOCK': '1'})
     failure = run.msg_time('MASC malfunction')
-    if c(failure is not None and 48000 <= failure <= 65000, 'sustained MASC use can fail', str(failure)):
-        prior = run.before(failure / 1000)
-        later = run.at(failure / 1000 + 3)
-        c(later['kmh'] < prior['kmh'] - 15 and later['throttle'] > 0.95,
-          'failure drops the speed boost while the throttle stays up', str((prior['kmh'], later['kmh'])))
-    c(re.search(r'^SFXLOG .* snd 201 ', run.out, re.M) is not None, 'the failure plays its sound')
+    c(failure is None, 'sustained stock DOS MASC use does not trigger a malfunction', str(failure))
+    cues = re.findall(r'^SFXLOG .* snd (201|202|203) ', run.out, re.M)
+    c(cues == ['203', '202'], 'the only MASC sounds are the two commanded changes', str(cues))
+    boosted, normal = run.at(57.5)['kmh'], run.at(62)['kmh']
+    c(boosted > normal + 14 and run.last['throttle'] > 0.95,
+      'the Firemoth keeps the boost until the player switches it off', str((boosted, normal)))
 
 
 @sequence

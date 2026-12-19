@@ -944,7 +944,7 @@ static int shell_speech(int index, int vol)
     const shell_snd *z = g_sfx ? shell_sound_load(index) : NULL;
     if (!z) return -1;
     sfx_stop_pcm(g_sfx, z->pcm);
-    return sfx_play_pcm_voice(g_sfx, z->pcm, z->len, z->rate, (float)vol / 127.0f);
+    return sfx_play_pcm_voice(g_sfx, z->pcm, z->len, z->rate, (float)vol / 127.0f, 0);
 }
 static void shell_sound_stop(int index) { if (index > 0 && index <= 160 && g_sfx && g_snd[index - 1].pcm) sfx_stop_pcm(g_sfx, g_snd[index - 1].pcm); }
 static shell_snd *g_amb;

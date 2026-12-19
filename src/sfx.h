@@ -8,6 +8,7 @@
 #ifndef MW2_SFX_H
 #define MW2_SFX_H
 
+#include <stdint.h>
 #include "prj.h"
 
 typedef struct sfx_s sfx;
@@ -16,15 +17,16 @@ typedef struct sfx_s sfx;
 sfx *sfx_create(prj_archive *a, int dos);
 void sfx_destroy(sfx *s);
 /* Play SNDS record index (1-based PRJ index) at the requested engine level.
- * Pan ranges from -1 (left) to 1 (right). The DOS mixer clamps after
- * scaling by the Effects slider, including requests above level 127. */
+ * Pan ranges from -1 (left) to 1 (right). The DOS mixer scales the level by
+ * the Effects slider before clamping to 127, then queues the world feed. */
 void sfx_play(sfx *s, int index, int level, float pan);
-/* an engine pan (0..127, 0x40 centre) as the port's pan (-1 left .. 1 right: the far side scaled by 1 - |pan|):
- * pan < 0x40 turns the left channel down (DOSBox: 0x2f right of centre), > 0x40 the right (0x4f: R 0.75) */
-static inline float sfx_pan(int p)
+/* Convert engine pan to the mixer's -1 (left) to 1 (right) range.
+ * In the DOS Sound Blaster output, lower values favour the left channel. */
+static inline float sfx_pan(int p, int dos)
 {
-    float l = p >= 63 ? 1.0f : (float)(2 * p) / 128.0f, r = 127 - p >= 63 ? 1.0f : (float)(2 * (127 - p)) / 128.0f;
-    return l < 1.0f ? 1.0f - l : r < 1.0f ? r - 1.0f : 0.0f;
+    const float rising = p >= 63 ? 1.0f : (float)p / 64.0f;
+    const float falling = 127 - p >= 63 ? 1.0f : (float)(127 - p) / 64.0f;
+    return dos ? rising - falling : falling - rising;
 }
 /* The EFFECTS and VOICE sliders (MW2SND.CFG +4 / +8, 16.16): every sound scaled by effects, voice lines (sfx_play_voice)
  * by voice instead. */
@@ -43,13 +45,16 @@ void sfx_play_at_h(sfx *s, int index, float dx, float dz, float listener_yaw, in
 /* the engine's positional sound (0x10032bf0 -> 0x10032ad0): (dx, dy, dz) is the vector the CALLER passes, relative to
  * the camera (PTR_DAT_1024e1cc +0 / +4 / +8, yaw +0xc) - most callers pass position - camera, but footsteps / gait
  * (0x1000b370), weapons (0x10043b59), effects (0x10045fca) and object loops (0x10032cc0) pass camera - position, so
- * their pan is mirrored (DOSBox: an LRM explosion straight ahead with the view glanced right is heard on the right).
+ * these callers reverse the vector before it reaches the pan calculation.
  * Volume and delay by the 3D distance */
 void sfx_play_at3(sfx *s, int index, float dx, float dy, float dz, float listener_yaw, int half);
 void sfx_play_positional(sfx *s, int index, int volume_percent, int pan, double delay);
-/* DOS one-shots reserve a channel immediately and wait for the simulation tick. */
-void sfx_play_dos_positional(sfx *s, int index, int volume_percent, int pan, int tick, int delay);
-void sfx_dos_update(sfx *s, int tick);
+/* DOS positional samples reserve a channel, then use the camera angle on the buffer feed.
+ * input_clock selects live control ticks in place of the world updates. */
+void sfx_play_dos_positional(sfx *s, int index, int volume_percent,
+                             int32_t bearing, int32_t listener, int tick, int delay, int input_clock);
+/* A clock set to -1 skips feeding its sounds on the current pass. */
+void sfx_dos_update(sfx *s, int world_tick, int input_tick, int32_t listener);
 /* the engine's positional pan (0x10032c10) for that vector: 15..111, and as the port's pan */
 int   sfx_pos_pan_engine(float dx, float dz, float listener_yaw);
 float sfx_pos_pan(float dx, float dz, float listener_yaw);
@@ -57,7 +62,8 @@ float sfx_pos_pan(float dx, float dz, float listener_yaw);
  * loop = 1 repeats until sfx_stop_loops. Returns 0 on success. */
 int  sfx_play_pcm(sfx *s, const unsigned char *pcm, int len, int rate, float volume, int loop);
 void sfx_stop_loops(sfx *s);
-/* the in-game menu's pause (engine 0x10031f30 / 0x10031f50): one-shot effects end, voice, loops and music hold */
+/* Pause speech and music and end one-shot effects. DOS also ends scenery
+ * loops at their handles while the Sound Blaster finishes buffered output. */
 void sfx_pause(sfx *s, int on);
 /* 1 while a voice is playing sound `index` */
 int  sfx_playing(sfx *s, int index);
@@ -65,10 +71,12 @@ int  sfx_playing(sfx *s, int index);
 int  sfx_voice_busy(sfx *s);
 /* stop the voice-channel sound `index` (the end sequence's flush cutting a message line, 0x10031640) */
 void sfx_stop_voice(sfx *s, int index);
-/* decode an SFLX sound (a SNDS record or a disc .SFL file) to unsigned 8-bit at 11025 Hz; free(*out). Bytes, or -1 */
-int  sfx_decode_sflx(const unsigned char *rec, size_t len, unsigned char **out);
-/* Play caller-owned 8-bit PCM on the voice channel at rate Hz. Returns 0 if queued, -1 if silent or unavailable. */
-int sfx_play_pcm_voice(sfx *s, const unsigned char *pcm, int len, int rate, float volume);
+/* Decode SFLX to caller-freed unsigned 8-bit PCM at 11025 Hz. Returns bytes or -1.
+ * If requested, dos_chunk receives the number of samples per DOS feed. */
+int sfx_decode_sflx(const unsigned char *rec, size_t len, unsigned char **out, int *dos_chunk);
+/* Play caller-owned 8-bit PCM on the voice channel at rate Hz. Pass the decoded chunk size
+ * for DOS SFLX speech, or zero for direct PCM. Returns 0 if queued, -1 if silent or unavailable. */
+int sfx_play_pcm_voice(sfx *s, const unsigned char *pcm, int len, int rate, float volume, int dos_chunk);
 /* stop every voice playing this buffer (sfx_play_pcm) */
 void sfx_stop_pcm(sfx *s, const unsigned char *pcm);
 int sfx_pcm_playing(sfx *s, const unsigned char *pcm);

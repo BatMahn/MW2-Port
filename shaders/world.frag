@@ -71,8 +71,9 @@ vec3 dos_colour(float idx) { return texelFetch(u_dos_tab, ivec2(int(clamp(idx, 0
 // DAT_00097024, else the flat fill 0x59180). The vertices: projected to whole pixels about the window's centre,
 // ((p << s) / z + 2) >> 2 (0x3dfb7: quarter pixels, rounded), the shade c (16.16) = ramp x 16 + i (L + 1) / 16
 // (0x3bd22; a < 48 as it is). MW2.EXE 0x59e77 then fills row by row from the top vertex (the last of the least y,
-// 0x59f58) down two chains, one backward and one forward through the vertex list (0x59f9f / 0x5a03a, the first
-// edges of no height skipped; later ones count 1 row, 0x5a61d), each edge starting at its upper vertex's x << 16 +
+// 0x59f58) down two chains, one backward and one forward through the vertex list (0x59f9f / 0x5a03a, skipping
+// initial horizontal edges and edges above the viewport; later horizontal edges count 1 row, 0x5a61d).
+// Each edge starts at its upper vertex's x << 16 +
 // 0x8000 and c + 0x8000 (0x5a01f / 0x5a0b7, 0x5a662) and stepping dx / dy, dc / dy per row (16.16, truncated; the
 // last row steps on without switching, 0x5a33f). A row's span runs from the smaller chain's x >> 16 to the
 // larger's (0x5a1d5), stepped per PIXEL PAIR: s = (cR - cL) / max(w >> 1, 1), w its last pixel - its first
@@ -102,12 +103,15 @@ int dos_gnext(int vertex, int count, int dir) {
   int next = vertex + dir;
   return next < 0 ? count - 1 : next == count ? 0 : next;
 }
+bool dos_skip_top_edge(int a, int b) {
+  return a == b || (a < 0 && b <= 0);
+}
 // one chain (dir -1: backward, the first, 0x5a5eb; + 1 forward, 0x5a689) at DOS row y: (x, c) in 16.16
 ivec2 dos_gchain(ivec2 V[20], int C[20], int m, int top, int dir, int y, int ybot) {
-  int a = top, b = dos_gnext(a, m, dir), r0 = V[top].y;
-  for (int g = 0; g < 20 && V[b].y == V[a].y && b != top; g++) { a = b; b = dos_gnext(a, m, dir); }
-  int cnt = V[b].y - V[a].y, yq = y == ybot && y > r0 ? y - 1 : y;
-  for (int g = 0; g < 20 && yq >= r0 + cnt && b != top; g++) { r0 += cnt; a = b; b = dos_gnext(a, m, dir); cnt = V[b].y - V[a].y; if (cnt == 0) cnt = 1; }
+  int a = top, b = dos_gnext(a, m, dir);
+  for (int g = 0; g < 20 && b != top && dos_skip_top_edge(V[a].y, V[b].y); g++) { a = b; b = dos_gnext(a, m, dir); }
+  int r0 = V[a].y, cnt = V[b].y - V[a].y, yq = y == ybot && y > V[top].y ? y - 1 : y;
+  for (int g = 0; g < 20 && yq >= r0 && yq >= r0 + cnt && b != top; g++) { r0 += cnt; a = b; b = dos_gnext(a, m, dir); cnt = V[b].y - V[a].y; if (cnt == 0) cnt = 1; }
   if (cnt == 0) cnt = 1;
   uint t = uint(y - r0);
   return ivec2(int(uint(V[a].x * 65536 + 0x8000) + t * uint(dos_idiv((V[b].x - V[a].x) * 65536, cnt))),
@@ -120,27 +124,24 @@ ivec2 dos_flat_corner(int i) {
 }
 
 int dos_flat_chain(int count, int top, int dir, int row, int bottom) {
-  int a = top, b = dos_gnext(a, count, dir);
-  ivec2 p = dos_flat_corner(a), q = dos_flat_corner(b);
-  int edge_row = p.y;
-  for (int i = 0; i < count && b != top && q.y == p.y; i++) {
+  int b = dos_gnext(top, count, dir);
+  ivec2 p = dos_flat_corner(top), q = dos_flat_corner(b);
+  for (int i = 0; i < count && b != top && dos_skip_top_edge(p.y, q.y); i++) {
     p = q;
     b = dos_gnext(b, count, dir);
     q = dos_flat_corner(b);
   }
-  // As in the DOS scan converter, only the initial horizontal edges are
-  // skipped. A horizontal join farther down advances the chain by one row.
-  int rows = q.y == p.y ? 1 : q.y - p.y;
+  int start = p.y, rows = max(1, q.y - p.y);
   int next_row = row == bottom ? row - 1 : row;
-  for (int i = 0; i < count && b != top && next_row >= edge_row + rows; i++) {
-    edge_row += rows;
+  for (int i = 0; i < count && b != top && next_row >= start + rows; i++) {
+    start += rows;
     p = q;
     b = dos_gnext(b, count, dir);
     q = dos_flat_corner(b);
-    rows = q.y == p.y ? 1 : q.y - p.y;
+    rows = max(1, q.y - p.y);
   }
   int step = (q.x - p.x) * 65536 / rows;
-  return int(uint(p.x * 65536 + 0x8000) + uint(row - edge_row) * uint(step)) >> 16;
+  return int(uint(p.x * 65536 + 0x8000) + uint(row - start) * uint(step)) >> 16;
 }
 
 bool dos_flat_covered() {
@@ -149,6 +150,7 @@ bool dos_flat_covered() {
   ivec2 pixel = ivec2(floor(glFragCoord.xy)) - ivec2(u_vpo);
   int row = int(u_vp.y) - 1 - pixel.y;
   if (first_row == last_row || row < first_row || row > last_row) return false;
+  last_row = min(last_row, int(u_vp.y) - 1);
   int left = dos_flat_chain(count, top, -1, row, last_row);
   int right = dos_flat_chain(count, top, 1, row, last_row);
   return pixel.x >= min(left, right) && pixel.x <= max(left, right);
@@ -252,7 +254,8 @@ vec3 dos_palette_spans(float lev, float flat_index) {
       if (u_dos == 1 && u_dos_smooth == 0 && (exact_pit || u_dos_near > 0) && ybot == ytop) discard;
       int y0 = int(u_vp.y) - 1 - (int(py) - int(u_vpo.y)), y = clamp(y0, ytop, ybot);   // the DOS row (y down)
       if (!nclip && y0 != y) discard;   // not near-clipped: the DOS span's rows only (see the vertex shader)
-      ivec2 e1 = dos_gchain(V, CF, m, top, -1, y, ybot), e2 = dos_gchain(V, CF, m, top, 1, y, ybot);
+      int last_row = min(ybot, int(u_vp.y) - 1);
+      ivec2 e1 = dos_gchain(V, CF, m, top, -1, y, last_row), e2 = dos_gchain(V, CF, m, top, 1, y, last_row);
       if (e2.x <= e1.x) { ivec2 t2 = e1; e1 = e2; e2 = t2; }   // 0x5a1d5
       int x0 = e1.x >> 16, w = (e2.x >> 16) - x0;
       int st = w != 0 ? dos_idiv(e2.y - e1.y, max(w >> 1, 1)) : 0;
@@ -287,8 +290,14 @@ void main() {
     if ((v_emask & 4) != 0) d = min(d, v_bary.z / max(w.z, 1e-6));
     // hidden lines removed: a polygon's inside is drawn black (it hides what is behind it, as DOS); edges in the
     // layer's colour, an active building's (flag 8) in the mechs' blue
-    if (d > 1.0) { o_color = vec4(0.0, 0.0, 0.0, 1.0); return; }
     int wc = (v_emask >> 3) & 7;   // 1 colour 7 blue, 2 0xb red, 3 3 yellow, 4 8 dark red (60,0,0)
+    if (u_wire.a == 2.0) {
+      const int index[5] = int[5](0, 7, 11, 3, 8);
+      vec3 rgb = d > 1.0 ? dos_colour(0.0) :
+                 wc >= 1 && wc <= 4 ? dos_colour(float(index[wc])) : u_wire.rgb;
+      o_color = vec4(rgb, 1.0); return;
+    }
+    if (d > 1.0) { o_color = vec4(0.0, 0.0, 0.0, 1.0); return; }
     o_color = wc == 1 ? vec4(0.0, 48.0 / 255.0, 212.0 / 255.0, 1.0) : wc == 2 ? vec4(252.0 / 255.0, 24.0 / 255.0, 24.0 / 255.0, 1.0)
             : wc == 3 ? vec4(252.0 / 255.0, 204.0 / 255.0, 0.0, 1.0) : wc == 4 ? vec4(60.0 / 255.0, 0.0, 0.0, 1.0) : vec4(u_wire.rgb, 1.0); return; }
   if (u_shadow != 0) { o_color = vec4(0.0, 0.0, 0.0, 0.45); return; }

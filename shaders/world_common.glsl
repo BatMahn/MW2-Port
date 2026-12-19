@@ -42,7 +42,7 @@ layout(std140, set = UBO_SET, binding = 0) uniform WorldFrame {
 };
 
 layout(std140, set = UBO_SET, binding = 1) uniform WorldDraw {
-    vec4  u_wire;
+    vec4  u_wire;  // fallback edge RGB; mode 0 off, 1 RGB, 2 DOS palette
     vec4  u_mono;
     vec3  u_tint;      int   u_first;    // u_first: the draw's first vertex in the layer (gl_VertexID = u_first + gl_VertexIndex)
     vec2  u_texsize;   int   u_textured; int u_unlit;

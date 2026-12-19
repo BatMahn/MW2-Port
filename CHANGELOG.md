@@ -1,5 +1,71 @@
 # Changelog
 
+## v2.75 (2026-12-18)
+
+- Fix the Satellite View radar damage reported by KHORG. The map fills the screen with enlarged pixels while the cockpit instruments disappear. The fix restores the original damage timing and raster size, and the cycle continues when you reopen Satellite View. [KHORG’s VOGONS report](https://www.vogons.org/viewtopic.php?p=1463181#p1463181)
+- Restore fast DOS torso twist and pitch for keyboard, mouse, and stick input. The keyboard ramps and torso servos use the DOS input clock between world updates, so brief inputs still move the torso.
+- Match DOS weapon camera selection after mixed fire. Firing a laser clears the next F9 or F10 selection, while a camera already following a missile keeps tracking it. The full-screen ordnance view uses the original missile position and bearing.
+- Preserve the original terrain-normal state after DOS hull hits and ground checks for debris and projectiles. Movement across gaps between terrain faces now follows the recorded speed more closely. Rays that cross several terrain cells use the original contact point and surface normal.
+- Keep the DOS external orbit camera above the highest terrain or structure beneath it, with the original ground clearance. Terrain queries also keep the original fixed-point surface normals.
+- Match DOS polygon clipping at the top of Satellite View and the flight viewport. Off-screen edges no longer shift the first visible span when a face has coincident corners.
+- Use the original DOS horizontal range calculation for AI sightings. This restores which enemy gets reported when ranges tie or sit on the sighting limit.
+- Restore the DOS 300 m threshold for recon units returning to formation. Recon followers in the player's star measure from the player.
+- Preserve authored DOS waypoint radii for cockpit arrival checks. AI approach rules use the original one-metre minimum and range rounding.
+- Match DOS blast updates in Cold Crescent. The Teraformer blast applies its last update in full, caps its radius at the original model's limit, and uses the original damage rounding for nearby scenery and detached wreckage.
+- Apply DOS explosion damage to scenery and detached wreckage when the ’Mech splash damage setting is off.
+- Apply the DOS Collision Damage setting to structure impacts. With damage enabled, impacts use the original whole hit points and destruction credit.
+- Restore the DOS collision thresholds for head and leg hits and the original fixed-point rounding when splitting or scaling their damage.
+- Use the original DOS bearing for collision hits. Turning during an impact keeps the hit tied to the ’Mech’s last placed torso pose.
+- Match DOS when a ’Mech hits another unit and its rebound runs into a wall. The wall determines where the hit lands and the other unit still supplies the impact damage. Rebounds that return a ’Mech to its starting point retain the original velocity boost.
+- Use the original unit-relative damage and the ’Mech impact sound when a scenery rebound ends in another ’Mech. A rebound from spherical scenery keeps the original push-out position.
+- Test loose wreck parts and solid scenery spheres in the original DOS collision-list order. A loose part can be kicked aside while the same move still checks walls and terrain.
+- Keep the original damage to the ’Mech when it hits spherical scenery. That contact uses the general impact sound and leaves the structure's hit points intact.
+- Use the player's position after falling or rising for DOS ground checks. This fixes a case where a ’Mech dropping under the Bronze Anvil DropShip snapped up onto its deck.
+- Use the original integer contact distance, ray direction, and surface normal for DOS movement against type-3 scenery spheres.
+- Use the original DOS face normals in the target display and on moving Satellite View outlines. Near-edge faces and collinear polygons take part in the depth sort when DOS considers them visible.
+- Apply DOS radar mode changes on the game update. Zoom and custom reset bindings affect the radar currently on screen, and Satellite View plays the original closing cue when the player loses the ’Mech.
+- Match the DOS update order for waypoint and target commands. Repeated keys in one update advance the selector once. Shift+N from a combat target selects the last waypoint, and the custom waypoint reset returns to the first.
+- Apply one DOS autopilot toggle per game update. Repeated A presses, target selection and manual steering share the request. Engaging from a combat target picks a waypoint and plays one announcement.
+- Apply one DOS MASC or fire-mode toggle per game update. MASC waits for the reactor and takes effect after the current gait sample. Fire mode changes before a fresh trigger press is routed, and changing modes while holding the trigger starts no extra volley. MASC also uses the original DOS random table, which removes the forced malfunction during sustained use on the stock mission seed.
+- Match DOS fire-button priority and the shared trigger latch. Overlapping inputs choose one group or weapon, and changing which buttons are held starts no new volley until release. Ammo jettison waits for the reactor and runs after the current weapon update.
+- Apply DOS weapon cycling and next-group commands after firing and lock acquisition. Simultaneous commands fire the current selection before changing weapons, then jettison ammo from the resulting selection. Each mapped weapon binding can register its own press while another remains held.
+- Match DOS mapped target and waypoint presses when bindings overlap. The custom target reset selects the first combat target. Pressing Next Target and Inspect together inspects the newly selected target, and requests made during startup expire before the reactor comes online. Nearest Enemy records its inspection before a later target command changes what the viewer displays.
+- Clip DOS target-display faces at the original camera distance. Faces crossing the near plane keep their visible portion, and faces entirely outside the display or beyond the sight limit stay out of the draw queue.
+- Make DOS Image Enhancement use the active VGA palette. The background and outlines now follow startup fades and the white Teraformer flash in Cold Crescent.
+- Draw Image Enhancement at DOS resolutions with the original integer lines, filled silhouettes and polygon order. Thin edges and clipped corners now have the same coverage on OpenGL and Vulkan.
+- Clip extreme Image Enhancement vertices before drawing outlines, as DOS does. Flat fills preserve the original pixels at folded and coincident corners. Visible DUMMY roots use the original red scenery colour.
+- Restore the DOS Image Enhancement shapes and front faces for PPC, Gauss and impact effects. Projectiles and detached pieces keep their order of insertion when they share a draw depth.
+- Give live DOS cockpit zoom the same input clock. Brief Z taps register between world updates, and captured DOS replays keep their recorded zoom timing.
+- Restore custom DOS cockpit zoom axes and reset bindings. A held Z takes priority over the axis. The custom reset, Ctrl+Z, and returning to the cockpit recenter the assigned mouse axis and restore 1× zoom.
+- Apply the DOS input clock to the live throttle keys. Brief presses register between movement updates, and a numbered preset clears the acceleration from a held throttle key.
+- Match the original DOS torso and throttle binding order. Re-enabling a binding with an unchanged reading preserves the current angle or throttle preset. Torso reset recenters only the mouse axis assigned to that control.
+- Sample and smooth DOS flight-stick axes on the DOS input clock, with the original signed rounding. Recorded replays sample the stick once per captured input update, and flight controls share each driver reading.
+- Run DOS keyboard leg steering on the same input clock. Brief left and right taps now register, and the legs coast through the original steering servo after release.
+- Restore mouse and stick bindings for DOS leg steering. The held turn key takes priority, and releasing it returns control to the mapped axis. Multiple bindings follow the original map order and modifier rules.
+- Use the original DOS keyboard ramp and camera servo for cockpit free-look. Brief Ctrl+arrow taps register on the DOS input clock, and the camera eases toward the retained angle after release. Live views interpolate between ticks and can tilt up or down by 60°.
+- Restore custom mouse pan and tilt in the DOS cockpit. Each dedicated reset recenters its own axis, and returning from the external camera recenters both.
+- Keep short zoom, height and pan inputs in the DOS external camera. Its live controls apply the original distance and angle increments between world updates.
+- Restore mapped mouse and stick controls for DOS external-camera distance, height, and pan. The camera retains its new position after the axis returns to center, and a held key takes priority for its control.
+- Make the dedicated DOS external-camera pan reset and Reset Inputs recenter the mapped mouse axis while preserving the current orbit angle and the other mouse axis.
+- Apply the DOS input clock to custom external-camera tilt bindings. A held tilt key takes priority over the stick, and a steady stick preserves the keyboard adjustment. An inactive binding no longer hides another active axis for the same control.
+- Restore absolute mouse input for custom DOS external-camera tilt. The game remembers each binding’s last reading, applies changes in map order, and recenters the bound mouse axis on reset.
+- Use the current camera angle when the DOS mixer feeds a positional sound. Turning the cockpit while a sound is in flight now moves it to the correct stereo position when it arrives.
+- Match DOS positional audio buffering. A sound waits for the next submitted block and keeps its channel until the mixer reads the end marker.
+- Feed DOS radio and Cadet Training speech in the original blocks. The second half of a paired call keeps its radio channel while waiting for the game to supply the audio.
+- Mix DOS digital audio at 11,025 Hz with the original 8-bit Sound Blaster rounding and saturation. Pitched scenery loops use the original sample positions across each 512-frame block.
+- Restore the DOS Sound Blaster speaker order for positional effects, scenery loops and fixed-pan cockpit cues.
+- Refill the two DOS Sound Blaster audio buffers on the original 200 Hz cadence. A sound channel can become available as soon as its final block is mixed, while the queued samples finish playing.
+- Start fixed-pan DOS cockpit cues on the next world audio update. Weapon, targeting, and alert sounds retain their assigned speaker balance as the cockpit turns.
+- Let buffered DOS audio finish when pausing. Resuming no longer replays an old cockpit effect, and scenery loops restart when their emitters update.
+- Restore the DOS Pause key's two sound cues, its radio queue behavior, and the original 320×200 banner placement. The game feeds audio while the mission clock is held.
+- Check the live DOS torso motor on the same clock as torso movement, so it can restart between world updates. Captured DOS replays use their recorded sound update timing.
+- Restore the original scenery detail distances at fixed DOS resolutions. Native rendering keeps the extended High Detail distance on modern builds.
+- Preserve the end pixels of thin DOS polygons and keep overlapping faces in their original draw order on the GPU.
+- Restore DOS projection and face ordering in the small cockpit camera views. The rear-view terrain matches the archived DOS frames at 640×480 and 1024×768.
+- Draw DOS target wireframes with the original fixed-point model positions and rotated face normals. This restores the Firemoth's target view at 1024×768.
+- Keep the original VGA pixel aspect in the 320×200 cockpit panes. The target wireframe and rear terrain use the same vertical scale as the main view.
+- Ship stripped Windows x64 and x86 Legacy packages with development diagnostics disabled. Check the packaged executables and SDL libraries for debug metadata and COFF symbols.
+
 ## v2.74 (2026-12-18)
 
 - Restore DOS MechLab weapon-list selection and double-click behavior. Deleting a user variant now asks for confirmation, moves the selection correctly, and makes its number available again.

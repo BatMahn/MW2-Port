@@ -25,6 +25,7 @@
 
 #include <stdint.h>
 
+#include "dos_matrix.h"
 #include "mech3d.h"
 #include "tex.h"
 
@@ -170,8 +171,10 @@ void glr_texture_average(const texture *t, float out[3]);
  * texels x the vertex colour 0xc8 (200 / 255, 0x1004f33a..0x1004f356; D3D's default MODULATE).
  * colour: optional ABGR tint for a point light drawn with a shared white texel.
  * dos_point: a single-vertex polygon, drawn as one pixel in the DOS raster. */
+struct fx_dos_outline;
 typedef struct { float pos[3]; float half_w, half_h; const texture *tex; float top[3]; int bb; int wire_code, has_tri; float tri[3][3];
-                 int quad; float qv[4][3], quv[4][2]; int ti, dos_point; uint32_t colour; } glr_sprite;
+                 int quad; float qv[4][3], quv[4][2]; int ti, dos_point; uint32_t colour;
+                 int dos_sequence, dos_flags; const struct fx_dos_outline *dos_outline; dos_matrix dos_pose; } glr_sprite;
 void glr_set_sprites(glr *r, const glr_sprite *s, int n);
 
 /* The Titanium particles (mercsw particle.PID, 0x1004d7ba): screen squares of size_px pixels (at 640 x 480; scaled to the
@@ -228,10 +231,12 @@ int glr_dos_project(const glr *r, const float p[3], int *sx, int *sy, int *sz);
 typedef struct {
     int64_t rows[3][3];
     int64_t eye[3];
-    int shift[2], cx, cy;
+    int shift[2], width, height;
 } glr_dos_target_camera;
-void glr_dos_target_setup(glr_dos_target_camera *camera, const float eye[3], float yaw, int w, int h);
-int glr_dos_target_project(const glr_dos_target_camera *camera, const float p[3], int *x, int *y, int *depth);
+void glr_dos_target_setup(glr_dos_target_camera *camera, const float eye[3], float yaw, int w, int h, uint32_t aspect);
+int glr_dos_target_polygon(const glr_dos_target_camera *camera, const float posed[][3], int count,
+                           float far_cm, unsigned depth_flags, int pixels[][2], int *key);
+int glr_dos_depth_mode(const glr *renderer);
 void glr_dos_normal_corners(const wtb_object *object, const wtb_poly *poly, int *a, int *b, int *c);
 void glr_dos_depth_sort(int *ids, int *keys, int first, int last);
 

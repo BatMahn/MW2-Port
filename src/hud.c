@@ -452,6 +452,22 @@ void hud_draw_rect_tex(hud *h, const hud_sprite *s, float x, float y, float w, f
     else
         quad_px(h, sx_(h, x), sy_(h, y), sx_(h, x + w), sy_(h, y + hgt), 0, 0, 1, 1);
 }
+
+void hud_draw_screen_texture(rb_tex tex, float x0, float y0, float x1, float y1, float level, rb_tex palette)
+{
+    const float corners[4][4] = {{x0, y0, 0, 1}, {x1, y0, 1, 1}, {x0, y1, 0, 0}, {x1, y1, 1, 0}};
+    static const int triangles[6] = {0, 1, 2, 2, 1, 3};
+    const rb_hud_draw draw = {.u_tint = {level, level, level, 1}, .u_textured = 1, .u_indexed = palette != 0};
+    size_t offset;
+    float *vertices = rb_stream(24 * sizeof *vertices, &offset);
+    for (int i = 0; i < 6; i++) memcpy(vertices + i * 4, corners[triangles[i]], sizeof corners[0]);
+    rb_program(RB_PROG_HUD);
+    rb_texture(0, tex);
+    rb_texture(1, palette);
+    rb_vertex(0, RB_STREAM, offset);
+    rb_uniforms(0, &draw, sizeof draw);
+    rb_draw(0, 6);
+}
 /* a sprite from an RGBA image (w x hgt, rows top down), not redrawn by palette changes */
 static int sprite_image(hud_sprite *out, const void *rgba, int w, int hgt, int words)
 {

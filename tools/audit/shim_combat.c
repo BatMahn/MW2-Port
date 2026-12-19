@@ -247,12 +247,16 @@ void shim_shutdown_cookoff(int invulnerable, int rounds, int elapsed, int out[4]
     out[3] = u.ammo_blown;
 }
 /* collision damage: armour taken from each location (out[8]) for a collide() at the given speed / normal / bearing */
-void shim_collide(float speed, float ny, float rel, int other_tons, int own_tons, float out[8])
+void shim_collision_at_pose(int unit, int32_t speed, const int32_t normal[3], int32_t heading, int32_t twist,
+                            int own_tons, int other_tons, int32_t out[8])
 {
-    combat_unit u; int l; unsigned rng = 1;
-    memset(&u, 0, sizeof u);
-    for (l = 0; l < 8; l++) { u.armor[l] = 1000.0f; u.rear[l] = 1000.0f; u.internal[l] = 1000.0f; u.armor_max[l] = 1000; }
-    u.tons = own_tons;
-    collide(&u, speed, ny, rel, other_tons, 0, &rng);
-    for (l = 0; l < 8; l++) out[l] = 1000.0f - u.armor[l];
+    combat_unit mover = {.tons = own_tons};
+    unsigned rng = 1;
+    float n[3];
+    for (int axis = 0; axis < 3; axis++) n[axis] = normal[axis] / 65536.0f;
+    for (int i = 0; i < 8; i++) mover.armor[i] = mover.armor_max[i] = 256;
+    const float yaw = heading / 65536.0f, torso = twist / 65536.0f;
+    if (unit) combat_collision_unit(&mover, speed / 65536.0f, n, yaw, torso, other_tons, &rng);
+    else combat_collision(&mover, speed / 65536.0f, n, yaw, torso, &rng);
+    for (int i = 0; i < 8; i++) out[i] = (int32_t)((256.0f - mover.armor[i]) * 65536.0f);
 }

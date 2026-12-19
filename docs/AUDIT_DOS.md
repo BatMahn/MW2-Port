@@ -335,6 +335,64 @@ was not identified.
 - In Image Enhancement, Blade Splint's visible flame passes the world-object
   colour check at 0x38c21 with type 0x10 and takes palette index 8. Flame and
   smoke cards retain that scenery colour when drawn with the actor geometry.
+- The Image Enhancement material selector at 0x38ae0 returns palette indices
+  7, 3 and 11 for the three damage grades, and index 8 for ordinary scenery.
+  The DOS face renderer fills the interior with index 0 (0x3cd81). OpenGL
+  and Vulkan now use the live palette for those indices. In Pyre Light the
+  previous OpenGL build drew 6,114 bright pixels in the measured viewport
+  region while the startup palette was still black. Both updated renderers
+  measure zero, then use blue (0, 12, 60) and red (16, 0, 0) at the sampled
+  fade step. The first Falcon Trial also starts black and reaches its own
+  blue (32, 60, 170) through the retained indexed viewport. With enhancement
+  on in Cold Crescent, the previous build brightened 681 of 6,400 viewport
+  pixels sampled during the Teraformer flash. The updated renderers brighten
+  all 6,400 and restore the pre-flash colours. Both backends still match the
+  56 archived normal cockpit frames. The integer VFX line rasterizer
+  matches 24,641 original lines, including clipped edges.
+- The 320 × 200, 640 × 480 and 1024 × 768 Image Enhancement views now draw
+  integer fills and outlines from the DOS painter queues. At 0x3ccf0, a
+  point or line takes its own drawing path. A polygon fills index 0 first,
+  then draws its edges from the later endpoint to the earlier endpoint,
+  including the closing edge (0x3bcaa and 0x3bced). The native comparison
+  matches all 4,807 operations over layered faces, point and line records,
+  clipped edges, and coincident corners. The same raster routines draw the
+  DOS target display and Satellite View polygons. The screen presentation
+  uses nearest-neighbour sampling to preserve palette markers in OpenGL.
+  Replaying the port's projected face queues through the original drawing
+  routine matches all 1,157,632 viewport pixels from Pyre Light at 320 × 200,
+  the first Falcon Trial at 640 × 480, and Blade Splint at 1024 × 768.
+  Four additional SVGA flame scenes match all 1,228,800 raster pixels. DOS writes
+  index 8 on the flame edges and index 0 on the adjacent pixels left clear.
+  The regression checks the corresponding red and black pixels after presentation.
+  The queue dispatch at 0x3d2c0 clips projected corners to −16,384 through
+  16,383 (0x3d380) before calling the fill and outline routines. Clipping
+  right, left, top and bottom in that order preserves the line phase near
+  the viewport. The flat painter advances one chain edge when its row counter
+  reaches zero, including at a fold (0x59546 and 0x595ba). Its signed 16.16
+  accumulator wraps when a folded edge steps off the range. Two seeded runs
+  match all 20,028 draws through the original queue dispatch with the port
+  rasterizer built under UndefinedBehaviorSanitizer.
+  This comparison covers raster coverage for those queues. The enhancement
+  mode still needs paired original mission captures to verify face selection
+  and painter order across live play.
+- The stock Warhawk's DUMMY root has object type 0 and one point. Image
+  Enhancement maps that type to the dark-red scenery index 8 at 0x38c4d.
+  All six drawable DUMMY root records in the stock archive have type 0.
+  The port now queues index 8 for those points. The Maroon Flower and
+  Hazen Arena traces confirm the queued index even where later geometry
+  covers the points in the finished frame.
+- The DOS weapon and effect pools carry authored polygon pairs with opposite
+  windings. In Image Enhancement, the face test at 0x3e25d selects the visible
+  winding, and that winding determines the directions used to draw the edges.
+  PPC and Gauss cards use the stored projectile pitch and yaw with the original
+  whole-centimetre transform (0x3aefc). Effect cards use the active XPLO slot's
+  geometry and depth flags, including shapes whose texture has finished animating.
+  The native comparison matches all 8,864 pose and facing cases for PPC, Gauss,
+  spark and muzzle cards. In the Pyre Light replay, the PPC edge passes through
+  (276, 233) and the Gauss edge passes through (154, 309) at their sampled release
+  frames. The previous build drew each point one pixel away. Flight rendering
+  also supplies the DOS insertion sequence for projectile and debris meshes
+  before sorting equal-depth faces.
 - The altimeter lets the tape move into its window and clips to the visible
   rows (0x28ed0). It draws the `>200` card before the remaining tape and its
   markers. On Umber Wall's recorded jump, the stock Nova reaches 20,300 cm in
@@ -350,9 +408,19 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
 - F7 uses the eye position and the legs' rear bearing, with zero pitch (0x30c30–0x30c70). The rear horizon now stays
   level when the cockpit tilts. F8 points straight down from the unit's centre (0x30ad7–0x30b57).
 - The DOS insets use zoom 2 over their own viewport width (0x28810), and their haze band uses the full frame width.
+  The rear and down cameras use the original near plane for that zoom, and the inset scene joins the
+  DOS painter sort at the original display resolutions. In the Mad Dog's rear view at rest, this fixes
+  366 terrain pixels at 640 × 480 and 868 at 1024 × 768 on OpenGL. The regression compares the complete
+  rear-view frames. It also compares the full Nav Epsilon frames after the Wolf DropShip clears the radar.
   F9 uses the missile's whole-centimetre model position (0x50c1e and 0x50c52). Live missile flight and return to the
   idle display were checked. The weapon camera clips the missile fins in quarter centimetres (0x3de4e) and draws
   the original inclusive spans (0x59e77). A 640 × 480 replay with the stock Timber Wolf checks the resulting fin pixels.
+- F10 copies the same integer position and 16.16 bearing from the missile camera record (0x396b0).
+  A successful player launch outside weapon kinds 3 and 4 clears the next selection (0x52890).
+  The current missile remains tracked until it ends or the player requests a new selection (0x51a00 and 0x51a40).
+  The stock Timber Wolf regression fires an LRM volley followed by a laser and checks F9, F10,
+  and the behavior of an already active F10 camera. All 195 sampled F10 transforms from five
+  launch headings match the original executable's position, bearing and zero pitch and roll.
 - The selected Falcon Nova's target view now uses the DOS angle table, integer projection and solid palette pixels.
   In the captured wireframe crop, the overlap divided by the union of the original and port blue pixels rose from
   34% to 92% in that earlier comparison.
@@ -361,6 +429,34 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   This gives the depth sorter the original input order for tied faces. A paired Falcon Firemoth capture at
   640 × 480 now matches the entire target-display interior byte for byte, including all 827 blue wireframe pixels.
   The Nova interior at the same resolution also matches, including all 920 wireframe pixels.
+- The target viewer transforms DOS model vertices with the fixed-point pose and rotates each face normal
+  before testing it against the placed first vertex. That restores the Firemoth's 12 differing wireframe pixels
+  at 1024 × 768 and preserves the original frame at 640 × 480. The cockpit comparison now checks both
+  complete target frames alongside the Nav Epsilon and rear-view frames. All six match pixel for pixel
+  on OpenGL and Vulkan, totaling 3,280,896 RGB pixels per renderer.
+- The target display and the rotating scenery outlines in Satellite View
+  now use the exact 3.29 normal from 0x3a4b9 before rotating it. At
+  0x3a658 the original assigns (−1, −1, −1) to a collinear face, then
+  tests the posed normal against the eye at 0x3e25d. The previous port
+  dropped every collinear face and rounded nonzero normals through float.
+  The native facing comparison had 147 differences in 1,212 cases.
+  The corrected path matches all 1,212, plus all 6,012 with a second seed.
+  The collinear faces in the stock Mad Dog meshes MD1_HEAD and MD2_HEAD
+  match in all 64 additional checks across four headings and four eye positions.
+- DOS sets the display aspect at 0x148a0. Switching to the cockpit panes at 0x28810 keeps that aspect
+  and changes the viewport and zoom. The VGA panes now use the resulting 0xd555 vertical factor.
+  The comparison against the DOS pane setup and polygon projection at 0x3dfb7 matches all 1,600
+  coordinates at each of 320 × 200, 640 × 480 and 1024 × 768. The earlier VGA projection matched 192.
+  The VGA integration test checks the target wireframe's extent and the rear hillside in the same frame.
+- The target display clips whole faces before sorting them (0x3e264–0x3e5a5). At 2× zoom the
+  near plane is 27, 52 or 83 cm at the three DOS display sizes. In the SVGA crossing case, DOS
+  queues four corners at (33, 39), (36, 51), (83, 67) and (88, 59). The previous port queued
+  the three authored corners, including a projected point behind the camera. The clipper
+  now uses the original integer intersections, viewport rejection and depth keys. The clipping
+  routine matches all 14,568 DOS comparisons across two seeds. The full camera-to-queue path
+  matches all 14,976 cases across three cockpit panes and eight bearings. Cases cover lines,
+  vertices on the near plane, and all three depth modes. OpenGL and Vulkan each pass 46
+  related replay tests and match 56 indexed cockpit frames and both Wolf Trial map frames.
 
 ### Drive, audio and missile follow-up
 
@@ -506,6 +602,38 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   27,035 sampled player positions and headings and all 43,603 random draws.
   Both stationary sweeps and all 34 driven replays pass again with the
   scenery sphere contact and unarmed attack timing changes.
+  Replaying the same 34 captures after the live torso changes also matches
+  all 27,035 three-dimensional positions and fixed-point headings. The
+  vertical comparison uses the collision-centre height of each loaded hull.
+  DOS sphere intersections leave their normal at 0x95abc (0x1c720), and
+  falling debris and low projectiles can replace it through 0x1c120.
+  An empty terrain leaf can use that state on the next movement update.
+  Preserving these writes reduces the speed-servo mismatches from 381 to
+  one across the 27,035 samples. At tick 9606 in Jills of Duty, the port
+  reads 286753 and DOS reads 286754 in 16.16 units. The positions, headings,
+  and random draws still agree in all 34 replays.
+  A focused trace at tick 9606 puts the port at (−681, 480, −7701) after
+  a clear movement test. The drive servo stays at 286753 during acceleration
+  and the ground query selects the flat normal (0, 65695, 0) in 16.16.
+  Running the original servo and slope routines with those inputs also
+  produces 286753. A forward-facing diagonal normal can add one at 0x2750f.
+  The original route capture records the final speed. It lacks the selected
+  normal and intermediate servo value needed to identify the source of that unit.
+  Its throttle column records the demand at +0x48. The previous throttle
+  servo position is at +0x4c.
+  Running both posed terrain leaves from the replay through DOS 0x1c120
+  confirms that TL1CTCHS claims height zero without writing a normal.
+  TL1HEXGA then finds a flat face at the same height. The strict height tie
+  preserves the first normal for movement and leaves the second normal in
+  scratch. The port's incoming (0, 65695, 0) gives speed 286753. Feeding
+  a DOS-normalized diagonal (52428, 0, 52428) into the same geometry gives
+  286754. The capture does not identify the last writer to the scratch normal.
+  For a ray that hits multiple terrain leaves, DOS 0x1d610 restores the
+  nearest clipped segment and leaves the scratch normal from the last hit.
+  A two-leaf executable comparison checks both traversal orders.
+  Ground queries write the posed polygon normal after shifting it from
+  3.29 to 16.16 (0x1c0dd). The executable comparison checks a case where
+  recomputing the normal from the float representation changes the low bit.
 - Collision damage can detach a part after the animation tasks and before
   the movement controller commits the new root. On the Falcon Trial
   (MARYSCN1), the Firemoth arm detaches at the recorded position
@@ -870,6 +998,8 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   Submitting the posed roots reproduces the DOS pixels at (590, 67)
   and (51, 71). All 147 paired 640 × 480 opening captures now match
   pixel for pixel.
+  The later Trial comparison reproduces all 614,400 RGB pixels of the
+  archived JENNSCN1 and AMY_SCN1 openings on both OpenGL and Vulkan.
 - The fixed VGA and XGA modes now project and rasterize the map at
   the selected resolution before presenting it. DOS calculates
   centimetres per pixel from the viewport width and the north
@@ -1828,6 +1958,10 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   DOS draws at 6,576 to 7,724 units. Keeping the sorted depth on the
   clipped spans restores 28,536 Marooned indices. Across 49 openings,
   the change gains 31,165 matches and loses one in MAR2SCN1.
+- A fresh comparison matches all 56 archived cockpit viewports in both
+  OpenGL and Vulkan. The set covers 49 openings at 640 × 480, four keypad
+  glances at 640 × 480, two later frames at 320 × 200, and a later Falcon
+  Trial frame at 1024 × 768.
 - The DOS loading fades at 0x153e7 and 0x3eb78 seed the same accumulator used by
   mission exit (0x58ecd). The port derives the seed from the backdrop and the
   final frame of the loading overlay. In Pyre Light with the mission's LWOCOLM
@@ -2012,6 +2146,11 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   height of 675 cm. The port uses that post-move probe for AI units and
   includes the loading interval in their first fall when gameplay starts
   on the live clock.
+- The player also samples the accepted centre height at 0x27342.
+  At the same DropShip, the previous port snapped a player starting at
+  244 cm onto the 1,792 cm deck on the first update. The post-move probe
+  settles that ’Mech at floor height. Starting at 1,000 cm still selects
+  the deck. Both cases run in the renderer regression.
 - The fifth Wolf and Jade Falcon training missions require a successful
   inspection of the Hip Actuators. Calling the original DOS inspection
   handler (0x2a670) for a selected structure sets bit 0x20 while it is
@@ -2447,6 +2586,68 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   cycles. The port now runs the dispatcher on simulation updates
   after the feed and keeps a newly reserved head silent until the next
   feed, for both archived and loose-file speech.
+- The card interrupt flips the active half in `SB16.DIG` (0x716). Miles
+  registers a separate 200 Hz service timer (0x75a8f and 0x7a08d). It polls
+  the new half index every 5 ms and refills the opposite half only when
+  the index changes (0x792d0). With controlled 512-frame half switches,
+  the original routine refilled at 5, 50 and 95 ms for a three-block sample.
+  Its completion callback ran on the 95 ms visit. The final half reached
+  playback at 139.32 ms on that schedule. The driver asked the card to stop
+  after three consecutive refills with no active sample. The game channel
+  retires at the refill before the newly filled half plays. The completion
+  and idle drain agree across 64 controlled DMA start phases.
+  The port now fills alternating 512-frame buffers on those nominal 5 ms
+  polls, measured on the audio sample clock. It drains the current half at
+  the end of idle playback and cancels the pending pause if a new sound
+  starts first. Across 96 controlled schedules it matched 1,871 refills,
+  288 original completion callbacks and 8,421,768 ordered channel values,
+  including 32 restarts while a card pause was pending. A separate feeder
+  comparison matched 36 Autopilot pairs across 1,600 refills and 6,519,278
+  channel values. The stock `TRN1_02S` Cadet Training clip matched another
+  234 refills and 960,524 channel values. In a live Pyre Light recording
+  with a stalled game update, all 89,600 frames of the Autopilot pair match.
+  Two live Warhawk recordings also retain four motor copies on the initial
+  twist and five on reversal. All 345 OpenGL and 30 focused Vulkan replays
+  passed. Absolute phase alignment between SDL and a physical Sound
+  Blaster remains unverified.
+- DOS 0x40c50 immediately reserves a fixed-pan effect channel. The
+  0x407b0 world feeder submits its first buffer, starts DMA if needed,
+  and reuses the requested pan on later buffers. A controlled cue at
+  tick 168 started DMA on the feeder visit at tick 182. The port uses
+  that ordering for indexed DOS cues and skips them on input-only
+  updates. Across 72 requests for the stock menu click, startup cue
+  and torso motor at three pans and levels, the port matched 2,550
+  original DMA refills and 11,057,292 ordered channel values, including
+  12 restarts during a pending card pause. Two SDL disk captures each
+  recorded 7,168 silent frames before the world feed and then matched
+  all 28,672 stereo frames of the two clips at pans 15 and 111 combined.
+- DOS pause at 0x43f70 ends effects and scenery at 0x40d70 and holds
+  the active speech sample at 0x421c0. The Miles timer keeps running,
+  so the bytes already in the two DMA halves finish during the pause.
+  The scenery task starts its own sample again at 0x41048. With the
+  stock menu click midway through its first audible half, the original
+  played 3,320 non-silent stereo frames during pause and was silent
+  on resume. The port previously played all 3,320 after resuming. It now
+  matches the native stream through pause and resume. Sixteen additional
+  schedules with stock speech and a resident scenery loop matched 145
+  DMA refills and 609,862 ordered channel values across short pauses
+  and pauses long enough for the card to stop.
+  The packed five-byte input records at 0x9dca4 map `PAUSE_GAME` to
+  action 0x4f and `EXIT_SIM` to 0x50. The latter sets the final-update
+  exit flag directly at 0x46092. Action 0x4f runs 0x46ac0, which draws
+  the stock PAUSED sprite, requests 0xc6 at level 100, feeds audio on
+  each input poll, then requests 0xf1 at level 50. Each request draws
+  from the random stream, and 0x409b0 selects the configured sample
+  rate. The pause frees the links beyond the first waiting radio line,
+  which 0x41dd0 can still dispatch after the active head completes.
+  Submitting a nonempty buffer while speech is held can restart its
+  Miles sample. Both already-filled buffers keep the sample held, and
+  a zero-length end marker leaves the sample's status intact. The
+  port reproduces those transitions. Sixteen active Pause schedules
+  matched 336 original DMA refills and 1,356,218 ordered channel values.
+  The 320×200 banner uses the original integer placement at (126, 51),
+  one row below the previous result. Its 739 pixels and the 2,918 pixels
+  at each higher fixed resolution match the original sprite placement.
 - Capturing the original stereo DMA bytes separately from the
   callbacks shows which differences reach the audio output. In the
   40,000-cycle Pyre Light run the opening transmission and Autopilot
@@ -2541,6 +2742,72 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   start at ticks 252 and 280 on the 14-tick schedule, or at 246 and 269 when
   those updates are present. A direct mixer check confirms the reserved clip
   stays silent across audio callbacks until the update releases it.
+  DOS 0x40831 pans the stored bearing against the current camera before each
+  buffer feed. Miles accepts the first two buffers on consecutive updates,
+  then accepts another when playback frees one. With the genuine motor
+  record, the original applies pan 111 at the first feed and pan 15 after the
+  simulated listener reverses for the end marker. The port now groups the
+  decoded blocks the same way and samples the camera at each feed. In Pyre Light,
+  holding Keypad 9 before the two startup sounds arrive changes their first
+  and second pans from 22/22 and 15/15 to 89/91 and 62/63, respectively.
+  The audio sweep passed 25 OpenGL sequences and the DOS shell audio check.
+  The arrival, torso reversal, and camera listener checks passed on Vulkan.
+- The Miles mixer holds its current buffer when the other half is empty
+  (0x86b05). It resumes at the next sample after the game feeds that half.
+  Its readiness check frees the old half only after the mixer switches
+  (0x7a810), and its completion callback requires a zero-length end marker
+  (0x86b25). The port now waits for those transitions. The original load,
+  readiness, and digital mixing routines match 26 controlled runs with
+  5,574 feed attempts, 7,008 mixed blocks, and 5,541,250 stereo values
+  sampled at the original rate. The runs include the stock torso motor,
+  late refills, different callback sizes, and a delayed end marker.
+  Two 1× SDL disk captures before the change and two after it played four
+  motor copies on the initial Warhawk twist and five on reversal.
+  All 345 OpenGL replays and 29 selected Vulkan replays passed with this change.
+- Archive and file-backed speech now use the same DOS feeder as positional
+  effects. The original suffix callback marks the reused channel ready at
+  0x4057d. Samples enter it on a later feeder visit (0x407b0), while the
+  original handle remains busy for the radio dispatcher (0x41dd0). The
+  port matched the original Autopilot head and suffix across 36 controlled
+  schedules, with 1,835 hardware-sized blocks and 1,879,040 stereo values
+  matching at the driver rate. In 116 blocks the channel was reserved for
+  the suffix while the feeder had yet to supply its samples.
+  All 51 loose KEATING clips also matched the original feeder, including
+  channel retirement, across 11,803 blocks and 12,086,272 stereo values.
+  In a live Pyre Light SDL capture, stalling the game thread for 2.8 seconds
+  partway through the head produced 2.531 seconds between the clips. The
+  previous port played them contiguously during the same forced stall.
+  The 345 OpenGL and 29 focused Vulkan sequences passed, including the
+  three shell checks run separately with a current shell binary.
+- DOS digital audio now mixes at 11,025 Hz. Miles rounds each scaled channel
+  contribution down (0x79218), sums the voices, clamps each channel to signed
+  16-bit range, and takes its high byte with an unsigned bias (0x853d4).
+  The port holds each DAC value for four 44.1 kHz output frames and adds CD
+  music afterward. Pitched scenery loops use the original 16.16 step and
+  half-sample starting phase at every 512-frame DMA boundary (0x86a0f and
+  0x86aa4). That boundary follows the digital sample count across SDL callbacks.
+  Across 144 schedules with up to 16 overlapping clips, all 1,179,648 test
+  channel values match in native stereo order. The comparison covers
+  clipping, pitched loops, volume, panning, and
+  uneven SDL callback sizes. All 89,600 output frames of the Autopilot head
+  and suffix in a live 44.1 kHz SDL capture match the original clip bytes
+  scaled by 101/128 and quantized at the DAC.
+  The original-controlled checks for all 51 loose instructor clips and 26
+  positional feeding schedules also pass through the DAC path. The live
+  Warhawk capture still plays four motor copies on the first twist and
+  five on reversal. The 345 OpenGL and 29 focused Vulkan replays passed.
+- `SB16.DIG` returns its format table at 0x40c. Its 8-bit stereo entry selects
+  the normal channel order at 0x795c4, and the mixer writes the left byte
+  before the right at 0x853d4. Low pan values favour the left speaker and high
+  values favour the right. The port's DOS mixer now uses that mapping for
+  positional and fixed-pan cues and scenery loops.
+  The native positional call and feeder matched the port across 66 schedules
+  using three original effects, for 2,990 DMA blocks and 3,061,760 ordered
+  channel samples. Four menu clicks recorded through SDL also match the
+  original byte pairs at both pan limits, for 57,344 output frames.
+  All 345 OpenGL and 30 focused Vulkan replays passed, including the three
+  3D audio checks in the OpenGL batch.
+  [Creative Sound Blaster Hardware Programming Guide, Figure 3-3](https://pdos.csail.mit.edu/6.828/2018/readings/hardware/SoundBlaster.pdf)
 - DOS initializes eight shared one-shot channels for effects and speech
   (0x43e13). The allocator (0x3ffc0) takes the first free channel or replaces
   the last lower-priority effect. Speech is protected from effects and can
@@ -2671,12 +2938,12 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   precedes the player's startup timer in the original (0x40d5d before 0x2818c). The port now
   applies gravity on the first player movement and rolls the timer afterward. The two departing
   aircraft match all 112 earlier horizontal positions through tick 1994. The extended replay
-  compares 182 positions per aircraft through tick 5679 (31 seconds). The greatest horizontal
-  differences were 5 cm and 1 cm. A second Umber Wall capture covers the order to attack the
+  matches all 182 horizontal positions per aircraft through tick 5679 (31 seconds).
+  A second Umber Wall capture covers the order to attack the
   hangar at tick 9310. The port had cleared the first order during the wingman's own update, then
   issued both orders again a frame late. The leader now synchronizes the whole star's node
-  before assigning targets. Through tick 10983, maximum horizontal differences are 7 cm and
-  1.65 m. In Bronze Anvil, a passing helicopter pushed the player 2.8 m from the drop site
+  before assigning targets. Both gunships match all 128 horizontal positions through tick 10983.
+  In Bronze Anvil, a passing helicopter pushed the player 2.8 m from the drop site
   during startup. DOS skips unit and scenery collision tests during startup (0x1fd15).
   With the player still at the drop site, both versions pass the tank's 10° firing check
   on tick 1937. Scenery path tasks now use whole DOS ticks and the leg controller uses the
@@ -2768,6 +3035,53 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   input against the 182 Hz clock before updating the track distance, height and bearing.
   All 47 orbit frames through tick 2884 match camera position to the centimetre, yaw to
   a tenth of a degree and pitch to a hundredth.
+  The orbit floor at 0x39aba uses the highest surface at the camera's X and Z
+  (0x1c240), with 500 cm of clearance over a positive height and 200 cm otherwise.
+  It also leaves the last successful shape's normal in the shared collision
+  state. The executable comparison covers overlapping surfaces in both orders,
+  positive and negative terrain, and queries outside all shapes.
+  The live distance, height and pan sinks (0x9daa4, 0x9db04 and 0x9d9c4) now
+  run on the 182 Hz input clock. The original instructions at 0x39248 divide
+  by 182, then take whole centimetres for distance and height and keep a
+  16.16 angle for pan. At 120, 240 and 600 FPS, the tested 19 ms Z tap now
+  moves the orbit 3 or 5 cm, and 55 ms Ctrl+Up and keypad 7 taps match the
+  native nine- to eleven-tick increments. OpenGL and Vulkan match the
+  captured Silver Staff orbit at its 14-tick cadence. The live optional
+  `eyepoint_tilt` binding uses the same clock. Its DOS sink (0x9d944) retains
+  0.070° or 0.117° for a three- or four-tick tap. It had dropped the tested
+  19 ms tap at 120, 240 and 600 FPS. All twelve 14-tick replay samples match
+  the original through an increase, release and reversal. DOS clears the
+  ramp on reset before applying the held keys (0x48716). When the keys are
+  idle, it accepts a stick sample only when its value has changed (0x48b35).
+  The port follows this order. A virtual flight stick confirmed that the
+  keyboard adjustment survives release, and the next stick change takes
+  effect. The input-map regression covers active and inactive rules bound to
+  the same axis control. A custom mouse tilt binding now gives the original
+  4° and 8° at offsets of 128 and 256. An 8° demand raises the rendered view
+  by 4° at the same camera position and yaw. The mapped and global resets
+  recenter the assigned mouse axis. The other mouse axis retains its offset.
+  The original allocates separate binding records at 0x47d80 that share
+  the same control sink and remember their own previous readings. Two test
+  bindings confirm that re-enabling a binding with an unchanged reading keeps
+  the shared value. When two bindings change together, the later binding
+  takes effect. The port matches that order for DOS external-camera tilt.
+  The three orbit delta bindings use the same selection rules as DOS analog
+  leg steering. A +0.25 axis produces 900 cm/s for distance and height and
+  18°/s for pan in the original input routines. While a key owns a sink, it
+  supplies the ramped value. The unchanged axis resumes on key release.
+  The port had accepted these three mappings without moving the orbit.
+  The live OpenGL comparison now moves each track offset by 4 cm per input
+  tick and pans by about 0.099° per tick at 120 and 600 FPS. Recorded 14-tick
+  frames apply the corresponding whole-frame steps and all three controls
+  stop when the mouse returns to centre.
+  The dedicated `eyepoint_pan_reset` and the `RESET_INPUTS` action at 0x466ef
+  recenter the mapped pan axis before input sampling. The original pre-pass
+  at 0x48970 clears the ramp, then reads the centred mouse or the unchanged
+  stick. The original keeps the accumulated orbit angle. A held dedicated
+  reset suppresses the axis in the control pass. With one axis binding a
+  simultaneous pan key still supplies its first 0.105469°/s step. With two
+  bindings the later reset clears that step. The port follows these rules
+  and a reset leaves the unassigned mouse axis available to control height.
 - **Keyboard control sinks.** The original routine at 0x486e0 updates a held key's signed
   16.16 velocity and value once per DOS game update. The DOS port now uses this step for
   torso pan and tilt, throttle, zoom and orbit tilt. A direct comparison ran 1,000 cases
@@ -2819,9 +3133,12 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   tick 2754, including its positional sound draw (0x40d5d). Losing the Mad Dog's arm on tick
   3337 runs the instrument damage routine three times, including for silent criticals. DOS draws
   24 values from the mission-wide table per call (0x32f70). The radar, viewport and target display
-  reach levels 1, 1 and 2 respectively. A separate Cold Crescent capture forces both lower
-  displays to level 1. It matches 26 draw values and 13 visible static states in viewport-first
-  order, including an empty target display (0x30860 and 0x30220). The port rolls only on a
+  reach levels 1, 1 and 2 respectively. The Golden Spade combat replays set the recorded normal
+  combat options explicitly. Invulnerability inherited from an install fixture suppresses
+  cockpit damage and changes subsequent random draws, volley timing and debris. A separate
+  Cold Crescent capture forces both lower displays to level 1. It matches 26 draw values and 13
+  visible static states in viewport-first order, including an empty target display (0x30860
+  and 0x30220). The port rolls only on a
   simulation update, so extra display refreshes do not move the mission's random cursor.
   Splash damage and effect expiry count whole ticks
   (0x51684 / 0x51871), which retires the first PPC blast before tick 3364. Walking adds heat
@@ -2998,10 +3315,13 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   The same route matches all 78 draws with digital audio inactive and all 188 with the
   Sound Blaster driver active. Ambient tasks use the emitter's placed position from before
   the scene graph moves it (0x40e2a). The dropship loop plays its last update at tick 1694.
-  The fixed 127-value DOS table never returns 12 for a limit of 60. The port keeps
-  the original MASC check schedule and shared draw, then continues the generator
-  beyond the table for the malfunction decision. The sustained Firemoth run
-  fails at about 55 seconds and loses its speed boost with the throttle still open.
+  The single-player entry point at 0x15c26 initializes the shared
+  random table with seed zero. Three full 127-value cycles through
+  0x4a070 yield no result of 12 with a limit of 60, the MASC
+  malfunction condition at 0x27f5f. The port uses the same shared
+  draw and the Firemoth holds boosted speed until the pilot switches
+  MASC off. The differential test interleaves MASC and other
+  controller rolls across two complete table cycles.
 - **Movement during automatic heat shutdown.** DOS changes the controller state at
   0x2508c after movement. The next movement pass still uses the drive and throttle
   queued before the controller clears them at 0x280a1. The player and NPCs use
@@ -3190,6 +3510,185 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   segment. In Pyre Light the few carried fractional bits are enough to
   choose the original shade at the bottom of the map. The port now walks
   successive rows with the same edge slopes instead of recalculating them.
+- **The first visible polygon row.** The DOS flat and shaded rasterizers
+  skip each initial edge whose start is above the viewport and whose end
+  is at or above its first row (0x592e9 and 0x59fcd). This skips coincident
+  corners before the visible part of the face. At a face that only touches
+  the viewport, the projected endpoint can still occupy the first row.
+  The flat comparison previously differed on 123 polygons. The corrected
+  flat and shaded comparisons each match all 9,995 polygons, including
+  6,654 clipped cases. Both paired Wolf Trial map frames still match DOS
+  pixel for pixel at 640 × 480.
+- **Target and waypoint request timing.** DOS 0x46060 latches
+  the cycling commands in the input block. The controller releases
+  weapons at 0x27836, reads waypoint requests before combat target
+  requests at 0x27850–0x27a43, and updates the lock at 0x27a55.
+  Two presses of the same command before the update advance once.
+  Reset Targeting at 0x2a080 clears the selector during input dispatch,
+  so a queued cycle can still select a target later in the same
+  update. The preceding waypoint after a combat target is the last
+  waypoint, while an empty selector starts at the first. A custom
+  Reset Navpoint binding selects the first waypoint. The original
+  arrival check then tests the newly selected waypoint at 0x2a71e.
+  The executable fixture starts weapon dispatch with the previous
+  selector and confirms a duplicate waypoint key yields one arrival
+  cue and advances from Alpha to Beta. The Pyre Light mission replay
+  matches all 12 mixed command groups at both 30 and 240 FPS.
+  The port prepares the autopilot drive in the frontend. Requests
+  that can replace its waypoint or disengage autopilot apply before
+  that preparation, matching the dependency at 0x27b05. Weapon
+  release keeps the lock from the preceding controller update.
+  In the Pyre Light recording, this restores pilot throttle 0.99
+  on DOS tick 5255 and the recorded position at tick 5996. HEIDSCN1,
+  BLONSCN1, Bone Machine and the Falcon Trial also recover their
+  recorded movement and rebound results. All 2,078 sampled selector
+  and drive states across those five replays match the preceding
+  verified port build. All 355 OpenGL and 53 Vulkan replay cases
+  pass with the same selector and steering changes.
+- **Autopilot toggle timing.** The Autopilot key at 0x4664d,
+  selecting a combat target while active, and manual steering all
+  set control byte +0x42. The DOS controller consumes it once at
+  0x27a80, after the selector and lock updates. An offline controller
+  clears it at 0x28153. Engaging autopilot with a combat target
+  takes the first unvisited selectable waypoint at 0x24cd9. The
+  executable fixture confirms eleven cases through the route
+  update, including A and T in both orders, duplicate A presses,
+  manual leg input, and Feet to Torso. The Pyre Light replay
+  confirms every transition and announcement at 30, 240 and
+  600 FPS and verifies that startup discards the request. After
+  matching the simulation updates on which the test inputs arrive,
+  each faster replay matches all 179 shared route states at 30 FPS.
+  Seven archived DOS route tests preserve all 2,368 sampled drive
+  and selector states from the preceding verified build. Single
+  and duplicate presses play the same four voice clips at the
+  same times. All 361 OpenGL and 57 Vulkan replay cases pass.
+- **MASC and fire-mode requests.** DOS action 0x466d4 sets a MASC
+  request. The controller callback at 0x28320 runs after the gait
+  update and drawing. It retains the request through startup and
+  shutdown, then consumes it once at 0x28481 with the reactor online.
+  Fire mode uses the input byte set by 0x46659. The weapon pass
+  reads it at 0x520b2 before routing a fresh primary press at
+  0x52149. The trigger latch at 0x52192 and 0x5229b prevents
+  another volley while the primary remains down. The input poll at
+  0x48a4d clears the button byte for the next update. The original
+  executable fixture verifies both toggle directions, the MASC
+  startup queue, fire-mode dispatch and the held-trigger latch.
+  The port fires through the selected mode even if the trigger is
+  pressed and released between world updates. The regression
+  covers 30, 240 and 600 FPS. The Firemoth replay places the
+  MASC request on tick 1890, one update before its gait sample,
+  and preserves all 320 positions from the preceding verified
+  port run, including all four original checkpoints.
+  The control changes pass the 363-case OpenGL sweep and all
+  59 Vulkan cases across the sweep and isolated follow-up.
+  The 600 FPS Vulkan replay uses a shorter scenario to exercise
+  the same input sequence within the software renderer's time limit.
+  The RNG change passes 470 executable comparison checks and
+  the sustained Firemoth replay on both renderers.
+- **Jettison and overlapping trigger inputs.** DOS 0x463c9 queues
+  the jettison request. The late controller at 0x28469 retains it
+  while offline and jettisons the selected weapon's ammunition
+  once online. After the input and fire passes, it displays the
+  original message and requests cue 0xb3 twice at 0x52b6e and
+  0x52bb1. The cockpit panel and reticle show the pre-jettison weapon on
+  that update. The executable fixture and Timber Wolf replay both
+  release one LRM round before emptying the weapon when the trigger
+  and K arrive on the same 14-tick update.
+  The original weapon controller at 0x52177–0x5229b chooses the
+  selected-group trigger before numbered groups one through three,
+  followed by chain fire. Group mode routes primary to the
+  selected-group input and replaces the semicolon input. An empty
+  numbered group takes the same shared latch. Releasing all active
+  buttons advances to the next intact weapon of the selected group
+  at 0x52355. The executable fixture checks thirteen combinations,
+  including overlaps, an empty group and changes while latched.
+  The Warhawk regression confirms those priorities and shared
+  release while retaining brief presses between world updates.
+  The regression sweeps pass 365 OpenGL and 66 Vulkan
+  sequences. The final reticle and message timing pass focused
+  replays on both renderers. Five executable comparison groups
+  cover 4,280 weapon dispatch, repeat, sound and AI selection checks.
+- **Manual weapon selection during firing.** DOS 0x28423
+  consumes weapon cycle and 0x28459 consumes next group in the
+  late player callback. The commands expire after one game update
+  and are accepted only with the reactor online. An executable
+  fixture with a simultaneous trigger, cycle, group change and
+  jettison fires the original slot, advances the weapon, changes
+  group and empties the resulting slot. The Timber Wolf replay
+  fires weapon 22 from location 5 at tick 322 with or without a
+  simultaneous cycle. At 240 and 600 FPS, mapped and GAMEKEY
+  next-group inputs share one request. The reticle retains the
+  selection from the current weapon pass until the next update.
+  The lock timer at 0x52ea0 runs before the late selection. In
+  the paired 30 Hz fixture, selecting the LRM at 1700 ms starts
+  acquisition at 1733 ms, and lock completes at 3766 ms. Firing
+  on that update uses the prior lock. Firing at 3800 uses the
+  newly acquired lock for the entire salvo.
+- **Overlapping weapon bindings.** DOS 0x48ada tests the prior
+  state of each map record before OR-ing its contribution at
+  0x48aec. The executable fixture confirms that a second cycle
+  binding advances while the first one is held. DOS weapon
+  cycle, next group and toggle-fire-mode mappings now keep those
+  per-binding states. The replay uses Enter and keypad Delete
+  together and verifies two advances.
+  Across the regression runs and focused retests, 367 OpenGL
+  and 69 Vulkan sequences pass. The revised fixtures use the
+  stock keypad Delete input and the original lock-acquisition
+  update. The executable lock comparisons match in all 9,372
+  range, timer and aim-window checks.
+- **Overlapping nav bindings and inspection order.** DOS 0x48aec
+  combines each map record's edge into its command byte. Pyre Light
+  now advances from Nav Alpha to Beta when the second binding is
+  pressed while the first stays held, at 240 and 600 FPS. The
+  mapped reset uses the same first-target command as RESET_TARGET
+  (0x278f8), while RESET_TARGETTING clears the selection (0x2a080).
+  Next Target and Inspect use the new selection in the same update
+  (0x2a7d4), in either key order. Repeated presses and a mapped
+  Inspect edge in the same update share the command byte. An input
+  poll at 0x48a4d clears those bytes, including requests skipped
+  during startup. The port replays verify that those requests expire.
+  Nearest Enemy runs an additional inspection at 0x2adaa. Its
+  candidate stays inspected if Target Friendly replaces it later in
+  the same update. In Maroon Flower, the viewer reports the limousine
+  first, and inspecting the Nova afterwards returns result 3.
+  In Pyre Light, the two passes against the Nova return result 3 on
+  the first combined Nearest Enemy and Inspect press. The broader
+  change passed 369 OpenGL and 71 Vulkan replays. After adding the
+  nearest-enemy pass, all 17 focused replays passed on both backends.
+- **Additional DOS target commands.** The original maps also offer
+  previous and reset nav bindings in INPUT.MAP, plus separate GameThing
+  and GamePiece walkers in both maps. A native fixture exercises
+  forward, reverse and reset for structures and units. Next Objective
+  selects units marked with flag 0x40 and cycles through targetable
+  structures even when that flag is clear. Those custom bindings still
+  need port coverage.
+- **Radar input and Satellite View transitions.** DOS 0x12330 and
+  0x123d0 write the requested mode. The display update at 0x116d0
+  consumes it after command processing. Repeated mode keys in one
+  update coalesce, and a pending Satellite View entry takes precedence
+  over F2. Zoom and reset at 0x12410 read the active descriptor,
+  which holds that display's current, default and limiting ranges.
+  The stock cockpit descriptors start at 200,000 cm full width, and
+  Satellite View starts at 100,000 cm. Player state flags 2 and 4
+  make the map restore its previous drawing callback and play cue
+  0xe8. Eleven authored command groups and the loss transition match
+  the executable. A further 64 command groups match all radar modes,
+  ranges and 25 link cues at both 30 and 240 port frames per second.
+  All 349 OpenGL and 43 Vulkan replay cases pass. The Vulkan analog
+  torso case timed out in the parallel pass and passed in isolation.
+- **Satellite View radar damage.** DOS radar damage supplies a third
+  visible instrument-damage effect, alongside SNOWCLR static in the target
+  viewer and auxiliary camera. Mode 4 at 0x12950 alternates between intervals
+  drawn from the 546-tick DISP/RADAR transition. The damaged draw hides
+  the cockpit instruments and readouts. DOS initializes the source
+  rectangle on a 320 × 200 grid at 0x13560, corrects its height for video
+  aspect, and interpolates each edge between the centered endpoints.
+  At 0x12876 it records the reduced window for the VFX driver, which
+  point-samples it across the entire screen at 0x10725. The VFX present
+  changes the live display while leaving the saved framebuffer intact.
+  Executing the original routines at 320 × 200, 640 × 480 and 1024 × 768
+  confirmed the source and destination rectangles and random bounds.
+  [KHORG’s VOGONS report and captures](https://www.vogons.org/viewtopic.php?p=1463181#p1463181)
 - **Satellite View texture uploads.** OpenGL devices with native
   non-power-of-two textures and 32-bit colour use one texture object
   for the map. The renderer uploads into that object as the simulation
@@ -3234,6 +3733,194 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   motor requests start on tick 2172 and finish on tick 2496 in both engines.
   DOS 0x40c90 requests the positional one-shot throughout that interval.
   The mixer limits TORSLOOP to one active copy and lets the last one finish.
+- The Warhawk takes 0.577 seconds to reverse its demand and spends 1.231 seconds
+  requesting motor audio when the DOS sink (0x486e0) and servo (0x49b80) run
+  once per tick. At six ticks per update, the same inputs take 1.418 and
+  1.780 seconds. Live keyboard pan takes its one-tick steps from elapsed
+  time before world pacing. It continues those servo steps after release
+  until another input takes over. The original routine moves the demand by
+  0.20° or 0.33° in three or four ticks. The port now produces those values
+  for a 19 ms Warhawk tap at 120 and 600 FPS on OpenGL and Vulkan. Advancing a whole
+  world update for that press had moved it 0.69°. The reversal regression
+  passes at 30 and 120 FPS on OpenGL and Vulkan. The original recorded
+  cadence drives the fixed-tick replays. At the default 0.85 game speed,
+  a recording of the port's mixed audio found
+  five motor samples over 1.53 seconds, down from seven over 2.14 seconds.
+  The DOS player report shows about 1.41 seconds of audio but gives no game
+  update cadence. [Warhawk audio comparison](https://www.vogons.org/viewtopic.php?p=1462060#p1462060)
+  The original sample is 3,072 bytes and uses the 11,025 Hz default.
+  Initializing the original policy table at 0x441b0 and checking its 1,199
+  positive IDs found no one-shot rate overrides. Its priorities and playback
+  caps match the port for each ID, including the motor's one-copy cap.
+  With playback completion supplied at the end of each sample, the DOS
+  gate, allocator, and feeder start copies on ticks 12, 63, 114, 165,
+  and 216 in the one-tick reference. That gives 1.400 seconds from the
+  first start to the last sample's end. The two-tick reference gives
+  1.421 seconds. An earlier 1× SDL disk capture of the port played five
+  copies over 1.49 seconds with about 23 ms of silence between them.
+  The timings from the isolated DOS driver calls depend on the simulated
+  completion clock and still need a paired hardware capture.
+  At 44,100 Hz, TORSLOOP fills exactly twelve 1,024-frame output buffers.
+  The port formerly kept the effect channel busy until it rendered the
+  start of the thirteenth buffer, even though all samples had finished.
+  Releasing the effect at the end of the twelfth buffer lets the existing
+  DOS request start its next copy sooner. A paired five-copy disk capture
+  at 1× game speed went from 1.486 to 1.440 seconds. The mixer test checks
+  the channel state, that the last output sample is kept, and that a loop
+  and a speech suffix continue across the boundary.
+  Live motor requests and their positional buffer feed now use the torso's
+  input clock. A 120 FPS reversal produces 149 requests while the servo
+  catches up. The previous build produced 38 because the controller only
+  requested sound on the paced world updates. At 600 FPS the port produces
+  225 requests over 1.233 seconds, matching the request count of the original
+  one-tick comparison. Recorded replays and other
+  positional sounds keep their world update clock. Two five-copy SDL disk
+  recordings at 1× both lasted 1.416 seconds. The corresponding preceding
+  build recordings lasted 1.416 and 1.486 seconds. The native isolated
+  one- and two-tick handoffs above span 1.400 and 1.421 seconds.
+- The same live clock drives keyboard torso pitch. The original shift-4
+  sink (table 0x9d1c4) requests 0.264° or 0.439° downward in three or
+  four ticks. A 19 ms Up tap now produces that demand and continues the
+  servo movement after release. Fixed-tick replays still use their
+  recorded update cadence.
+  With ordinary and inverted torso mouse bindings, holding Control changes
+  pan from 22.5° to −22.5°. The original sink (0x9d244) holds −22.5° when
+  Control is released because the ordinary binding's reading has not changed
+  since it was last active. The port now matches this sequence for pan and
+  pitch at 120 and 600 FPS and at the recorded 14-tick cadence. A held pan
+  key takes priority, and the mouse takes over again when the key is released
+  after new movement. A dedicated pan reset recenters the assigned mouse
+  axis and preserves pitch.
+- The original zoom sink (table 0x9db64) has shift 6 and range 1× to 4×.
+  The original input and range routines (0x486e0 and 0x48b91) produce 1.026×
+  after three one-tick updates, 1.044× after four, and 4× after 37 ticks.
+  The paced port discarded the tested 17 ms Z tap at 120 and 240 FPS and took
+  about 0.47 game seconds to reach 4×. Live zoom uses the same one-tick clock
+  as keyboard torso pan. The 14-tick increase, release, and reversal
+  match the original executable.
+  The optional `zoom_factor` axis now uses the original shared sink.
+  Mouse offsets of 128 and 256 map to 2.875× and 3.25×. A held zoom key
+  takes priority until release. The stock reset action (0x463d8), cockpit
+  return (0x4631a), and a custom `zoom_factor_reset` (0x9dbc4) recenter
+  the bound mouse axis, then restore the native 1× setting. An original
+  input pre-pass at 0x48970 and the following axis update retain 1× on
+  the neutral reading after reset.
+- The throttle sink (0x9d2e4) uses shift 6 and returns an integer from 0 to
+  1,024. The original produces 9 after three one-tick updates, 15 after four,
+  and full throttle on the 37th update. The paced port missed the tested 19 ms
+  press at 240 and 600 FPS and took about 0.47 game seconds to reach full.
+  The live port now uses the one-tick input clock at 120, 240, and 600 FPS.
+  The movement controller continues to consume throttle at its paced updates.
+  In the recorded 14-tick replay, pressing 5 while holding = sets the sink to
+  452 and clears its velocity (0x4685f and 0x4872c). The next three outputs
+  match DOS at 473, 515, and 578. The old port yielded 557, 683, and 830.
+  The 19 ms tap and preset replay pass on OpenGL and Vulkan. A steady virtual
+  flight stick commands throttle until the numbered preset takes effect.
+  A modifier-switched virtual stick now matches DOS on all six sampled
+  throttle settings, 784, 240, 240, 452, 452 and 452. The original retains
+  240 when an unchanged binding becomes active again. Pressing 5 supplies
+  452, which stays in effect when either steady binding is re-enabled.
+- The leg steering sink (0x9d304, shift 7) produces 12, 36, 84, 180, 372,
+  756 and 1,024 in its first seven one-tick updates. The DOS ground controller
+  (0x27c87), 54-tick servo (0x2675c), and heading step (0x27561) turn a
+  standing mech by 0.062° or 0.148° after a three- or four-tick tap and coast.
+  At 120, 240, and 600 FPS the paced port discarded the 19 ms right tap and
+  turned 0.8° left for a 55 ms tap. The live one-tick keyboard steps register
+  the right tap and turn 2.2° to 2.6° left in the Firemoth training fixture.
+  A 200 ms tap at rest turns 15.5° to 16.0° at 60–600 FPS, including the coast.
+  Recorded mission movement still uses its captured intervals. The full
+  suite passed 242 OpenGL sequences, and the short-turn check passed on
+  Vulkan. A separate run matched 8,754 original DOS steering and servo cases.
+  Analog steering shares the same delta value. The original writes 256 for
+  a +0.25 axis. A held left key replaces an opposing +0.53125 axis with
+  -12, -36, -84, and -180 over four one-tick polls. Releasing the key
+  immediately returns the axis's 544. A same-direction key ramps from the
+  previous analog value, giving 524 on its first tick from 256.
+  In a two-binding comparison, the later binding writes -128 for a -0.125
+  axis when eligible, or clears the sink when inactive. This differs from
+  absolute bindings, which preserve the previous input when inactive.
+  The port now applies those rules to both mouse and stick leg bindings
+  on the live input clock and preserves the grouped replay path.
+- The DOS pilot pan and tilt sinks (0x9d844 and 0x9d7c4) use shift 5.
+  The cockpit camera advances their 36-tick servos at 0x39c82 and
+  0x39c98. At 14 ticks per update, six held Ctrl+arrow samples moved the
+  original camera 19.97° right and 17.12° down. The port had moved it
+  59.7° right and 45° down. The fixed-tick path now matches 30 original
+  samples through the initial hold, release, reversal, and approach to
+  the 70° and 60° stops. Returning from the external camera clears both
+  cockpit look axes. Live Ctrl+arrow input uses one-tick steps from the
+  same elapsed game clock as torso aim and zoom. The camera interpolates
+  between servo steps. In 19 ms, the original shifts its demand by 0.615°
+  or 1.025° horizontally and 0.527° or 0.879° vertically. The live port now
+  reproduces the sampled demands at 120 and 240 FPS on OpenGL and Vulkan and
+  at 600 FPS on OpenGL. The servos keep slewing toward the demands on
+  release. The default paired reset sends both demands to zero, so the
+  camera eases back to centre.
+  Custom cockpit mouse and stick bindings now follow the original
+  absolute-axis rules. Mouse offsets of 128 produce the native 17.5° pan
+  and 15° downward tilt demands, which the camera reaches through its
+  36-tick servos. A dedicated pan reset recenters only the horizontal
+  offset and preserves the 15° tilt. Returning from the orbit recenters
+  both. A virtual flight-stick comparison also verified the calibrated
+  stick angles, a mouse taking over pan on movement, and the keyboard
+  taking over pan while the tilt stays fixed.
+  The original joystick driver rounds signed axis values at 0x10660 and
+  averages each physical-axis sample with its previous value at 0x10583.
+  The port now performs the integer filter once per DOS input poll and
+  shares the sample across flight controls. At the recorded 14-tick
+  cadence, six full-right virtual-stick polls produce 30.00°, 50.00°,
+  63.33°, 72.22°, 78.15°, and 82.10° of torso demand. All twelve sampled
+  demands and torso angles through the subsequent reversal match the
+  original driver and servo. The previous wall-clock filter held the
+  demand at 30.00° by the sixth poll in the same replay.
+  All 8,400 signed axis conversion cases match the original FLTSTCK
+  routine at 0x10a00. Twelve recorded camera headings also match with
+  the torso and cockpit pan bound to the same physical axis. At simulated
+  600 FPS the live demands and torso angles match the twelve one-tick
+  driver and servo values. The earlier port jumped to 5.00° on the sixth
+  poll. The native servo reaches 0.83° on that poll. At simulated 120 FPS,
+  all twelve samples also match across alternating one- and two-tick
+  updates. Live mouse pan and pitch use the same preceding-demand order.
+  A 21 ms mouse pulse between world updates now moves both servos by the
+  original one-tick increments with either the default axes or explicit
+  bindings. This pass completed 342 OpenGL sequences and three targeted
+  Vulkan sequences. The executable comparison at seed 47 passed all 84
+  groups and 210,949 checks.
+  The DOS-focused sweep after the zoom and pitch changes passed 239
+  sequences, including the shell audio check run separately with its
+  binary present. The live free-look changes passed 20 focused OpenGL
+  checks, four Vulkan checks, and the 40-case Satellite View sweep on OpenGL.
+- The 1 km High Detail floor added for modern displays left extra faces in
+  the original raster's painter queue. At 640 × 480, this changed the Irenes
+  face covering (1, 350) and two mountain texels during the Umber Wall glance.
+  The fixed DOS resolutions now use the authored distances. Native mode
+  keeps the extended High Detail range. The 640 × 480 opening comparison
+  matches all 15,052,800 palette indices across 49 scenarios on OpenGL.
+  The previous build matched 41 complete frames and 15,042,053 indices.
+  All four paired moving-camera viewports also match on OpenGL.
+- Integer projection reverses the screen winding of a thin triangle in
+  Irenes and a thin quad during the Jade Falcon training glance. It also
+  merges corners of triangles in Rust Heart, Temper Edge and Umber Wall.
+  Conservative GPU coverage lets the DOS spans draw the original pixels.
+  Wider GPU depth spacing preserves the order of two overlapping faces in
+  Mary. Vulkan matches all 49 opening viewports, all four moving-camera
+  viewports, and three additional comparison viewports at 320 × 200 and
+  1024 × 768.
+- The OpenGL sweep before the short-press fix passed 585 headless sequences
+  across the DOS-focused sweep, remaining batches and fixture-specific runs.
+  The ISO movie check uses the same disc's assets on both sides. All 84
+  original-executable differential groups pass with seeds 593 and 20261216,
+  totaling 132,514 checks. The 59 DOS objective runs pass under AddressSanitizer
+  and UndefinedBehaviorSanitizer with zero fallbacks.
+- The later replay sweep passes all 345 OpenGL sequences and 15 focused Vulkan
+  sequences, including the Golden Spade damage and Umber Wall flight replays.
+  All 102 executable comparison groups pass 76,255 checks with seed 20261217.
+  Six collision, debris and outline groups pass another 21,244 checks with seed
+  620013. All 59 DOS objective runs pass again under both sanitizers.
+- An expanded differential comparison passed 90,446 checks across eight
+  groups, including projectile edge contact, positional sound, and leg
+  heading. Five tilted faces distinguish the later editions' float test
+  from DOS. The DOS fixed-point hit tests match on all 24,006 face cases.
 - **High-refresh map motion.** The live map samples unit translations and
   moving scenery halfway between simulation updates when they travel at
   least half a raster pixel. The camera continues to scroll on display
@@ -3283,6 +3970,27 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   tick 16845. A stationary NPC collision retry keeps the existing contact and doubles the
   rebound (0x1fdc8 and 0x2713b). The patroller reaches the recorded position at tick 16921 and
   takes the original firing check. The full replay matches 3,623 draws through tick 17852.
+- **Sighting range and ties.** The DOS target scan at 0x221c0 compares the
+  integer horizontal GPS range from 0x2a210 and rechecks it at 0x2238b. The
+  previous floating-point distance could move a target across the sighting limit
+  or break a tie. The original executable comparison found 390 differences in
+  4,424 cases and matches all 4,424 with the corrected range.
+- **Recon followers returning to formation.** The original FRECON rule tests
+  whether the leader is more than 300 m away. DOS 0x2304c resolves the leader
+  reference from the star table, including the player for star zero. DOS 0x22040
+  tests the horizontal GPS distance. The old port could choose another starmate
+  and used a floating-point distance. The comparison went from 749 differences
+  to zero across 1,808 cases around the threshold.
+- **Waypoint approach radii.** DOS converts the authored NAVP radius to
+  centimetres at 0x4f55e. The player's arrival check at 0x2a71e reads that
+  value directly. Mission objectives use a 200 m fallback for a zero radius
+  (0x162fd). AI approach rules and throttle use a 1 m minimum (0x228bd).
+  The default within-range rule converts this radius to signed whole metres
+  at 0x21e29. The executable comparison of the loader, rules and throttle
+  went from 243 differences to zero across 1,214 checks.
+  A modified Cadet Training fixture leaves the cockpit selector on a zero-radius
+  Nav Alpha after the objective has marked it visited. With the radius set to 1 m,
+  manual selection advances at 99 cm and stays on Alpha at 100 cm.
 - **Scorching Sand jump attack.** When a Jenner leaves the first phase of manoeuvre 9,
   DOS picks its weapon (0x2d5de) before rolling for the follow-up manoeuvre (0x2d6a9).
   The decision at tick 15553 now starts the recorded missile volley. All 1,992 draws
@@ -3312,6 +4020,18 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   visiting the next star. A node in a later star can force an earlier node to fail
   immediately, while the earlier star's result and current order are recomputed on its
   next visit. The direct comparison covers both table directions for completion and failure.
+- **Cold Crescent Teraformer blast.** DOS applies the entire update at 0x51f50
+  while the timer is positive, then subtracts the elapsed ticks. The radius grows
+  by 200 cm per tick up to the effect model's limit. The scenery pass at 0x51910
+  rounds damage to whole hit points on each update and uses an octagonal distance.
+  The detached-object pass at 0x2be00 uses a spherical distance and subtracts the
+  rounded value in raw 16.16 hit points, destroying a fragment below zero.
+  Ordinary explosion effects visit those two pools even when unit splash damage
+  is disabled (0x5165a and 0x5166f).
+  All 298 focused checks agree with DOS, including frames that cross blast expiry
+  and targets at the exact range boundary. OpenGL and Vulkan reproduce the white
+  flash and damage to the vents, ramps and exhausts. The test player 2.3 km from
+  the blast keeps its pre-blast health through the end of the effect.
 - **Sable Flame autopilot over a ridge.** The DOS steering controller retains its previous
   turn demand while airborne with autopilot engaged (0x27d63). The ground-speed controller
   resumes as the ’Mech descends. The Timber Wolf now matches the recorded positions at
@@ -3329,7 +4049,11 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   disengages autopilot, the Timber Wolf's first slope hit leaves it at (−14199, 593, 19045)
   on tick 12855, measured at the unit centre. The Mad Dog's first impact on the hill leaves
   it at (−39211, 560, 10698) on tick 12190. It keeps its attack manoeuvre until the
-  original range check on tick 13520. When an attacker interrupts navigation, the range check
+  original range check on tick 13520. In a separate continuous-autopilot capture,
+  all 783 horizontal positions per unit match for the player and the Mad Dog that
+  hits the ridge on tick 13121. The regression checks nine positions around that
+  first series of rebounds, including the larger rebound on tick 13197.
+  When an attacker interrupts navigation, the range check
   resolves the current enemy and keeps the waypoint for the return (0x2164f). Popping the
   temporary target lets the Mad Dog resume steering in the same update (0x22783 and 0x215c4).
   The port's slope recovery waits while the original controller steers away from the
@@ -3592,6 +4316,100 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
 
 ### Projected collision faces and DOS effects
 
+- DOS scenery collisions at 0x20a50 read the Collision Damage setting before
+  applying damage to either the ’Mech or the structure. The handler takes
+  the integer octagonal speed, subtracts 200,000 in 16.16 units, and divides
+  before tripling the damage and discarding its fractional points for the
+  structure. Scenery destruction can consume the retained attack credit
+  at 0x51aa0. A collision alone gives no kill credit. All 1,254 focused
+  comparisons match, including the first whole point of damage and scenery
+  with zero authored hit points.
+- DOS 0x20930 compares the contact normal against −56,756 and 46,341 in
+  16.16 units. It truncates the tonnage-scaled head damage and shifts the
+  damage down before applying it to each leg. All 3,708 focused checks
+  match, including the exact threshold values and odd damage amounts.
+  The landing check uses the same upper threshold at 0x271d9.
+- The DOS collision handler at 0x209a6 reads the 16.16 contact normal,
+  heading, and torso twist. Both scenery and unit impacts use the original
+  angle table and the last placed torso for players and AI. All 8,610
+  focused checks match, including the inclusive arm boundaries and angles
+  crossing 180°. In Pyre Light, a turning Firemoth collides with the
+  chemical plant. The original executable assigns 149,394 units of 16.16
+  damage to the left torso using the measured contact and last placed
+  pose. Advancing the turn first sends that hit to the left arm.
+- The DOS movement retry at 0x27109 can leave the original unit pointer
+  and replace its collision normal with a wall's. At 0x27212 the damage
+  uses the original unit's relative speed and the wall's bearing. In
+  the straight-on test the wall redirects 105,864 raw damage from the
+  left torso to the right torso. A zero-length retry preserves the
+  unit's bearing and doubles the rebound at 0x2713b, producing −903,750
+  instead of −451,875 raw Z velocity in the test. The full movement
+  and damage instructions match 1,608 comparisons for player and AI
+  movers, including a clear rebound and a second unit collision.
+- If scenery is struck first and the retry contacts a unit, DOS
+  0x27205 selects unit damage and 0x272a4 selects cue 240. In the
+  fast wall-rebound test, the mover takes 45,369 raw torso damage
+  with the structure still at 100 HP. The original port applied
+  120,987 raw torso damage, took a point from the structure and played
+  cue 200. The below-threshold unit hit plays cue 240 with zero damage.
+  The cue volume uses the Z velocity the unit scan wrote into the
+  attempted vector. With a sphere as the first contact, both scenery
+  outputs at 0x27115 are zero and the mover keeps the projected Z of
+  38 cm in the test. All 3,514 player and AI comparisons match across
+  both shapes and both Collision Damage settings.
+- DOS 0x20570 visits loose wreck parts and solid scenery spheres in
+  collision-list order. An earlier solid sphere ends the test without
+  moving the loose part. When a loose part comes first, DOS can kick it
+  and skips later spheres. The face intersection in 0x1fca0 still runs.
+  A stationary overlap skips later spheres without a kick. All 16,064
+  movement comparisons match, including both list orders, online and
+  wreck controller states, and a wall behind the overlapping spheres.
+  The 59 scripted objective runs all succeed under sanitizers with
+  zero fallbacks. Disabling only the falling-wreck kicks restores
+  nine of the ten changed completion times. In Maroon Flower, the
+  trace records a detached part ahead of two solid spheres in the
+  collision list before the first changed hit. Letting the later
+  spheres block the move again restores the previous 275.4 s finish
+  time in the control, compared with 268.4 s using the DOS order.
+  In SWISSCN1 the pilot switches to aiming at a Nova's posed parts
+  after measuring a 12 m gap from the unit origin.
+- On an initial sphere-only impact, DOS 0x269ab initializes the first
+  scenery pointer to zero and 0x1fd97 leaves it there. At 0x20a50 the
+  mover still takes damage. The scenery damage handler at 0x51b7e
+  rejects the null object. In the executable fixture the mover takes
+  120,987 raw torso damage and the structure stays at 100 HP. With
+  clear flags at address zero the player hears cue 229. The previous
+  port took one hit point from the structure and used cue 200.
+  All 4,518 checks match across direct sphere, wall and unit contacts.
+- The DOS segment fallback at 0x1c720 clips a type-3 scenery sphere at
+  its integer projection distance, retains the ray direction, and leaves
+  the sphere normal available to subsequent queries. A start inside the
+  sphere uses distance 10 and derives its normal from the segment start.
+  A zero-distance projection leaves the ray unclipped. The fixture
+  matches all 2,504 comparisons, including an overlapping second sphere
+  and types 4 and 6, which the movement ray skips. The stock DOS archive
+  has no authored type-3 objects, and the Jills of Duty collision list
+  contains none during the speed discrepancy.
+- When a type-6 scenery sphere is the second contact, DOS 0x1fd97
+  leaves the caller's previous scenery pointer in the retry slot.
+  Running the original frame dispatch from 0x15d84 through 0x24810
+  and both movement callbacks shows the units using the same stack address. A clear
+  wall rebound leaves a zero slot for the next unit-to-sphere rebound
+  and that unit keeps Z = −40 cm. A wall rebound blocked by a second
+  wall leaves its pointer and the next unit restores Z = 0 cm.
+  Inserting a turret with an active rotation writes zero from the
+  matrix builder at 0x3b4d6 for all tested angles. Inserting an aircraft
+  writes an angle-dependent value at 0x3b4c9. At zero angles it writes
+  0x20000000 and the second unit restores Z = 0 cm. Both callbacks replace
+  the preceding unit's value.
+  The port trace of 139 archived mission replays found five sphere
+  retries, all on the Summoner in the extended Bone Machine run and all
+  returning the same sphere as the initial impact. The replay matches
+  all 12,007 recorded DOS random draws with the port's current projection.
+  Forcing every sphere retry to stop first changes a draw's range at DOS
+  tick 29,404. Forcing a stop at one recorded contact at a time leaves
+  the draw sequence intact. The original capture contains no actor pose
+  or saved stack value at those contacts, so it cannot resolve each retry.
 - The 16-bit Titanium executable's face tests at `0x1001941a`, `0x10019730` and `0x10019a46`
   use a half-open bounds check and visit edges in reverse order. The interpolated crossing
   is compared as a signed floating-point distance. All 20,285 projected-face cases match,

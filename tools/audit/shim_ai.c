@@ -4,6 +4,21 @@ void shim_set_dos(int on) { ai_dos_int = on; }
 float shim_nav_turn(float err) { return ai_nav_turn(err); }
 int32_t shim_dos_asin(int32_t v) { return dos_asin(v); }
 
+void shim_nav_approach(int distance, int radius, int out[3])
+{
+    const ai_library library = {0};
+    ai_mind mind;
+    ai_init(&mind, -1);
+    mind.state = AI_GODIRECT;
+    const ai_view view = {.has_goal = 1, .goal_dist = (float)distance, .goal_radius = (float)radius};
+    ai_rule rule = {.cond = 3, .cond_ref = 0x40};
+    out[0] = condition(&mind, &rule, &view);
+    rule.cond = 2;
+    out[1] = condition(&mind, &rule, &view);
+    ai_step(&library, &mind, &view, 0.1f, 18);
+    out[2] = (int)lroundf(mind.throttle * 1024.0f);
+}
+
 int shim_dos_descent_jets(int height, int velocity, int installed, int fuel, int held)
 {
     const ai_view view = {.world_height = (float)height, .vertical_speed = velocity / 65536.0f,

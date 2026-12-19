@@ -39,11 +39,12 @@ typedef struct {
     int32_t dos_rot[9];
     int32_t dos_mount_pitch;
     int     dos_limb_collidable;
+    int     dos_limb_slot;       /* detached object pool, separate from the physics body */
     int     dos_limb_sequence;   /* collision-list sequence of the original representation */
     int     dos_mount_pitch_pending;
     int32_t dos_velocity[3], dos_spin[3], dos_bottom;
     int32_t dos_centre[3];   /* sphere centre relative to the model origin */
-    float   dos_hit_points;  /* detached part durability (DOS 0x2b5ca) */
+    int32_t dos_hit_points;  /* 16.16 detached part durability (DOS 0x2b5ca) */
 } msim_debris;
 
 typedef struct {
@@ -113,7 +114,6 @@ typedef struct {
     unsigned     rng;
     uint16_t     dos_random[127]; /* Watcom draws, seeded once and reused by DOS rand (0x4a070). */
     unsigned     dos_random_index;
-    unsigned     dos_masc_seed;
     int          dos_boot_ticks;  /* startup time before the first supplied simulation frame */
     int          dos_frame_ticks;
     int          dos_chunk_age_on_spawn; /* elapsed ticks charged in the upcoming effect pass */
@@ -137,7 +137,9 @@ typedef struct {
     int          dos_player_anim_seq, dos_player_gait, dos_player_anim_rate, dos_player_anim_held;
     int          dos_player_anim_event;
     int          dos_power_request;  /* pending controller command: -1 shutdown, 1 restart */
+    void       (*on_dos_player_targets)(void);  /* selector commands between weapon release and lock */
     void       (*on_dos_player_gait)(void);  /* player gait sounds during the controller pass */
+    void       (*on_dos_player_late_controls)(void);  /* weapon selection, jettison and MASC before the power switch */
     void       (*on_dos_world_sound)(void);  /* scenery sound tasks after pooled debris */
     unsigned     dos_player_anim_phase;   /* phase at the player skeleton allocation */
     uint8_t      dos_shot_kinds[MSIM_DOS_MAX_SHOTS];
@@ -225,7 +227,7 @@ typedef struct {
     int32_t      eject_at;       /* sim ms the state 5 deadline was armed (0 none, -1 waiting for the DOS controller) */
     int          player_counted; /* the player's own loss is in the career counters (0x10016280: +0x34 / +0x36) */
     unsigned     shot_serial;    /* the last msim_shot id given */
-    unsigned     player_last_shot;   /* id of the player's newest projectile (engine DAT_1025a69c when a missile) */
+    unsigned     player_last_shot;   /* missile id available for the next weapon camera selection */
     void (*log)(void *user, const char *line);
     void        *log_user;
     int          player_vertical; /* 1: msim_step stands the player on the terrain (headless tools) */
@@ -395,9 +397,9 @@ static inline int msim_dos_frame_ticks(int32_t now, int32_t dt_ms)
     return (int)((((int64_t)now + dt_ms) * 182 / 1000) - ((int64_t)now * 182 / 1000));
 }
 void msim_step(msim *s, int32_t dt_ms);
-/* DOS 0x40bc0: obtain the positional sample's volume, pan and delay and account for its pitch draw. */
-int msim_dos_sound_at(msim *s, int32_t x, int32_t y, int32_t z, int32_t listener,
-                      int half, int account_pitch, int *pan, int *delay);
+/* DOS 0x40bc0: obtain the positional sample's volume, bearing and delay and account for its pitch draw. */
+int msim_dos_sound_at(msim *s, int32_t x, int32_t y, int32_t z,
+                      int half, int account_pitch, int32_t *bearing, int *delay);
 int msim_effect_sound(msim *s, int type);
 int msim_dos_sound_pitch(msim *s);
 /* STARTUP_MECH on a shut-down player (engine 0x1001b011: state 3 -> 0 when flag 4 is clear or overridden, "Powering
@@ -459,6 +461,7 @@ void msim_jet_flames(msim *s, float x, float y, float z, float heading);
 void msim_jet_flames_at(msim *s, const mech3d *m, float x, float y, float z, float heading, float sound_origin[3]);
 /* As msim_ground, also giving the chosen surface's normal (n[3]; up for boxes and the flat plane). */
 float msim_ground_n(const msim *s, float x, float z, float y, float *n);
+int32_t msim_dos_camera_min_y(const msim *s, float x, float z);
 /* Locomotion (engine 0x10019310): a step from (x0, z0) to (x, z) at height y is refused when steep
  * ground (normal y < 0.707) within 1 m ahead rises more than the step height (1 m), when the ground is
  * outside the window (more than 10 m up / 100 m down), or inside a type 1 obstacle. */
@@ -467,14 +470,17 @@ int  msim_can_step(const msim *s, float x0, float z0, float x, float z, float y)
  * unit `self` (-1 the player) from centre p0 to centre p1 touches another unit when the centres come closer than
  * r1 + r2 and closer than before. Returns the unit touched (-1 the player, else an actor; -2 none) with the contact normal
  * n (from its centre toward p1, unit length), its centre c, r1 + r2 (*rr) and its velocity ov (cm/tick). */
-void msim_dos_kick_debris(msim *s, int actor, const float end[3], const int32_t move_velocity[3]);
+/* Returns 1 when a detached part wins the DOS sphere scan. The same move
+ * then skips solid spheres and still tests terrain and scenery faces. */
+int  msim_dos_kick_debris(msim *s, int actor, const float start[3], const float end[3], const int32_t move_velocity[3]);
 int  msim_unit_contact(const msim *s, int self, const float p0[3], const float p1[3], float n[3], float c[3], float *rr, float ov[3]);
 /* Movement also shatters wrecks it runs into in DOS mode. */
 int  msim_move_unit_contact(msim *s, int self, const float p0[3], const float p1[3], float n[3], float c[3], float *rr, float ov[3]);
 int  msim_can_step_hr(const msim *s, float x0, float z0, float x, float z, float y, float H, float R);   /* H centre height, R contact radius (MGEO) */
 /* the same in 3D: the move also rises / falls by dy (an airborne unit's frame, combat_jets_dy; engine 0x10019310 ->
  * 0x1000b5e0 tests the whole (x, y, z) segment, extended by (1 - |u.y|) R + |u.y| H) */
-int  msim_can_move(const msim *s, float x0, float z0, float x, float z, float y, float dy, float H, float R);
+int  msim_can_move(const msim *s, float x0, float z0, float x, float z, float y, float dy, float H, float R,
+                   int debris_contact);
 int  msim_dos_contact_enabled(const combat_unit *mover);
 /* the same sphere test without the closing rule, against unit `other` only (-1 the player): is p1 inside its sphere?
  * (the engine's push-out of a unit set down inside another, 0x1000ba20) */
@@ -519,13 +525,13 @@ int  msim_world_impact(const msim *s, float x0, float z0, float *x, float *z, fl
 /* the same for a 3D move (msim_can_move): *dy the move's vertical part in, the vertical move made out; *vy the vertical
  * velocity (cm/tick) in (its share of |velocity|), the reflected one out */
 int  msim_world_impact3(msim *s, float x0, float z0, float *x, float *z, float y, float *dy, float H, float R,
-                        float heading_deg, float *speed, float *across, float *vy, int32_t dos_vel[2]);
+                        float heading_deg, float *speed, float *across, float *vy, int32_t dos_vel[2], int debris_contact);
 /* Inside a type 1 obstacle's XZ box (walls, buildings: engine 0x1000d520, any height)? n = its face normal. */
 int  msim_wall_at(const msim *s, float x, float z, float n[3]);
-/* the last msim_world_impact's object takes the walking-impact damage (engine 0x1000c3c0 -> 0x10046c20) of a unit
- * moving at speed cm/tick (owner -1 the player, else the actor); does that object have a thing (sound 0xc8 / 0xe5)? */
-void msim_impact_damage(msim *s, int owner, float speed);
-int  msim_impact_destructible(const msim *s);
+/* Apply damage after a scenery-initiated collision, using the mover's placed torso.
+ * Speed is the attempted movement speed in cm/tick. The owner is -1 for the player. */
+void msim_world_impact_damage(msim *s, int owner, float speed, const float normal[3], float heading, float twist);
+int  msim_impact_sound(const msim *s);
 /* the living armed enemy closest to the aim direction (degrees, game yaw) within
  * `cone` degrees and weapon range; -1 if none */
 int  msim_aim_target(const msim *s, float aim_yaw, float cone, float *distance);

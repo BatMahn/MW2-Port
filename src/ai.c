@@ -126,6 +126,12 @@ static int dos_waypoint_measure(const ai_mind *m, const ai_view *v, int slot, fl
     return 1;
 }
 
+static float ai_goal_radius(float radius)
+{
+    if (ai_dos_int) return fmaxf(radius, 100.0f);   /* DOS 0x228bd */
+    return radius > 100.0f ? radius : 10000.0f;
+}
+
 /* the rule's reference (engine 0x10011d20 resolves cond_ref with 0x10013400; the condition iterates it with
  * 0x10013a50): 0x40 the current target (+0x14e), 0x2a the assigned goal (+0x14c), 0x2101 the assigned nav (+0x16a),
  * 0x2201 my leader, 0x4201 the enemies. Gives the distance and the reference's radius (0x10013450: a nav point's
@@ -137,7 +143,7 @@ static int ref_get(const ai_mind *m, const ai_view *v, int ref, float *d, float 
     switch (ref) {
     case 0x2a:
         if (!v->has_goal) return 0;
-        *d = v->goal_dist; *radius = v->goal_radius > 100.0f ? v->goal_radius : 10000.0f;
+        *d = v->goal_dist; *radius = ai_goal_radius(v->goal_radius);
         return 1;
     case 0x2101:
         if (m->dos_nav) {
@@ -145,7 +151,7 @@ static int ref_get(const ai_mind *m, const ai_view *v, int ref, float *d, float 
             return dos_waypoint_measure(m, v, m->dos_saved_pt, d, NULL);
         }
         if (!v->navref_ok) return 0;
-        *d = v->navref_dist; *radius = v->navref_radius > 100.0f ? v->navref_radius : 10000.0f;
+        *d = v->navref_dist; *radius = ai_goal_radius(v->navref_radius);
         return 1;
     case 0x2201:
         if (!v->leader_ok) return 0;
@@ -189,6 +195,11 @@ static int condition(const ai_mind *m, const ai_rule *r, const ai_view *v)
         return ok && d > R;
     case 3:   /* within (0x10012a80): range 0 = the reference's radius, else as condition 1 */
         R = r->range == 0 ? rad : r->range == -3 ? 1e12f : (float)r->range * 100.0f;
+        if (ai_dos_int && r->range == 0) {
+            /* 0x21e29 converts the radius to signed 16-bit metres before 0x21f90. */
+            const int metres = (int16_t)((int)rad / 100);
+            R = metres == -3 ? 100000000.0f : (float)metres * 100.0f;
+        }
         return ok && ((en && v->provoked) || d < R);
     case 4: return m->target;                                                              /* keep current target */
     case 5: return 0;                                                                      /* event only */
@@ -1153,13 +1164,13 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
                 R = 3000.0f;
                 break;
             }
-            if (m->to_navref && v->navref_ok) { want = v->navref_bearing; dist = v->navref_dist; R = v->navref_radius > 100 ? v->navref_radius : 10000.0f; break; }
+            if (m->to_navref && v->navref_ok) { want = v->navref_bearing; dist = v->navref_dist; R = ai_goal_radius(v->navref_radius); break; }
             if (m->target && v->has_enemy) { want = v->enemy_bearing; dist = v->enemy_dist; R = 10000.0f; break; }
             if (!v->has_goal) { moving = 0; break; }
-            want = v->goal_bearing; dist = v->goal_dist; R = v->goal_radius > 100 ? v->goal_radius : 10000.0f; break;
+            want = v->goal_bearing; dist = v->goal_dist; R = ai_goal_radius(v->goal_radius); break;
         case AI_FOLLOW: case AI_RECON: case AI_PATROL:
             if (!v->has_goal) { moving = 0; break; }
-            want = v->goal_bearing; dist = v->goal_dist; R = v->goal_radius > 100 ? v->goal_radius : 10000.0f; break;
+            want = v->goal_bearing; dist = v->goal_dist; R = ai_goal_radius(v->goal_radius); break;
         default:
             moving = 0;
         }

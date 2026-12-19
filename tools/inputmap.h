@@ -21,6 +21,7 @@
 
 #include "sdlcompat.h"   /* SDL3 (SDL2 in the legacy build: SDL=2) */
 #include <stdio.h>
+#include <stdint.h>
 #include <string.h>
 #include <strings.h>
 #include <ctype.h>
@@ -41,6 +42,11 @@ typedef struct { int sign, device, code; } im_cond;   /* device 0 keyboard (code
  * the offset from the centre, -512..511; one SDL relative-motion unit is taken as one mickey (port) */
 typedef struct { SDL_Joystick *joy; SDL_MouseButtonFlags mouse_buttons; int mouse_x, mouse_y; } im_devstate;
 static im_devstate g_im_dev;
+enum { IM_DOS_STICK_AXES = 4, IM_DOS_LAST_POLL = -1 };
+static struct {
+    int32_t before[IM_DOS_STICK_AXES], target[IM_DOS_STICK_AXES], value[IM_DOS_STICK_AXES];
+    int polls;
+} g_im_dos_stick;
 #define IM_MAX_COND 8   /* conditions in a block: the sim takes 8 (0x47ed0, "chord too big" past them) */
 typedef struct { char name[40]; int ncond; im_cond c[IM_MAX_COND]; } im_rule;
 typedef struct { char action[40]; SDL_Keycode key; int ctrl, alt, shift; } im_bind;
@@ -426,6 +432,59 @@ static float im_read_axis(const im_cond *c, int continuous)
     return c->sign < 0 ? -v : v;
 }
 
+/* JOYSTICK.DLL 0x10660 and FLTSTCK.DLL 0x10a00 round the scaled axis in
+ * signed 16.16, then shift to a bin before stepping away from zero. */
+static int32_t im_dos_stick_target(int axis, int32_t raw)
+{
+    static const int32_t dead_zone[IM_DOS_STICK_AXES] = {8192, 8192, 13107, 0};
+    static const int32_t scale[IM_DOS_STICK_AXES] = {87381, 87381, 97090, 81920};
+    const int32_t dead = dead_zone[axis];
+    if (raw >= -dead && raw <= dead) return 0;
+    const int32_t deflection = raw < 0 ? raw + dead : raw - dead;
+    const int32_t scaled = (int32_t)(((int64_t)deflection * scale[axis] + 32768) >> 16);
+    const int32_t value = ((scaled >> 11) + (raw < 0 ? -1 : 1)) * 2048;
+    return value < -65536 ? -65536 : value > 65536 ? 65536 : value;
+}
+
+static int32_t im_dos_stick_filter(int32_t before, int32_t target, int polls)
+{
+    for (int i = 0; i < polls; i++) {
+        const int32_t next = (2 * before + target) / 3;
+        if (next == before) break;
+        before = next;
+    }
+    return before;
+}
+
+/* The DOS driver filters each physical axis once per input poll, before
+ * any bindings read it. A recorded frame polls once at its original interval. */
+static void im_dos_poll_stick(int polls, int reset)
+{
+    if (reset) memset(&g_im_dos_stick, 0, sizeof g_im_dos_stick);
+    if (!g_im_dev.joy || polls <= 0) return;
+    const int axes = SDL_GetNumJoystickAxes(g_im_dev.joy);
+    g_im_dos_stick.polls = polls;
+    for (int axis = 0; axis < IM_DOS_STICK_AXES; axis++) {
+        const int32_t raw = axis < axes ? SDL_GetJoystickAxis(g_im_dev.joy, axis) : 0;
+        const int32_t normalized = raw < 0 ? 2 * raw : (raw * 65536 + 16383) / 32767;
+        const int32_t target = im_dos_stick_target(axis, normalized);
+        g_im_dos_stick.before[axis] = g_im_dos_stick.value[axis];
+        g_im_dos_stick.target[axis] = target;
+        /* The two stick axes and rudder are filtered. Throttle is direct. */
+        g_im_dos_stick.value[axis] = axis == 3 ? target : im_dos_stick_filter(g_im_dos_stick.before[axis], target, polls);
+    }
+}
+
+static float im_read_dos_axis(const im_cond *c, int poll)
+{
+    const int axis = c->code - 100;
+    if (c->device != 1 || axis < 0 || axis >= IM_DOS_STICK_AXES) return im_read_axis(c, 0);
+    int32_t value = g_im_dos_stick.value[axis];
+    if (axis != 3 && poll >= 0 && poll < g_im_dos_stick.polls)
+        value = im_dos_stick_filter(g_im_dos_stick.before[axis], g_im_dos_stick.target[axis], poll);
+    return (float)(c->sign < 0 ? -value : value) / 65536.0f;
+}
+
 static int im_cond_held(const im_cond *c, const bool *ks)
 {
     int on;
@@ -463,7 +522,7 @@ static float im_mapped_axis(const inputmap *m, const char *control, const bool *
             else if (!im_cond_held(&r->c[k], ks)) ok = 0;
         }
         if (axis < 0) continue;
-        if (present) *present = 1;
+        if (present && !*present) *present = 1;
         if (ok) { v += im_read_axis(&r->c[axis], continuous); if (present) *present = 2; }   /* 2: a block's other conditions hold */
     }
     return v;
@@ -474,19 +533,82 @@ static float im_axis(const inputmap *m, const char *control, const bool *ks, int
     return im_mapped_axis(m, control, ks, device, present, 0);
 }
 
-/* the control is on now (any of its blocks holds) */
+static void im_recentre_axis(const im_cond *axis)
+{
+    if (axis->device == 2 && axis->code == 100) g_im_dev.mouse_x = 0;
+    if (axis->device == 2 && axis->code == 101) g_im_dev.mouse_y = 0;
+}
+
+/* DOS 0x486e0 clears a delta for each binding when no key claims it.
+ * 0x48b75 then reapplies the axis if the binding's conditions hold. */
+static int im_dos_delta_axes(const inputmap *m, const char *control, const bool *ks, float *value, int reset, int poll)
+{
+    int bindings = 0;
+    *value = 0.0f;
+    for (int i = 0; i < m->nrules; i++) {
+        const im_rule *r = &m->rules[i];
+        if (!r->ncond || strcmp(r->name, control) != 0) continue;
+        const im_cond *axis = &r->c[0];
+        if (axis->code < 100 || axis->code >= 200) continue;
+        if (axis->device != 2 && (axis->device != 1 || !g_im_dev.joy)) continue;
+        bindings++;
+        if (reset) {
+            im_recentre_axis(axis);
+            continue;
+        }
+        int condition = 1;
+        for (int k = 1; k < r->ncond && condition; k++) condition = im_cond_held(&r->c[k], ks);
+        *value = condition ? im_read_dos_axis(axis, poll) : 0.0f;
+    }
+    return bindings;
+}
+
+/* DOS 0x47d80 / 0x48b22. Binding records share a control value but each
+ * remembers its own last axis reading. Changed bindings write in map order. */
+static int im_dos_absolute_axes(const inputmap *m, const char *control, const bool *ks,
+                               float *previous, float *value, int keys_active, int reset, int poll)
+{
+    int bindings = 0;
+    for (int i = 0; i < m->nrules; i++) {
+        const im_rule *r = &m->rules[i];
+        if (!r->ncond || strcmp(r->name, control) != 0) continue;
+        const im_cond *axis = &r->c[0];
+        if (axis->code < 100 || axis->code >= 200) continue;
+        if (axis->device != 2 && (axis->device != 1 || !g_im_dev.joy)) continue;
+        bindings++;
+        if (reset) {
+            im_recentre_axis(axis);
+            previous[i] = 0.0f;
+            continue;
+        }
+        int condition = 1;
+        for (int k = 1; k < r->ncond && condition; k++) condition = im_cond_held(&r->c[k], ks);
+        if (!condition) continue;
+        const float current = im_read_dos_axis(axis, poll);
+        if (!keys_active && current != previous[i]) {
+            *value = current;
+            previous[i] = current;
+        }
+    }
+    return bindings;
+}
+
+static int im_digital_rule_held(const im_rule *rule, const bool *ks)
+{
+    for (int i = 0; i < rule->ncond; i++) {
+        const im_cond *condition = &rule->c[i];
+        if (condition->device != 0 && condition->code >= 100 && condition->code < 200) return 0;
+        if (!im_cond_held(condition, ks)) return 0;
+    }
+    return rule->ncond > 0;
+}
+
+/* The control is on when any of its bindings is active. */
 static int im_held(const inputmap *m, const char *control, const bool *ks)
 {
-    int i, k;
-    for (i = 0; i < m->nrules; i++) {
-        const im_rule *r = &m->rules[i];
-        int ok = r->ncond > 0;
-        if (strcmp(r->name, control) != 0) continue;
-        for (k = 0; k < r->ncond && ok; k++) {
-            if (r->c[k].device != 0 && r->c[k].code >= 100 && r->c[k].code < 200) ok = 0;   /* axis blocks: im_axis */
-            else if (!im_cond_held(&r->c[k], ks)) ok = 0;
-        }
-        if (ok) return 1;
+    for (int i = 0; i < m->nrules; i++) {
+        const im_rule *rule = &m->rules[i];
+        if (strcmp(rule->name, control) == 0 && im_digital_rule_held(rule, ks)) return 1;
     }
     return 0;
 }
@@ -530,11 +652,7 @@ static void im_menu_recentre(const inputmap *m, const char *control)
     int i, k;
     for (i = 0; i < m->nrules; i++) {
         if (strcmp(m->rules[i].name, control) != 0) continue;
-        for (k = 0; k < m->rules[i].ncond; k++) {
-            const im_cond *c = &m->rules[i].c[k];
-            if (c->device == 2 && c->code == 100) g_im_dev.mouse_x = 0;
-            if (c->device == 2 && c->code == 101) g_im_dev.mouse_y = 0;
-        }
+        for (k = 0; k < m->rules[i].ncond; k++) im_recentre_axis(&m->rules[i].c[k]);
     }
 }
 

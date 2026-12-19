@@ -956,10 +956,11 @@ static int dos_palette_spans(const wv *v0, int lev, int flat)
     }
     g_lastpoly = s0;
     /* Use the original span origin for shading and dither, even when skipping offscreen rows and runs. */
+    const int last_row = ybot < ymax ? ybot : ymax;
     dos_gouraud_edge edges[2];
-    dos_gouraud_start(edges, V, CF, m, top);
-    for (y = V[top][1] > ymin ? V[top][1] : ymin; y <= ybot && y <= ymax; y++) {
-        const dos_gouraud_span span = dos_gouraud_row(edges, V, CF, m, top, ybot, y);
+    dos_gouraud_start(edges, V, CF, m, top, ymin);
+    for (y = V[top][1] > ymin ? V[top][1] : ymin; y <= last_row; y++) {
+        const dos_gouraud_span span = dos_gouraud_row(edges, V, CF, m, top, last_row, y);
         const int x0 = span.x, w = span.width, st = span.step;
         const int py = ybase - y;
         const float y0n = ((float)py - (float)G.vp[1]) / (float)G.vp[3] * 2.0f - 1.0f, y1n = ((float)(py + 1) - (float)G.vp[1]) / (float)G.vp[3] * 2.0f - 1.0f;
@@ -1589,10 +1590,15 @@ static void world_tri(const wv *v0, const wv *v1, const wv *v2)
     }
 #endif
     if (D->u_wire[3] > 0.0f) {   /* the wireframe: the inside black, the polygon's own edges in the layer's colour */
-        static const float black[4] = {0, 0, 0, 1};
+        float black[4] = {0, 0, 0, 1};
         int wc = (fl->emask >> 3) & 7;
         float ec[4] = {D->u_wire[0], D->u_wire[1], D->u_wire[2], 1.0f};
-        if (wc == 1) { ec[0] = 0.0f; ec[1] = 48.0f / 255.0f; ec[2] = 212.0f / 255.0f; }
+        if (D->u_wire[3] == 2.0f) {
+            static const int index[] = {0, 7, 11, 3, 8};
+            dos_colour(0.0f, black);
+            if (wc >= 1 && wc <= 4) dos_colour((float)index[wc], ec);
+        }
+        else if (wc == 1) { ec[0] = 0.0f; ec[1] = 48.0f / 255.0f; ec[2] = 212.0f / 255.0f; }
         else if (wc == 2) { ec[0] = 252.0f / 255.0f; ec[1] = 24.0f / 255.0f; ec[2] = 24.0f / 255.0f; }
         else if (wc == 3) { ec[0] = 252.0f / 255.0f; ec[1] = 204.0f / 255.0f; ec[2] = 0.0f; }
         else if (wc == 4) { ec[0] = 60.0f / 255.0f; ec[1] = 0.0f; ec[2] = 0.0f; }

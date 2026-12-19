@@ -55,6 +55,13 @@ static inline int32_t dos_sin(int32_t a)
 }
 static inline int32_t dos_cos(int32_t a) { return dos_sin(a + 0x5a0000); }
 
+/* 0x40d10 pans a stored 16.16 sound bearing relative to the camera. */
+static inline int dos_sound_pan(int32_t bearing, int32_t listener)
+{
+    const int pan = 64 + (dos_sin(listener - bearing) >> 23);
+    return pan < 15 ? 15 : pan > 111 ? 111 : pan;
+}
+
 /* 0x3a8b7 interpolates the inverse of the quarter-wave table. */
 static inline int32_t dos_asin(int32_t v)
 {

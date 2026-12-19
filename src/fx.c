@@ -3,6 +3,7 @@
  */
 #include "fx.h"
 #include "bwd.h"
+#include "dos_raster.h"
 #include "wtb.h"
 
 #include <math.h>
@@ -123,6 +124,50 @@ static void fx_load_dos_billboard(fx_dos_billboard *billboard, const wtb_object 
     billboard->valid = 1;
 }
 
+/* Preserve both windings and their first vertices. A DOS type-3 card
+ * uses the authored polygon for enhancement, just as a textured card does. */
+void fx_dos_outline_load(fx_dos_outline *outline, const wtb_object *object,
+                         const int32_t scale[3], unsigned draw_flags)
+{
+    *outline = (fx_dos_outline){.draw_flags = draw_flags};
+    if (object->poly_count > FX_DOS_OUTLINE_FACES) return;
+    for (int i = 0; i < object->poly_count; i++) {
+        const wtb_poly *poly = &object->polys[i];
+        if (poly->n < 3 || poly->n > 4) { outline->count = 0; return; }
+        fx_dos_outline_face *face = &outline->face[i];
+        face->count = poly->n;
+        for (int j = 0; j < face->count; j++) {
+            const wtb_vertex *v = &object->verts[poly->idx[j]];
+            face->vertex[j][0] = (int32_t)((int64_t)v->x * (scale[0] ? scale[0] : 1));
+            face->vertex[j][1] = (int32_t)((int64_t)v->y * (scale[1] ? scale[1] : 1));
+            face->vertex[j][2] = (int32_t)((int64_t)v->z * (scale[2] ? scale[2] : 1));
+        }
+        int64_t edge[3], cross[3] = {0};
+        for (int axis = 0; axis < 3; axis++)
+            edge[axis] = (int64_t)face->vertex[1][axis] - face->vertex[0][axis];
+        for (int j = 2; j < face->count && !(cross[0] || cross[1] || cross[2]); j++) {
+            int64_t second[3];
+            for (int axis = 0; axis < 3; axis++)
+                second[axis] = (int64_t)face->vertex[j][axis] - face->vertex[1][axis];
+            cross[0] = edge[1] * second[2] - edge[2] * second[1];
+            cross[1] = edge[2] * second[0] - edge[0] * second[2];
+            cross[2] = edge[0] * second[1] - edge[1] * second[0];
+        }
+        face->normal[0] = face->normal[1] = face->normal[2] = -1;
+        dos_normalize_cross(cross, face->normal);
+        outline->count++;
+    }
+}
+
+int fx_dos_outline_place(const fx_dos_outline_face *face, const dos_matrix *pose,
+                         const int32_t eye[3], int32_t placed[4][3])
+{
+    dos_matrix_point(pose, face->vertex[0], placed[0]);
+    if (!dos_placed_face_front(face->normal, pose, placed[0], eye)) return 0;
+    for (int i = 1; i < face->count; i++) dos_matrix_point(pose, face->vertex[i], placed[i]);
+    return face->count;
+}
+
 static int fx_scene_uses_second_pool(prj_archive *a, const char *scene)
 {
     prj_record record;
@@ -152,6 +197,7 @@ int fx_load(prj_archive *a, const char *dos_scene, fx_defs *d)
     bwd_chunk *c;
     int n, k, model = -1, scale = 1, run[FX_FRAMES], nrun = 0, run_closed = 0;
     float sc3[3] = {1, 1, 1};
+    int32_t dos_scale[3] = {1, 1, 1};
     memset(d, 0, sizeof *d);
     for (k = 0; k < FX_TYPES; k++) d->anim[k] = -1;
 
@@ -201,7 +247,8 @@ int fx_load(prj_archive *a, const char *dos_scene, fx_defs *d)
                 int q;
                 for (q = 0; q < 3; q++) {
                     const uint8_t *d3 = c[k].data + 6 + 4 * q;
-                    sc3[q] = (float)(int32_t)(d3[0] | d3[1] << 8 | d3[2] << 16 | (uint32_t)d3[3] << 24);
+                    dos_scale[q] = (int32_t)(d3[0] | d3[1] << 8 | d3[2] << 16 | (uint32_t)d3[3] << 24);
+                    sc3[q] = (float)dos_scale[q];
                     if (sc3[q] == 0) sc3[q] = 1;   /* 0x100420b0: 0 -> 1 */
                 }
             }
@@ -214,14 +261,17 @@ int fx_load(prj_archive *a, const char *dos_scene, fx_defs *d)
             if (si < FX_CARD_SLOTS)
                 d->dos_restart[type][si] = texslot < 512 ? texslot : -1;
             if (si > 0 && si < FX_CARD_SLOTS && model >= 0 &&
-                (d->card_n[type][0] > 0 || d->dos_billboard[type][0].valid)) {
+                (d->card_n[type][0] > 0 || d->dos_billboard[type][0].valid || d->dos_outline[type][0].count)) {
                 prj_record mr;
                 if (prj_read(a, prj_find_type(a, "POLY"), model, &mr) == 0) {
                     wtb_model m;
                     if (wtb_parse(mr.data, mr.size, &m) == 0) {
                         if (m.object_count > 0) {
                             card_polys(d, type, si, &m.objects[0], sc3);
-                            if (dos_scene) fx_load_dos_billboard(&d->dos_billboard[type][si], &m.objects[0], sc3, draw_flags);
+                            if (dos_scene) {
+                                fx_load_dos_billboard(&d->dos_billboard[type][si], &m.objects[0], sc3, draw_flags);
+                                fx_dos_outline_load(&d->dos_outline[type][si], &m.objects[m.object_count - 1], dos_scale, draw_flags);
+                            }
                         }
                         wtb_free(&m);
                     }
@@ -260,7 +310,10 @@ int fx_load(prj_archive *a, const char *dos_scene, fx_defs *d)
                          * JET0, MZL0); otherwise bits 4-11 (LAS0, XPL0, PPC0, BUL0: equal to XPLO's field) */
                         if (o->poly_count > 0 && (o->polys[0].color & 0x8000)) d->anim[type] = 0x100 | (o->polys[0].color & 0xFF);
                         card_polys(d, type, 0, o, sc3);
-                        if (dos_scene) fx_load_dos_billboard(&d->dos_billboard[type][0], o, sc3, draw_flags);
+                        if (dos_scene) {
+                            fx_load_dos_billboard(&d->dos_billboard[type][0], o, sc3, draw_flags);
+                            fx_dos_outline_load(&d->dos_outline[type][0], &m.objects[m.object_count - 1], dos_scale, draw_flags);
+                        }
                         wtb_free(&m);
                     }
                     prj_record_free(&mr);
@@ -332,6 +385,13 @@ const fx_dos_billboard *fx_billboard(const fx_defs *d, const fx_live *e)
     if (!e->dos || e->slot < 0 || e->slot >= FX_CARD_SLOTS) return NULL;
     const fx_dos_billboard *billboard = &d->dos_billboard[e->type][e->slot];
     return billboard->valid ? billboard : NULL;
+}
+
+const fx_dos_outline *fx_outline(const fx_defs *d, const fx_live *e)
+{
+    if (!e->dos || e->slot < 0 || e->slot >= FX_CARD_SLOTS) return NULL;
+    const fx_dos_outline *outline = &d->dos_outline[e->type][e->slot];
+    return outline->count ? outline : NULL;
 }
 
 int fx_frame(const fx_defs *d, const fx_world *w, const fx_live *e, int32_t now)

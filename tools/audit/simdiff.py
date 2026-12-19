@@ -10,12 +10,14 @@ Modelled on the GBL port's tools/audit/simdiff.py; MW2.EXE's controller offsets 
 import ctypes, os, random, sys, math, struct
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
+from itertools import product
 from multiprocessing import get_context
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mw2emu
 from unicorn import UC_HOOK_CODE
-from unicorn.x86_const import UC_X86_REG_EIP, UC_X86_REG_FPCW
+from unicorn.x86_const import (UC_X86_REG_DS, UC_X86_REG_EFLAGS, UC_X86_REG_EIP, UC_X86_REG_ES, UC_X86_REG_FPCW,
+                               UC_X86_REG_GDTR, UC_X86_REG_SS)
 s32 = mw2emu.s32
 
 BUILD = os.environ.get('SIMDIFF_BUILD', '/tmp/simdiff_build')
@@ -65,6 +67,48 @@ def dif_block(e, invuln=0, coll=1, heat=1, level=1):
     d = e.alloc(8); e.write(d, bytes([0, invuln, 1, coll, heat, level, 0, 0])); e.w32(DIFPTR, d); return d
 
 @test
+def dos_viewport_spans(rep, rnd, n):
+    """Compare clipped and coincident polygon edges with the DOS flat rasterizer."""
+    e = mw2emu.Emu()
+    gdt = e.alloc(16)
+    e.write(gdt + 8, struct.pack('<Q', 0x00cf93000000ffff))
+    e.uc.reg_write(UC_X86_REG_GDTR, (0, gdt, 15, 0))
+    for register in (UC_X86_REG_SS, UC_X86_REG_DS, UC_X86_REG_ES):
+        e.uc.reg_write(register, 8)
+
+    width, height, ink = 39, 23, 69
+    pixels, pane, window, verts = e.alloc(width * height), e.alloc(12), e.alloc(20), e.alloc(8 * 24)
+    e.write(pane, struct.pack('<III', pixels, width - 1, height - 1))
+    e.write(window, struct.pack('<IIIII', pane, 0, 0, width - 1, height - 1))
+    compare = lib('msim').shim_dos_raster_spans
+    row = ctypes.c_int32 * 2
+    compare.argtypes = [ctypes.POINTER(row), ctypes.c_int, ctypes.c_int, ctypes.POINTER(row)]
+    compare.restype = None
+    polygons = [[(33, -1), (33, -1), (29, -3), (35, 35)],
+                [(10, -10), (29, -5), (19, 0)], [(7, -2), (22, -10), (40, 0)]]
+    shape = [(-10, -9), (-10, -9), (14, -12), (31, -3), (34, 18), (12, 26), (-8, 10)]
+    for _ in range(n * 4):
+        x, y = rnd.randint(-30, 50), rnd.randint(-40, 30)
+        start, step = rnd.randrange(len(shape)), rnd.choice((-1, 1))
+        order = [shape[(start + i * step) % len(shape)] for i in range(len(shape))]
+        polygons.append([(sx + x, sy + y) for sx, sy in order])
+    for polygon in polygons:
+        for i, (x, y) in enumerate(polygon):
+            e.write(verts + 24 * i, struct.pack('<iii', x, y, ink << 16))
+        e.write(pixels, bytes(width * height))
+        e.call(0x59180, stack=(window, len(polygon), verts))
+        expected = e.read(pixels, width * height)
+        spans = (row * height)(*(row(0, -1) for _ in range(height)))
+        compare((row * len(polygon))(*(row(*p) for p in polygon)), len(polygon), height, spans)
+        actual = bytearray(width * height)
+        for y, (left, right) in enumerate(spans):
+            for x in range(max(left, 0), min(right, width - 1) + 1):
+                actual[y * width + x] = ink
+        rep.check(actual == expected, f'{polygon}: DOS and port coverage differ on '
+                                      f'{sum(a != b for a, b in zip(actual, expected))} pixels')
+
+
+@test
 def dos_objective_nav_reach(rep, rnd, n):
     """Compare the original objective's spherical reach test (0x16190)."""
     port = lib('msim')
@@ -92,6 +136,138 @@ def dos_objective_nav_reach(rep, rnd, n):
         native = e.call(0x16190, eax=ref, edx=0)
         actual = port.shim_objective_nav_reach(x, y, z, radius)
         rep.check(actual == native, ((x, y, z, radius), native, actual))
+
+@test
+def dos_nav_approach_range(rep, rnd, n):
+    """Compare authored NAVP range, default approach rules and throttle."""
+    e = emu()
+    actor, inputs, chunk = e.alloc(0x200), e.alloc(0x50), e.alloc(0x40)
+    nav = 0xf8b30
+    e.w32(PLAYER, 1)
+    e.w32(0x96288, 1)
+    e.w32(0xf8a40, actor)
+    e.w32(actor + 0x20, actor)
+    e.w32(actor + 0x4c, inputs)
+    e.w32(nav, 1)
+    e.stub(0x2ac10)  # The arrival rule's subsequent waypoint selection.
+    load = lib('msim').shim_loaded_nav_radius
+    compare = lib('ai').shim_nav_approach
+    out = (ctypes.c_int * 3)()
+    cases = [(0, 0), (0, 100), (1, 1), (1, 100), (1, 101), (1, 200), (1, 201)]
+    for _ in range(n * 2):
+        metres = rnd.choice((0, 1, 5, 30, 100, 450, 32767, 32768, 65533, 65535))
+        edge = max(metres, 1) * 100 * rnd.choice((1, 2))
+        cases.extend((metres, edge + offset) for offset in (-1, 0, 1))
+    for metres, distance in cases:
+        e.w16(chunk + 0x20, metres)
+        e.run(0x4f55e, 0x4f572, ecx=nav, edx=chunk)
+        radius = e.rs32(nav + 0x10)
+        actual_radius = load(metres)
+        rep.check(actual_radius == radius, f'{metres} m NAVP: DOS {radius}, port {actual_radius}')
+        e.w32(actor + 0x50, distance)
+        reached = e.call(0x21e00, eax=actor, edx=0x100, ebx=0) != 0
+        distant = e.call(0x22040, eax=actor, edx=0x100, ebx=0) != 0
+        approach = e.call(0x22880, eax=0x100)
+        throttle = e.call(0x228d0, eax=actor, edx=approach)
+        compare(distance, radius, out)
+        expected = (int(reached), int(distant), throttle)
+        rep.check(tuple(out) == expected, f'{radius} cm radius, {distance} cm away: DOS {expected}, port {tuple(out)}')
+
+@test
+def dos_sighting_range(rep, rnd, n):
+    """Compare the crew's condition-7 sighting choice and range limit (0x221c0)."""
+    e = emu()
+    objects = [e.alloc(0x200) for _ in range(5)]
+    observer, wingman = objects[1], objects[3]
+    chosen, nearest = e.alloc(4), e.alloc(4)
+    e.w32(PLAYER, 0)
+    e.w32(0x961c8, len(objects))
+    e.w32(0xd3ff0 + 4, 0)
+    for i, (unit, table) in enumerate(zip(objects, (0, 1, 2, 1, 3))):
+        e.w32(0xf8a40 + i * 4, unit)
+        e.w32(unit + 4, i)
+        e.w32(unit + 8, table)
+        e.w32(unit + 0x40, unit)
+    for table, alliance in enumerate((0, 1, 0, 2)):
+        e.w8(0xfb571 + 0x26 * table, alliance)
+
+    def star_members(em):
+        result = em.reg('edx')
+        em.w32(result, observer)
+        em.w32(result + 4, wingman)
+        return 2
+
+    e.stub(0x23f50, star_members)
+    e.stub(0x1df00, ret=1)
+    vec = ctypes.c_int32 * 3
+    compare = lib('msim').shim_dos_sighting_target
+    compare.argtypes = [ctypes.POINTER(vec), ctypes.c_int, ctypes.c_int, ctypes.c_int]
+    cases = [((9000, 6500, 0), (10000, 0, 0), 105), ((9900, 6000, 0), (12000, 0, 0), 100),
+             ((9000, 0, 0), (10000, 6500, 0), 105), ((10000, 0, 0), (10000, 0, 0), 101),
+             ((0, 12000, 100), (10000, 0, 0), 110), ((10000, 0, 0), (10000, 0, 0), 100)]
+    cases.extend((tuple(rnd.randint(-18000, 18000) for _ in range(3)),
+                  tuple(rnd.randint(-18000, 18000) for _ in range(3)), rnd.randint(70, 300)) for _ in range(n * 3))
+    for _ in range(n * 2):
+        metres = rnd.choice((50, 100, 250, 600, 1500))
+        radius = 100 * metres
+        x, x2 = (rnd.randint(-radius, radius) for _ in range(2))
+        z = math.isqrt(radius * radius - x * x)
+        z2 = math.isqrt(radius * radius - x2 * x2)
+        cases.extend(((x, 8000, z + offset), (radius + 100, 0, 0), metres) for offset in (-1, 0, 1))
+        cases.append(((x, 8000, z), (x2, -4000, -z2), metres + 1))
+    for first, second, metres in cases:
+        positions = (first, (0, 0, 0), second, (100, 0, 0), (100, 0, 100))
+        for unit, point in zip(objects, positions):
+            for axis, value in enumerate(point):
+                e.w32(unit + 0x50 + axis * 4, value)
+        for claimed, defending in ((-1, 0), (0, 0), (2, 0), (2, 1)):
+            e.w16(wingman + 0x146, 3 if claimed >= 0 else 0)
+            e.w16(wingman + 0x14a, (0x200 | claimed) if claimed >= 0 else 0)
+            e.w16(0xa5750 + 0x2e8a + 0x3c, 4 if defending else 1)
+            e.call(0x221c0, eax=observer, edx=0x4201, ebx=metres, ecx=chosen, stack=(nearest,))
+            target = e.r16(chosen)
+            expected = target & 0xff if target else -1
+            actual = compare((vec * 5)(*(vec(*p) for p in positions)), metres * 100, claimed, defending)
+            rep.check(actual == expected, f'{first}, {second}, {metres} m, claimed {claimed}, defend {defending}: '
+                                          f'DOS {expected}, port {actual}')
+
+@test
+def dos_recon_leader_range(rep, rnd, n):
+    """Check FRECON's 300 m return-to-formation rule against DOS 0x22040."""
+    e = emu()
+    units = [e.alloc(0x200) for _ in range(3)]
+    e.w32(PLAYER, 0)
+    e.w32(0x961c8, len(units))
+    e.w32(0xfb564, 0x200)
+    e.w32(0xfb564 + 0x26, 0x202)
+    for i, unit in enumerate(units):
+        e.w32(0xf8a40 + i * 4, unit)
+        e.w32(unit + 4, i)
+        e.w32(unit + 0x40, unit)
+    e.stub(0x1df00, ret=1)
+
+    point = ctypes.c_int32 * 3
+    compare = lib('msim').shim_dos_recon_follows
+    compare.argtypes = [ctypes.POINTER(point), ctypes.c_int]
+    cases = [(0, 8000, 29999), (0, 8000, 30000), (0, 8000, 30001), (18000, -8000, -24000)]
+    for _ in range(n * 3):
+        x = rnd.randint(-30000, 30000)
+        z = math.isqrt(30000 * 30000 - x * x)
+        sign = rnd.choice((-1, 1))
+        cases.extend((x, rnd.randint(-8500, 8500), sign * (z + offset)) for offset in (-1, 0, 1))
+    for delta in cases:
+        origin = tuple(rnd.randint(-200000, 200000) for _ in range(3))
+        leader = tuple(a + b for a, b in zip(origin, delta))
+        decoy = (origin[0] + rnd.choice((25000, 35000)), origin[1], origin[2])
+        for player_star in (False, True):
+            e.w32(units[1] + 8, 0 if player_star else 1)
+            positions = (leader, origin, decoy) if player_star else (decoy, origin, leader)
+            for unit, position in zip(units, positions):
+                for axis, coordinate in enumerate(position):
+                    e.w32(unit + 0x50 + axis * 4, coordinate)
+            expected = bool(e.call(0x22040, eax=units[1], edx=0x2201, ebx=300))
+            actual = compare((point * 3)(*(point(*p) for p in positions)), player_star)
+            rep.check(actual == expected, f'{delta}, player star {player_star}: DOS {expected}, port {actual}')
 
 @test
 def heat_state(rep, rnd, n):
@@ -1020,6 +1196,75 @@ def dos_scenery_contact(rep, rnd, n):
                   'case %d: DOS %d %s, port %d %s' % (case, winner, expected, port, list(actual)))
 
 @test
+def dos_mixed_sphere_move(rep, rnd, n):
+    """DOS 0x1fca0 tests solid and detached spheres in one ordered scan."""
+    e = mw2emu.Emu()
+    head, solid, debris, wall = (e.alloc(0x60) for _ in range(4))
+    box, model, listener = e.alloc(24), e.alloc(0x100), e.alloc(12)
+    e.w32(0x95b44, head)
+    e.w32(0x9701c, listener)
+    for obj in (solid, debris):
+        e.w32(obj + 0x24, 6)
+    e.w16(debris + 2, 0x50)
+    e.w32(debris + 0x18, model)
+    e.w16(wall, 0x200)
+    e.w32(wall + 0x44, box)
+    mover, obj, hit = e.alloc(0x180), e.alloc(0x100), e.alloc(8)
+    coordinates = [e.alloc(4) for _ in range(3)]
+    e.w32(mover, obj)
+    e.w32(mover + 0xcc, 200)
+    e.w32(obj + 0x54, 200)
+    kicks = []
+    e.stub(0x2b310)
+    e.stub(0x2bbb0, lambda em: kicks.append(em.reg('eax')))
+    e.stub(0x40cf0, pops=4)
+    centres_type, result = ctypes.c_int32 * 8, ctypes.c_int32 * 8
+    compare = lib('msim').shim_dos_mixed_sphere_move
+    compare.argtypes = [ctypes.c_int] * 5 + [centres_type, result]
+    for sample in range(n + 1):
+        radius = rnd.randint(120, 250) if sample else 160
+        sphere_size = rnd.randint(40, 120) if sample else 100
+        for index, value in enumerate((-300, 300, 100, 300, 50 + radius, 100 + radius)):
+            e.w32(box + 4 * index, value)
+        for index, value in enumerate((0, 200, 75 + radius, 330)):
+            e.w32(wall + 0x34 + 4 * index, value)
+        e.w32(mover + 0xe8, radius)
+        for wreck, debris_first in product((0, 1), repeat=2):
+            e.w32(mover + 0xa0, 4 if wreck else 2)
+            first, second = (debris, solid) if debris_first else (solid, debris)
+            e.w32(head + 0x10, first)
+            e.w32(first + 0x10, second)
+            for has_wall, speed in ((0, 450000), (1, 450000), (0, 0), (1, 0)):
+                e.w32(second + 0x10, wall if has_wall else 0)
+                e.w32(mover + 0x108, speed)
+                for solid_outside, debris_outside in ((0, 0), (1, 0), (0, 1), (1, 1)):
+                    offset = radius + sphere_size
+                    solid_position = (offset if solid_outside else 0, 200, 80, sphere_size)
+                    debris_position = (offset if debris_outside else 0, 200, 80, sphere_size)
+                    for part, position in ((solid, solid_position), (debris, debris_position)):
+                        for index, value in enumerate(position):
+                            e.w32(part + 0x34 + 4 * index, value)
+                    e.w32(hit, 0)
+                    e.w32(hit + 4, 0)
+                    e.w32(mover + 0xa4, 0)
+                    e.w32(mover + 0xf4, 0)
+                    e.w32(mover + 0xf8, 0)
+                    e.w32(mover + 0xfc, speed)
+                    kicks.clear()
+                    stopped = e.call(0x1fca0, eax=mover, edx=hit, ebx=hit + 4, ecx=0,
+                                     stack=(0, 60, *coordinates))
+                    kind = (1 if e.r32(hit) else 2) if stopped else 0
+                    point = [e.rs32(ptr) for ptr in coordinates] if kind == 2 else [0] * 3
+                    normal = [e.rs32(0x95ad4 + 4 * k) for k in range(3)] if kind else [0] * 3
+                    expected = [kind, len(kicks)] + point + normal
+                    actual = result()
+                    valid = compare(wreck, debris_first, radius, has_wall, speed,
+                                    centres_type(*solid_position, *debris_position), actual)
+                    context = (sample, wreck, debris_first, has_wall, speed, solid_outside, debris_outside)
+                    rep.check(valid and expected == list(actual), (context, expected, list(actual)))
+
+
+@test
 def terrain_child_bounds(rep, rnd, n):
     """DOS 0x1cfe0 splits odd and negative intervals without dropping integer positions."""
     L = lib('msim')
@@ -1077,10 +1322,10 @@ def projectile_obstruction(rep, rnd, n):
 
 @test
 def dos_mixed_contact(rep, rnd, n):
-    """The DOS list resolves scenery and hulls together, with the first eligible member retaining a tie."""
+    """Compare the DOS hit and the scratch normal left for the next terrain query."""
     e = emu()
     L = lib('msim')
-    out = (ctypes.c_int32 * 4)()
+    out = (ctypes.c_int32 * 7)()
     L.shim_dos_mixed_contact.argtypes = [ctypes.c_int] * 4 + [type(out)]
     head, segment, hit = e.alloc(32), e.alloc(0x38), e.alloc(4)
     world, leg, arm = [e.alloc(0x60) for _ in range(3)]
@@ -1105,16 +1350,158 @@ def dos_mixed_contact(rep, rnd, n):
         order = [world, arm, leg] if world_first else [arm, leg, world]
         for a, b in zip([head] + order, order + [0]):
             e.w32(a + 0x10, b)
+        for axis in range(3):
+            e.w32(0x95abc + 4 * axis, 0)
         e.call(0x1d840, eax=segment, edx=0, ebx=200, ecx=0, stack=(0, 200, 2400))
         original_hit = e.call(0x1c3f0, eax=segment, edx=hit, ebx=7 if skip_unit else 0)
         obj = e.r32(hit) if original_hit else 0
         original = [1 if obj == world else 2 if obj else 0,
                     e.r16(obj + 0x16) if obj in (leg, arm) else 0,
-                    e.rs32(segment + 16) if obj else 0,
-                    e.rs32(segment + 20) if obj else 0]
+                    e.rs32(segment + 16) if obj else 0, e.rs32(segment + 20) if obj else 0]
+        original += [e.rs32(0x95abc + 4 * axis) for axis in range(3)]
         L.shim_dos_mixed_contact(z, unit_z, world_first, skip_unit, out)
         rep.check(list(out) == original, 'box %d sphere %d first %d skip %d: DOS %s port %s' %
                   (z, unit_z, world_first, skip_unit, original, list(out)))
+
+@test
+def dos_terrain_sibling_normals(rep, rnd, n):
+    """The closest quadtree leaf supplies the ray and the last hit leaves its normal."""
+    e = emu()
+    root, segment, model = e.alloc(0x30), e.alloc(0x38), e.alloc(0x18 + 8 * 0x2c)
+    leaves = [e.alloc(0x30), e.alloc(0x30)]
+    faces = [e.alloc(0x50), e.alloc(0x50)]
+    data = (
+        ((0, 0, -536870912), [(-100, -100, 200), (-100, 100, 200), (150, 100, 200), (150, -100, 200)]),
+        ((240095971, 0, -480191942), [(-100, -100, 350), (-100, 100, 350), (150, 100, 475), (150, -100, 475)]),
+    )
+    for index, ((normal, vertices), leaf, face) in enumerate(zip(data, leaves, faces)):
+        bounds = [bound(v[axis] for v in vertices) for axis in range(3) for bound in (min, max)]
+        for slot, value in enumerate(bounds):
+            e.w32(leaf + 4 * slot, value)
+        e.w32(leaf + 0x18, 1)
+        e.w32(leaf + 0x2c, face)
+        e.w16(face + 2, 4)
+        e.w32(face + 4, 0x40)
+        for axis, value in enumerate(normal):
+            e.w32(face + 0x14 + 4 * axis, value)
+        for corner, vertex in enumerate(vertices):
+            row = 4 * index + corner
+            e.w8(face + 0x40 + corner, row)
+            for axis, value in enumerate(vertex):
+                e.w32(model + 0x18 + 0x2c * row + 0xc + 4 * axis, value)
+    for slot, value in enumerate((-100, 150, -100, 100, 200, 475)):
+        e.w32(root + 4 * slot, value)
+    for reverse, order in enumerate((leaves, leaves[::-1])):
+        for slot, leaf in enumerate(order):
+            e.w32(root + 0x1c + 4 * slot, leaf)
+        e.call(0x1d840, eax=segment, edx=0, ebx=0, ecx=0, stack=(120, 0, 600))
+        e.call(0x1d960, eax=segment)
+        hit = e.call(0x1d4d0, eax=root, edx=model, ebx=segment)
+        original = [e.rs32(segment + offset) for offset in (0x30, 0xc, 0x10, 0x14)]
+        original += [e.rs32(0x95abc + 4 * axis) for axis in range(3)]
+        out = (ctypes.c_int32 * 7)()
+        lib('msim').shim_dos_terrain_siblings(reverse, out)
+        rep.check(hit and original == list(out), f'child order {reverse}, DOS {original}, port {list(out)}')
+
+
+@test
+def dos_sphere_ray(rep, rnd, n):
+    """Compare the scenery movement ray's integer sphere fallback and retained normal."""
+    e = emu()
+    head, first, second = (e.alloc(0x50) for _ in range(3))
+    segment, selected = e.alloc(0x38), e.alloc(4)
+    e.w32(0x95b44, head)
+    e.w32(head + 0x10, first)
+    e.w32(first + 0x10, second)
+    vec, pair, values = (ctypes.c_int32 * size for size in (3, 2, 8))
+    compare = lib('msim').shim_dos_sphere_ray
+    compare.argtypes = [vec, vec, pair, values, values]
+    compare.restype = None
+    out = values()
+    cases = [((0, 0, 0), (0, 0, 700), (3, 3), (0, 0, 250, 80, 0, 0, 120, 70)),
+             ((0, 0, 0), (0, 0, 700), (3, 3), (20, 0, 20, 80, 0, 0, -200, 70)),
+             ((0, 0, 0), (0, 0, 700), (3, 3), (0, 0, 250, 80, 70, 0, 65, 85)),
+             ((0, 0, 0), (0, 0, 700), (4, 6), (0, 0, 250, 80, 0, 0, 100, 60))]
+    for _ in range(n * 5):
+        start = tuple(rnd.randint(-150, 150) for _ in range(3))
+        end = (start[0] + rnd.randint(-400, 400), start[1] + rnd.randint(-400, 400), start[2] + 700)
+        types = tuple(rnd.choice((3, 3, 4, 6)) for _ in range(2))
+        balls = tuple(rnd.randint(-300, 300) for _ in range(2)) + (rnd.randint(-300, 850), rnd.randint(20, 350))
+        balls += tuple(rnd.randint(-300, 300) for _ in range(2)) + (rnd.randint(-300, 850), rnd.randint(20, 350))
+        cases.append((start, end, types, balls))
+    for start, end, types, spheres in cases:
+        for i, obj in enumerate((first, second)):
+            e.w32(obj + 0x24, types[i])
+            for axis in range(4):
+                e.w32(obj + 0x34 + 4 * axis, spheres[i * 4 + axis])
+        for axis in range(3):
+            e.w32(0x95abc + 4 * axis, axis + 1)
+        e.call(0x1d840, eax=segment, edx=start[0], ebx=start[1], ecx=start[2], stack=end)
+        e.call(0x1d960, eax=segment)
+        e.call(0x1c510, eax=segment, edx=selected)
+        obj = e.r32(selected)
+        expected = [1 if obj == first else 2 if obj == second else 0, e.rs32(segment + 0x30)]
+        expected += [e.rs32(0x95abc + 4 * axis) for axis in range(3)]
+        expected += [e.rs32(segment + 0x24 + 4 * axis) for axis in range(3)]
+        compare(vec(*start), vec(*end), pair(*types), values(*spheres), out)
+        rep.check(expected == list(out), (start, end, types, spheres, expected, list(out)))
+
+
+@test
+def dos_camera_ground(rep, rnd, n):
+    """Compare the external camera minimum and the scratch normal it leaves."""
+    e = emu()
+    head, eye, roof, deck, tile = [e.alloc(0x60) for _ in range(5)]
+    roof_box, deck_box = e.alloc(24), e.alloc(24)
+    leaf, face, model = e.alloc(0x30), e.alloc(0x50), e.alloc(0x18 + 4 * 0x2c)
+    e.w32(0x95b44, head)
+    for obj, box in ((roof, roof_box), (deck, deck_box)):
+        e.w16(obj, 0x200)  # The world bounds are already computed.
+        e.w32(obj + 0x44, box)
+    e.w32(tile + 0x24, 5)
+    e.w32(tile + 0x1c, model)
+    e.w32(tile + 0x44, leaf)
+    e.w32(leaf + 0x18, 1)
+    e.w32(leaf + 0x2c, face)
+    e.w16(face + 2, 4)
+    e.w32(face + 4, 0x40)
+    e.w32(face + 0x14, -(1 << 28) - 1)
+    e.w32(face + 0x18, 1 << 29)
+
+    heights_type, out_type = ctypes.c_int32 * 3, ctypes.c_int32 * 4
+    compare = lib('msim').shim_dos_camera_ground
+    compare.argtypes = [heights_type, ctypes.c_int, ctypes.c_int, ctypes.c_int, out_type]
+    compare.restype = None
+    cases = [((15000, 10000, 0), (0, 0, 0)), ((-150, -200, -250), (501, 22000, 401)),
+             ((0, -100, -150), (0, -1000, 0)), ((500, 200, 1800), (1100, 0, 1100)),
+             ((13000, 13000, 0), (900, 0, -900)), ((12000, 16000, -800), (1000, 0, 0))]
+    cases.extend((tuple(rnd.randint(-17000, 22000) for _ in range(3)),
+                  (rnd.randint(-1500, 1500), rnd.randint(-22000, 30000), rnd.randint(-1500, 1500)))
+                 for _ in range(n * 5))
+    for heights, (x, y, z) in cases:
+        for index, value in enumerate((x, y, z)):
+            e.w32(eye + 4 * index, value)
+        for box, values in ((roof_box, (-700, 700, -20000, heights[0], -700, 700)),
+                            (deck_box, (-400, 900, -20000, heights[1], -900, 400)),
+                            (leaf, (-1000, 1000, heights[2] - 500, heights[2] + 500, -1000, 1000))):
+            for index, value in enumerate(values):
+                e.w32(box + 4 * index, value)
+        for index, (vx, vz) in enumerate(((-1000, -1000), (-1000, 1000), (1000, 1000), (1000, -1000))):
+            e.w8(face + 0x40 + index, index)
+            for axis, value in enumerate((vx, heights[2] + vx // 2, vz)):
+                e.w32(model + 0x18 + 0x2c * index + 0xc + 4 * axis, value)
+        for terrain_first, order in enumerate(((roof, deck, tile), (tile, deck, roof))):
+            for a, b in zip((head,) + order, order + (0,)):
+                e.w32(a + 0x10, b)
+            for axis, value in enumerate((3000, -7000, 5300)):
+                e.w32(0x95abc + 4 * axis, value)
+            expected = [e.call(0x393d0, eax=eye)]
+            expected += [e.rs32(0x95abc + 4 * axis) for axis in range(3)]
+            out = out_type()
+            compare(heights_type(*heights), x, z, terrain_first, out)
+            rep.check(list(out) == expected, f'heights {heights}, eye {(x, y, z)}, terrain first {terrain_first}: '
+                                            f'DOS {expected}, port {list(out)}')
+
 
 @test
 def projectile_convergence(rep, rnd, n):
@@ -1571,15 +1958,18 @@ def dos_random_stream(rep, rnd, n):
     e.call(0x49fe0, eax=0)
     count = 2 * 127 + 16
     words = ctypes.c_uint * count
-    limits = words(*(rnd.choice((1, 2, 6, 10, 364, 32768)) for _ in range(count)))
+    # Zero asks the shim to use the same draw for the MASC decision.
+    limits = words(*(rnd.choice((1, 2, 6, 10, 60, 364, 32768)) if i % 2 else 0 for i in range(count)))
     got = words()
     shim = lib('msim').shim_dos_random
     shim.argtypes = [ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint), ctypes.c_int]
     shim.restype = None
     shim(limits, got, count)
     for i, limit in enumerate(limits):
-        want = e.call(RAND, eax=limit)
-        rep.check(want == got[i], 'draw %d, limit %d: DOS %d port %d' % (i, limit, want, got[i]))
+        raw = e.call(RAND, eax=limit or 60)
+        want = raw if limit else int(raw == 12)
+        draw = 'limit %d' % limit if limit else 'MASC'
+        rep.check(want == got[i], 'draw %d, %s: DOS %d port %d' % (i, draw, want, got[i]))
 
 
 @test
@@ -2002,6 +2392,94 @@ def dos_splash_lifetime(rep, rnd, n):
 
 
 @test
+def dos_blast_damage(rep, rnd, n):
+    """Compare nuclear and ordinary DOS blast updates for each target type."""
+    e = emu()
+    unit, ctrl, shape, node = [e.alloc(0x200) for _ in range(4)]
+    thing, debris = 0xf4ac0, 0xfd68c
+    pool, pool_node, pool_shape = 0x156ff0, e.alloc(0x80), e.alloc(0x80)
+    settings = dif_block(e, heat=0)
+    e.w32(pool_node + 0x6c, pool_shape)
+    e.w32(0x961c8, 1)
+    e.w32(0xf8a40, unit)
+    e.w32(unit + 0x20, ctrl)
+    e.w32(0x961cc, 1)
+    e.w32(0x96c84, 1)
+    e.w32(0x101eac, shape)
+    e.w32(node + 0x6c, shape)
+    e.w32(0x9ee48, -1)
+    # Keep the actual radius checks and HP updates. Stub unit damage to
+    # sample the four-register calls and detached destruction below zero HP.
+    damaged = {}
+    e.stub(0x26270, lambda em: damaged.update({em.reg('ebx'): em.reg('edx')}))
+    e.stub(0x2b800, lambda em: em.w8(debris + em.reg('eax') * 17, 0))
+    compare = lib('msim').shim_dos_blast_frame
+    vec = ctypes.c_int * 3
+    out = (ctypes.c_int * 6)()
+    cases = [
+        (0, 12, 0, 141000, 100, (0, 0, 0), 16 << 16),
+        (1, 8, 0, 141000, 100, (0, 0, 0), 16 << 16),
+        (7, 8, 0, 141000, 100, (0, 0, 0), 1),
+        (8, 8, 0, 141000, 100, (0, 0, 0), 1),
+        (19, 3, 2000, 141000, 200, (5999, 0, 0), 0),
+        (19, 3, 2000, 141000, 200, (6000, 0, 0), 1),
+        (19, 3, 2000, 141000, 200, (6001, 0, 0), 2),
+        (18, 3, 140600, 141000, 100, (141000, 0, 0), 0),
+        (18, 0, 140600, 141000, 100, (0, 0, 0), 0),
+        (18, -1, 140600, 141000, 100, (0, 0, 0), 0),
+        (16, 90, 0, 0, 0, (65536, 0, 0), 5),
+        (8, 80, 800, 141000, 100, (1500, 2000, 0), 1),
+    ]
+    for _ in range(n):
+        ticks, remaining = rnd.randrange(64), rnd.randint(-4, 120)
+        radius, cap, size = rnd.randint(0, 10000), rnd.randint(10000, 141000), rnd.randint(0, 200)
+        edge = min(radius + ticks * 200, cap) + size
+        geometry = rnd.choice(((edge + rnd.randint(-2, 2), 0, 0),
+                               (edge * 3 // 5, edge * 4 // 5, 0),
+                               tuple(rnd.randint(-edge, edge) for _ in range(3))))
+        cases.append((ticks, remaining, radius, cap, size, geometry, rnd.choice((0, 1, 2, 4, 16 << 16))))
+    ordinary = [(ticks, -1, 800, 141000, 100, (dist, 0, 0), 3)
+                for ticks in (7, 127, 128, 129, 256, 384) for dist in (899, 900, 901)]
+    for mode, case in ([(0, case) for case in cases] +
+                       [(mode, case) for mode in (1, 2) for case in ordinary]):
+        ticks, remaining, radius, cap, size, offset, debris_hp = case
+        origin = tuple(rnd.randint(-400000, 400000) for _ in range(3))
+        point = tuple(p + d for p, d in zip(origin, offset))
+        e.w32(TICKS, ticks)
+        e.w32(0x9ee54, remaining)
+        e.w32(0x15391c, radius)
+        e.w32(0x153920, cap)
+        for axis, pos in enumerate(point):
+            e.w32(0x153910 + 4 * axis, origin[axis])
+            e.w32(unit + 0x50 + 4 * axis, pos)
+            e.w32(shape + 0x34 + 4 * axis, pos)
+        e.w32(ctrl + 0xe8, size)
+        e.w32(shape + 0x40, size)
+        scenery_hp = rnd.choice((0, 100))
+        e.w32(thing + 8, scenery_hp)
+        e.w8(debris, 1)
+        e.w32(debris + 1, node)
+        e.w32(debris + 9, debris_hp)
+        damaged.clear()
+        if mode:
+            e.w8(settings + 2, mode == 1)
+            e.w32(pool, pool_node)
+            for axis, pos in enumerate(origin):
+                e.w32(pool + 4 + 4 * axis, pos)
+            e.w32(pool + 16, 1000)
+            e.w32(pool + 20, 1)
+            e.w32(pool + 32, 7)
+            e.w32(pool_shape + 0x40, radius)
+            e.call(0x515c0)
+        else:
+            e.call(0x51f50)
+        native = (e.rs32(0x9ee54), e.rs32(0x15391c), damaged.get(1, 0), damaged.get(7, 0),
+                  e.r32(thing + 8), e.rs32(debris + 9) if e.r8(debris) else -1)
+        compare(mode, ticks, remaining, radius, cap, vec(*origin), vec(*point), size, scenery_hp, debris_hp, out)
+        rep.check(native == tuple(out), (mode, case, native, tuple(out)))
+
+
+@test
 def dos_volley_sound_order(rep, rnd, n):
     """0x52080 shares the first-shot flag between weapon slots until a round is released."""
     e = emu()
@@ -2348,6 +2826,179 @@ def dos_unit_bounce(rep, rnd, n):
 
 
 @test
+def dos_unit_rebound_contact(rep, rnd, n):
+    """Compare the full movement retry and damage for a unit collision near a wall."""
+    # The unit bounce test stops inside a block that the full scan executes.
+    e = mw2emu.Emu()
+    dif_block(e)
+    head, wall, box = e.alloc(0x60), e.alloc(0x60), e.alloc(24)
+    e.w32(0x95b44, head)
+    e.w16(wall, 0x200)
+    e.w32(wall + 0x44, box)
+    for axis, value in enumerate((-300, 300, 100, 300, -150, -100)):
+        e.w32(box + 4 * axis, value)
+    for axis, value in enumerate((0, 200, -125, 330)):
+        e.w32(wall + 0x34 + 4 * axis, value)
+
+    objects = [e.alloc(0x100) for _ in range(3)]
+    controls = [e.alloc(0x180) for _ in objects]
+    mover = controls[0]
+    e.w32(0x961c8, 5)
+    for obj, control, tons in zip(objects, controls, (50, 50, 35)):
+        e.w32(obj + 0x20, control)
+        e.w32(obj + 0x54, 200)
+        e.w32(obj + 0x7c, -1)
+        e.w32(control, obj)
+        e.w32(control + 0xa0, 2)
+        e.w32(control + 0xcc, 200)
+        e.w32(control + 0xe4, tons)
+    e.w32(0xf8a40 + 4 * 3, objects[1])
+    e.w32(objects[1] + 4, 3)
+    e.w32(objects[2] + 4, 4)
+    e.w32(controls[1] + 0x108, 15000)
+    e.w32(controls[2] + 0x108, 23000)
+    hits = []
+    e.stub(0x26270, lambda em: hits.append((em.reg('ebx'), em.reg('edx'))))
+    frame = mw2emu.STACK_TOP - 0x800
+    vec, result = ctypes.c_int32 * 3, ctypes.c_int32 * 18
+    compare = lib('msim').shim_dos_unit_retry
+    compare.argtypes = [ctypes.c_int32] * 8 + [vec, result]
+    for sample in range(n + 1):
+        radius, target_radius = (rnd.randint(160, 350), rnd.randint(160, 350)) if sample else (200, 200)
+        heading, twist = (rnd.randrange(-180, 180) * 65536, rnd.randrange(-60, 60) * 65536) if sample else (0, 0)
+        velocity = (rnd.randrange(300000, 1400000), 0, rnd.randrange(15000, 600000)) if sample else (900000, 0, 400000)
+        e.w32(objects[0] + 0x60, heading)
+        e.w32(objects[0] + 0x6c, twist)
+        e.w32(mover + 0xe8, radius)
+        e.w32(objects[1] + 0x58, radius + target_radius - 40)
+        e.w32(objects[2] + 0x58, -radius - target_radius - 20)
+        for control in controls[1:]:
+            e.w32(control + 0xe8, target_radius)
+        for self in (-1, 0):
+            e.w32(objects[0] + 4, self + 2)
+            for slot in (1, 2):
+                e.w32(0xf8a40 + 4 * slot, objects[0] if slot == self + 2 else 0)
+            for name in ('clear', 'wall', 'stopped', 'unit'):
+                start = -40 if name == 'stopped' else 0
+                e.w32(objects[0] + 0x58, start)
+                e.w32(objects[0] + 0x7c, -1)
+                e.w32(0xf8a40 + 4 * 4, objects[2] if name == 'unit' else 0)
+                e.w32(head + 0x10, wall if name == 'wall' else 0)
+                e.w32(mover + 0xa4, 0)
+                for axis, raw in enumerate(velocity):
+                    e.w32(mover + 0x100 + 4 * axis, raw)
+                for offset, value in ((0x1a, 0), (0x4a, 0), (0x1e, 32 - start), (0x7e, mover), (0x3e, 0)):
+                    e.w32(frame + offset, value)
+                hits.clear()
+                e.run(0x27063, 0x27224)
+                target = e.r32(e.r32(frame + 0x3e) + 4)
+                end = [e.rs32(frame + offset) for offset in (0x22, 0x26, 0x2a)]
+                bounce = [e.rs32(mover + 0xf4 + 4 * k) for k in range(3)]
+                normal = [e.rs32(0x95ad4 + 4 * k) for k in range(3)]
+                damage = [0] * 8
+                for loc, raw in hits:
+                    damage[loc - 1] += raw
+                expected = [target] + end + bounce + normal + damage
+                actual = result()
+                valid = compare(self, name == 'wall', name == 'stopped', name == 'unit',
+                                radius, target_radius, heading, twist, vec(*velocity), actual)
+                rep.check(valid and expected == list(actual), (sample, self, name, expected, list(actual)))
+
+
+@test
+def dos_scenery_rebound_unit_damage(rep, rnd, n):
+    """Compare damage and sound for wall, sphere, and unit contacts."""
+    e = mw2emu.Emu()
+    # The DOS collision path reads the flags at offset two even when its
+    # scenery pointer is null. The empty mapping supplies clear flags.
+    e.uc.mem_map(0, 0x1000)
+    difficulty = dif_block(e)
+    head, wall, box = e.alloc(0x60), e.alloc(0x60), e.alloc(24)
+    e.w32(0x95b44, head)
+    e.w32(head + 0x10, wall)
+    e.w16(wall, 0x200)
+    e.w16(wall + 2, 0x200)
+    e.w32(wall + 0x44, box)
+    e.w32(0x96c84, 1)
+    e.w32(0x101eac, wall)
+    objects = [e.alloc(0x100) for _ in range(2)]
+    controls = [e.alloc(0x180) for _ in objects]
+    mover = controls[0]
+    e.w32(0x961c8, 4)
+    for obj, control, tons in zip(objects, controls, (50, 35)):
+        e.w32(obj + 0x20, control)
+        e.w32(obj + 0x54, 200)
+        e.w32(obj + 0x7c, -1)
+        e.w32(control, obj)
+        e.w32(control + 0xa0, 2)
+        e.w32(control + 0xcc, 200)
+        e.w32(control + 0xe4, tons)
+    e.w32(objects[1] + 4, 3)
+    building, frame = 0xf4ac0, mw2emu.STACK_TOP - 0x800
+    e.w32(0x96ef4, 1)
+    hits, cues = [], []
+    e.stub(0x26270, lambda em: hits.append((em.reg('ebx'), em.reg('edx'))))
+    e.stub(SND, lambda em: cues.append(em.reg('eax')), pops=4)
+    e.stub(0x28c70)
+    e.stub(0x2b260, ret=2)
+    e.stub(0x51060, pops=24)
+    vec, result = ctypes.c_int32 * 3, ctypes.c_int32 * 21
+    compare = lib('msim').shim_dos_scenery_unit_retry
+    compare.argtypes = [ctypes.c_int32] * 8 + [vec, vec, result]
+    cases = ((0, 0, 1, 0), (0, 1, 1, 100000), (0, 1, 1, 500000), (0, 1, 0, 500000),
+             (1, 0, 0, 0), (1, 0, 1, 0), (1, 1, 1, 100000), (1, 1, 1, 500000), (1, 1, 0, 500000))
+    for sample in range(n + 1):
+        radius, target_radius = (rnd.randint(160, 350), rnd.randint(160, 350)) if sample else (200, 200)
+        heading, twist = (rnd.randrange(-180, 180) * 65536, rnd.randrange(-60, 60) * 65536) if sample else (0, 0)
+        velocity = (rnd.randrange(800000, 1400000), 0, rnd.randrange(15000, 600000)) if sample else (900000, 0, 400000)
+        e.w32(objects[0] + 0x60, heading)
+        e.w32(objects[0] + 0x6c, twist)
+        e.w32(mover + 0xe8, radius)
+        e.w32(controls[1] + 0xe8, target_radius)
+        for axis, value in enumerate((-300, 300, 100, 300, radius - 100, radius - 50)):
+            e.w32(box + 4 * axis, value)
+        e.w32(wall + 0x38, 200)
+        for self in (-1, 0):
+            e.w32(objects[0] + 4, self + 2)
+            for slot in (1, 2):
+                e.w32(0xf8a40 + 4 * slot, objects[0] if slot == self + 2 else 0)
+            for sphere, hit_unit, damage, relative_x in cases:
+                target_velocity = (velocity[0] - relative_x, 0, 15000)
+                e.w32(wall + 0x24, 6 if sphere else 0)
+                e.w32(wall + 0x3c, -radius - 62 if sphere else radius - 75)
+                e.w32(wall + 0x40, 100 if sphere else 330)
+                e.w32(objects[1] + 0x58, radius + target_radius + 18 if sphere else -radius - target_radius - 110)
+                e.w8(difficulty + 3, damage)
+                e.w32(0xf8a40 + 4 * 3, objects[1] if hit_unit else 0)
+                e.w32(objects[0] + 0x7c, -1)
+                e.w32(mover + 0xa4, 0)
+                e.w32(0xfb534, 0)
+                e.w32(building + 8, 100)
+                for axis, (own, other) in enumerate(zip(velocity, target_velocity)):
+                    e.w32(mover + 0x100 + 4 * axis, own)
+                    e.w32(controls[1] + 0x100 + 4 * axis, other)
+                for offset, value in ((0x1a, 0), (0x4a, 0), (0x1e, -50 if sphere else 32),
+                                      (0x3a, 0), (0x3e, 0), (0x6e, int(self < 0)), (0x7e, mover)):
+                    e.w32(frame + offset, value)
+                hits.clear()
+                cues.clear()
+                e.run(0x27063, 0x27366)
+                target = e.r32(frame + 0x3e)
+                end = [e.rs32(frame + offset) for offset in (0x22, 0x26, 0x2a)]
+                bounce = [e.rs32(mover + 0xf4 + 4 * k) for k in range(3)]
+                normal = [e.rs32(0x95ad4 + 4 * k) for k in range(3)]
+                points = [0] * 8
+                for loc, raw in hits:
+                    points[loc - 1] += raw
+                expected = [e.r32(target + 4) if target else 0] + end + bounce + normal + points
+                expected += [e.r32(building + 8), cues[0] if cues else 0, e.rs32(mover + 0x108)]
+                actual = result()
+                valid = compare(self, sphere, hit_unit, damage, radius, target_radius, heading, twist,
+                                vec(*velocity), vec(*target_velocity), actual)
+                rep.check(valid and expected == list(actual), (sample, self, sphere, hit_unit, damage, expected, list(actual)))
+
+
+@test
 def dos_face_normal(rep, rnd, n):
     """Check the scaled cross product and table-normalized face vector of 0x3a4b9."""
     e = emu()
@@ -2369,6 +3020,252 @@ def dos_face_normal(rep, rnd, n):
         got_shift = shim(in_type(*vertices), got)
         rep.check((got_shift, list(got)) == (shift, want),
                   f'{vertices}: DOS {shift} {want} port {got_shift} {list(got)}')
+
+
+@test
+def dos_polygon_facing(rep, rnd, n):
+    """Compare the original normal, placement, and sign test for face admission."""
+    e = emu()
+    e.call(0x3aba0)
+    transform, normal, point, face, vertex = [e.alloc(size) for size in (48, 12, 12, 0x44, 0x2c)]
+    e.w16(face + 2, 3)
+    e.w32(face + 4, 0x40)
+    vec, mat, cross_type = ctypes.c_int32 * 3, ctypes.c_int32 * 12, ctypes.c_int64 * 3
+    check = lib('msim').shim_dos_face_front
+    check.argtypes = [cross_type, mat, vec, vec]
+    check.restype = ctypes.c_int
+    for sample in range(n * 3 + 3):
+        first = tuple(rnd.randint(-3000, 3000) for _ in range(3)) if sample >= 3 else (0, 0, 0)
+        step = tuple(rnd.randint(-3000, 3000) for _ in range(3)) if sample >= 3 else (50, 0, 10)
+        other = step if sample % 3 == 0 else tuple(rnd.randint(-3000, 3000) for _ in range(3))
+        second = tuple(x + d for x, d in zip(first, step))
+        third = tuple(x + d for x, d in zip(second, other))
+        ax, ay, az = step
+        bx, by, bz = other
+        cross = cross_type(ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx)
+        e.call(0x3a4b9, stack=(*first, *second, *third, normal, normal + 4, normal + 8))
+        angles = [rnd.randint(-180, 179) * 65536 for _ in range(3)] if sample >= 3 else [0, sample * 90 * 65536, 0]
+        offset = [rnd.randint(-100000, 100000) for _ in range(3)]
+        e.call(0x3b88b, stack=(transform, *angles, 0, 0, 0))
+        e.call(0x3aefc, eax=transform, edx=normal, ecx=normal + 4, stack=(normal + 8,))
+        for i, value in enumerate(offset):
+            e.w32(transform + 0x24 + i * 4, value)
+        matrix = mat(*(e.rs32(transform + 4*i) for i in range(12)))
+        for i, value in enumerate(first):
+            e.w32(point + 4*i, value)
+        e.call(0x3aefc, eax=transform, edx=point, ecx=point + 4, stack=(point + 8,))
+        placed = [e.rs32(point + 4*i) for i in range(3)]
+        for i in range(3):
+            e.w32(face + 0x14 + 4*i, e.r32(normal + 4*i))
+            e.w32(vertex + 0x0c + 4*i, placed[i])
+        for delta in ((600, 800, 1200), (-600, -800, -1200), (0, 0, 0), tuple(-d for d in step)):
+            eye = [p + d for p, d in zip(placed, delta)]
+            for addr, value in zip((0x14fe94, 0x14fe90, 0x14fe98), eye):
+                e.w32(addr, value)
+            e.run(0x3e1de, 0x3e25d, eax=face, edx=vertex)
+            flags = e.uc.reg_read(UC_X86_REG_EFLAGS)
+            native = bool(flags & 0x80) != bool(flags & 0x800)  # JL at 0x3e25d
+            actual = check(cross, matrix, vec(*first), vec(*eye))
+            rep.check(actual == native, (first, second, third, angles, eye, native, actual))
+
+
+@test
+def dos_wire_faces(rep, rnd, n):
+    """Compare the DOS Image Enhancement clip, fill and outline from the painter queue."""
+    e = mw2emu.Emu()
+    gdt = e.alloc(16)
+    e.write(gdt + 8, struct.pack('<Q', 0x00cf93000000ffff))
+    e.uc.reg_write(UC_X86_REG_GDTR, (0, gdt, 15, 0))
+    for register in (UC_X86_REG_SS, UC_X86_REG_DS, UC_X86_REG_ES):
+        e.uc.reg_write(register, 8)
+    w, h = 43, 31
+    count = w * h
+    native, pane, entry, corners = (e.alloc(size) for size in (count, 12, 12 + 14 * 4, 14 * 32))
+    e.write(pane, struct.pack('<III', native, w - 1, h - 1))
+    e.write(0xa46a8, struct.pack('<IIIII', pane, 0, 0, w - 1, h - 1))
+    e.w32(0x97054, 1)  # Filled wireframe.
+    e.w32(0x97038, 1)  # Points.
+    e.w32(0x97034, 1)  # Lines.
+    e.w32(0x97084, 0x3bb80)
+    for address, value in ((0x14fe60, w // 2), (0x14fe5c, h // 2), (0x14fe38, 12), (0x14fe58, 12)):
+        e.w32(address, value)
+    vec, pixel = ctypes.c_int32 * 2, ctypes.c_uint32
+    draw = lib('msim').shim_dos_raster_wire
+    draw.argtypes = [ctypes.POINTER(pixel), ctypes.c_int, ctypes.c_int, ctypes.POINTER(vec), ctypes.c_int, pixel]
+    draw.restype = None
+    layers = [[[(4, 5)], [(-2, 18), (29, 6)], [(7, 1), (34, 10), (27, 23), (7, 21)]],
+              [[(-4, 10), (9, -5), (36, -5), (40, 20), (20, 37)], [(4, 0), (6, 0), (30, 0)]],
+              [[(31, -2), (31, -2), (28, -3), (34, 28)], [(9, 4), (5, 3), (2, 27), (34, 13)]],
+              [[(19, 7), (339, -38410), (-218, 24152)],
+               [(-100000, 50000), (20, 18), (21, 19), (85000, -25000)],
+               [(20, 20), (-50000, -30000)], [(50000, 50000)]],
+              [[(-16384, -16384), (20, 18), (16383, 16383), (-35000, 24)],
+               [(16384, -16385), (-16385, 16384), (21, 19)]],
+              [[(100034, 29), (-91262, -173), (-98918, 103), (-80805, 325), (25, 7)]]]
+    shapes = [[(0, 0)], [(-2, -2), (5, 10)], [(-10, -9), (14, -12), (31, -3), (34, 18), (12, 26), (-8, 16)],
+              [(-7, 2), (-7, 2), (14, -8), (34, 17), (3, 26)]]
+    for _ in range(n):
+        group = []
+        for _ in range(4):
+            shape = rnd.choice(shapes)
+            x, y = rnd.randint(-27, 36), rnd.randint(-27, 36)
+            group.append([(x + dx, y + dy) for dx, dy in shape[::rnd.choice((-1, 1))]])
+        layers.append(group)
+        angles = sorted(rnd.random() * math.tau for _ in range(rnd.randint(3, 7)))
+        rx, ry = (rnd.choice((500, 16383, 16384, 16385, 40500, 100000)) for _ in range(2))
+        large = [(x + round(rx * math.cos(a)), y + round(ry * math.sin(a))) for a in angles]
+        large[0] = (rnd.randrange(w), rnd.randrange(h))
+        layers.append([large[::rnd.choice((-1, 1))]])
+    for group in layers:
+        e.write(native, bytes([19]) * count)
+        actual = (pixel * count)(*([19] * count))
+        for i, points in enumerate(group):
+            ink = (7, 3, 11, 8)[i]
+            e.w16(entry, len(points))
+            e.w16(entry + 2, ink)
+            for j, (x, y) in enumerate(points):
+                vertex = corners + 32 * j
+                e.write(vertex, struct.pack('<8i', (x - w // 2) * 4, (h // 2 - y) * 4, 4096, x, y, 0, 0, 0))
+                e.w32(entry + 12 + 4 * j, vertex)
+            e.call(0x3d2c0, eax=entry)
+            draw(actual, w, h, (vec * len(points))(*(vec(*p) for p in points)), len(points), ink)
+            expected = e.read(native, count)
+            rep.check(list(actual) == list(expected),
+                      (points, [(j % w, j // w, x, actual[j]) for j, x in enumerate(expected) if actual[j] != x][:8]))
+
+
+@test
+def dos_effect_outline_pose(rep, rnd, n):
+    """Compare the authored effect windings and their fixed-point world vertices with DOS."""
+    e = emu()
+    e.call(0x3aba0)
+    transform, normal, point, face, vertex = [e.alloc(size) for size in (48, 12, 12, 0x44, 0x2c)]
+    e.w32(face + 4, 0x40)
+    vec, mat = ctypes.c_int32 * 3, ctypes.c_int32 * 12
+    points_type = vec * 4
+    check = lib('msim').shim_dos_effect_outline
+    check.argtypes = [points_type, ctypes.c_int, vec, mat, vec, points_type]
+    check.restype = ctypes.c_int
+    cases = (
+        ([(0, -99, 0), (0, 100, 0), (200, -99, 0)], (3, 2, 3)),
+        ([(0, -100, 0), (0, 100, 0), (200, -100, 0)], (1, 1, 1)),
+        ([(0, -99, -99), (0, 100, -99), (0, -99, 100)], (1, 1, 1)),
+        ([(100, 100, 0), (-99, 100, 0), (-99, -99, 0), (100, -99, 0)], (1, 1, 1)),
+    )
+    for sample in range(n + 8):
+        authored, scale = cases[sample % len(cases)]
+        angles = [rnd.randint(-180 * 65536, 180 * 65536) for _ in range(3)] if sample >= 8 else [0, sample * 90 * 65536, 0]
+        offset = [rnd.randint(-290000, 290000) for _ in range(3)]
+        for points in (authored, [authored[0], *reversed(authored[1:])]):
+            e.w16(face + 2, len(points))
+            scaled = [tuple(v * scale[i] for i, v in enumerate(p)) for p in points]
+            e.call(0x3a4b9, stack=(*scaled[0], *scaled[1], *scaled[2], normal, normal + 4, normal + 8))
+            e.call(0x3b88b, stack=(transform, *angles, 0, 0, 0))
+            e.call(0x3aefc, eax=transform, edx=normal, ecx=normal + 4, stack=(normal + 8,))
+            for i, value in enumerate(offset):
+                e.w32(transform + 0x24 + i * 4, value)
+            matrix = mat(*(e.rs32(transform + 4*i) for i in range(12)))
+            posed = []
+            for p in scaled:
+                for i, value in enumerate(p):
+                    e.w32(point + 4*i, value)
+                e.call(0x3aefc, eax=transform, edx=point, ecx=point + 4, stack=(point + 8,))
+                posed.append(tuple(e.rs32(point + 4*i) for i in range(3)))
+            for i in range(3):
+                e.w32(face + 0x14 + 4*i, e.r32(normal + 4*i))
+                e.w32(vertex + 0x0c + 4*i, posed[0][i])
+            for delta in ((0, 0, 0), (600, 800, 1200), (-600, -800, -1200), (0, 0, 1)):
+                eye = tuple(p + d for p, d in zip(posed[0], delta))
+                for addr, value in zip((0x14fe94, 0x14fe90, 0x14fe98), eye):
+                    e.w32(addr, value)
+                e.run(0x3e1de, 0x3e25d, eax=face, edx=vertex)
+                flags = e.uc.reg_read(UC_X86_REG_EFLAGS)
+                expected = posed if bool(flags & 0x80) != bool(flags & 0x800) else []
+                placed = points_type()
+                count = check(points_type(*(vec(*p) for p in points)), len(points), vec(*scale), matrix, vec(*eye), placed)
+                got = [tuple(placed[i]) for i in range(count)]
+                rep.check(got == expected, (points, scale, angles, eye, expected, got))
+
+
+@test
+def dos_target_face_clip(rep, rnd, n):
+    """Compare 0x3e264 through the target pane's clip, projection, and queue insertion."""
+    vec, offsets = ctypes.c_int32 * 3, ctypes.c_int32 * 2
+    points, pixels_type = vec * 7, offsets * 14
+    compare = lib('msim').shim_dos_project_polygon
+    compare.argtypes = [points, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                        offsets, ctypes.c_uint, pixels_type, ctypes.POINTER(ctypes.c_int32)]
+    compare.restype = ctypes.c_int
+    for full_w, full_h, w, h in ((320, 200, 53, 34), (640, 480, 103, 80), (1024, 768, 165, 128)):
+        e = emu()
+        camera, display, pose, face, vertices, buffer, queue, scratch = [
+            e.alloc(size) for size in (0xc0, 8, 0x1c, 0x50, 7 * 0x2c, 2048, 16, 0x80)]
+        frame = scratch + 0x60
+        e.w32(0x9701c, camera)
+        e.w32(camera + 0x40, 10000)
+        e.w32(display, full_w)
+        e.w32(display + 4, full_h)
+        e.call(0x148a0, eax=display)
+        pane = 0x14fd30 + 7 * 20
+        for off, val in ((4, 0), (8, 0), (12, w - 1), (16, h - 1)):
+            e.w32(pane + off, val)
+        e.run(0x28810, 0x28873, eax=7, edx=0x20000, ebx=pose, ecx=0)
+        near_depth, far_depth = e.rs32(0x14feb0), e.rs32(0x14fec8)
+        shift = offsets(e.r8(0x14fe38), e.r8(0x14fe58))
+        e.w32(face + 4, 0x40)
+        e.w32(0x9707c, 0x3dfb7)
+        e.w32(0x97080, 0x3e086)
+        e.stub(0x3e086, ret=0)  # Material selection follows the queue key.
+        e.w32(0x14fc90, queue)
+        e.w32(0xfe1d0, 1)
+        cases = [[(0, 400, -60), (-1000, -900, 960), (1600, -1400, 640)],
+                 [(1400, 100, 48), (1500, 120, 48), (1600, -100, 48)],
+                 [(50000, 80, 800), (54000, 100, 900), (50000, -70, 730)],
+                 [(60, -20, near_depth - 1), (80, 10, near_depth)],
+                 [(-200, 10, near_depth), (100, 20, near_depth), (0, -30, near_depth + 1)],
+                 [(0, 200, far_depth + 1), (-30, -900, far_depth + 30), (10, 1400, far_depth + 2)],
+                 [(0, 200, far_depth + 1), (-30, -900, far_depth), (10, 1400, far_depth + 2)]]
+        for sample in range(n * 2):
+            count = rnd.randint(2, 7)
+            cases.append([(rnd.randint(-7000, 7000), rnd.randint(-6000, 6000),
+                           rnd.randint(-near_depth, 10 * near_depth)) for _ in range(count)])
+        for source in cases:
+            count = len(source)
+            e.w16(face + 2, count)
+            for i, (x, y, z) in enumerate(source):
+                e.w8(face + 0x40 + i, i)
+                vertex = vertices + i * 0x2c
+                projected = buffer + 0x400 + i * 0x20
+                e.write(projected, bytes(0x20))
+                e.w32(vertex + 0x20, z)
+                e.w32(vertex + 0x24, projected)
+                e.w8(vertex + 0x28, 4 | (z < near_depth) | (2 * (z > far_depth)))
+                e.write(projected, struct.pack('<iii', x, y, z))
+            for flags in (0, 2, 4, 7):
+                e.w32(frame - 4, face)
+                e.w32(frame - 8, vertices)
+                e.w8(frame - 0xb, 0)
+                e.w8(frame - 0xc, 3)
+                e.w32(0x14fca4, 1)
+                e.w32(0x14fcc0, flags)
+                # The original queue allocates records upward and vertices downward.
+                e.w32(0xfe1cc, buffer)
+                e.w32(0xfe1c8, buffer + 2048)
+                e.w32(0x9708c, 0)
+                e.run(0x3e264, 0x3e5a5, ebp=frame)  # The caller has accepted the facing test.
+                original_count, original_key, original_pixels = 0, 0, []
+                if e.r32(0x9708c):
+                    entry = e.r32(queue)
+                    original_count, original_key = e.r16(entry), e.rs32(queue + 4)
+                    for i in range(original_count):
+                        point = e.r32(entry + 12 + 4*i)
+                        original_pixels.append((e.rs32(point + 0xc), e.rs32(point + 0x10)))
+                out, key = pixels_type(), ctypes.c_int32()
+                actual_count = compare(points(*(vec(*p) for p in source)), count, near_depth, far_depth,
+                                       w, h, shift, flags, out, ctypes.byref(key))
+                actual = actual_count, key.value, [tuple(out[i]) for i in range(actual_count)]
+                expected = original_count, original_key, original_pixels
+                rep.check(expected == actual, (w, h, flags, source, expected, actual))
 
 
 @test
@@ -2501,14 +3398,19 @@ def turret_twist(rep, rnd, n):
             rep.check(abs(d) < 0.02, 'case %d frame %d demand %.2f: dos %.3f port %.3f' % (case, f, dem / 65536.0, dv, pc))
         if case % 20 == 19: e.reset_data()
 
+def collision_fixture():
+    vec, values = ctypes.c_int32 * 3, ctypes.c_int32 * 8
+    compare = lib('combat').shim_collision_at_pose
+    compare.argtypes = [ctypes.c_int, ctypes.c_int32, vec, ctypes.c_int32, ctypes.c_int32,
+                        ctypes.c_int, ctypes.c_int, values]
+    compare.restype = None
+    return compare, vec, values()
+
+
 @test
 def collision_damage(rep, rnd, n):
-    """MW2.EXE 0x20a50 (a wall: the unit's own velocity) and 0x20890 (a unit: the velocity difference) -> 0x20930 (the
-    location by the contact normal and bearing, the head x max(1, 4 x tonnage ratio)) vs combat.c collide() fed the
-    octagonal length of the same velocity; damage per location (0x26270 stubbed)"""
-    L = lib('combat')
-    L.shim_collide.argtypes = [ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_float)]
-    out = (ctypes.c_float * 8)()
+    """Compare exact damage and locations after DOS wall and unit impacts."""
+    compare, vec, actual = collision_fixture()
     def dlen(x, y, z):
         a = sorted([abs(x), abs(y), abs(z)], reverse=True)
         return (a[0] * 4 + a[1] + a[2]) >> 2
@@ -2531,21 +3433,123 @@ def collision_damage(rep, rnd, n):
         ang = rnd.uniform(-math.pi, math.pi); ny = rnd.choice([-0.95, -0.87, -0.8, 0.0, 0.3, 0.7, 0.72, 0.95, rnd.uniform(-1, 1)])
         hl = math.sqrt(max(0.0, 1 - ny * ny))
         nx, nz = hl * math.sin(ang), hl * math.cos(ang)
-        e.w32(0x95ad4, int(nx * 65536)); e.w32(0x95ad8, int(ny * 65536)); e.w32(0x95adc, int(nz * 65536))
+        normal = tuple(int(a * 65536) for a in (nx, ny, nz))
+        for axis, component in enumerate(normal):
+            e.w32(0x95ad4 + 4 * axis, component)
         unit = rnd.random() < 0.5
         if unit: e.call(0x20890, eax=c, edx=other)
         else: wall = e.alloc(0x40); e.call(0x20a50, eax=c, edx=wall)
-        dos = [0.0] * 8
-        for loc, dmg in hits: dos[loc - 1] += dmg / 65536.0
-        S = dlen(v[0] - ov[0], v[1] - ov[1], v[2] - ov[2]) if unit else dlen(*v)
-        rel = math.degrees(math.atan2(-int(nx * 65536), -int(nz * 65536))) - (heading + twist) / 65536.0
-        while rel > 180: rel -= 360
-        while rel < -180: rel += 360
-        L.shim_collide(S / 65536.0, int(ny * 65536) / 65536.0, rel, oth_t if unit else 0, own_t, out)
-        prt = list(out)
-        ok = all(abs(a - b) < 0.02 + 0.002 * abs(a) for a, b in zip(dos, prt))
-        rep.check(ok, '%s S %.3f ny %.3f rel %.1f tons %d/%d: dos %s port %s' % ('unit' if unit else 'wall', S / 65536.0, ny, rel,
-                  oth_t, own_t, [round(x, 3) for x in dos], [round(x, 3) for x in prt]))
+        expected = [0] * 8
+        for loc, damage in hits:
+            expected[loc - 1] += damage
+        speed = dlen(v[0] - ov[0], v[1] - ov[1], v[2] - ov[2]) if unit else dlen(*v)
+        compare(unit, speed, vec(*normal), heading, twist, own_t, oth_t, actual)
+        rep.check(expected == list(actual),
+                  (unit, speed, normal, heading, twist, own_t, oth_t, expected, list(actual)))
+
+@test
+def dos_scenery_collision_damage(rep, rnd, n):
+    """Compare DOS wall impact eligibility, integer HP and destruction credit."""
+    e = emu()
+    dos_difficulty = dif_block(e)
+    unit, wall = e.alloc(0x200), e.alloc(0x80)
+    thing = 0xf4ac0
+    e.w32(PLAYER, 0)
+    e.w32(0x96c84, 1)
+    e.w32(0x101eac, wall)
+    e.stub(0x20930, lambda em: None)  # The unit's own damage has separate coverage.
+    e.stub(0x2b260, ret=2)  # Neutral scenery.
+    e.stub(0x51060, pops=24)
+    e.stub(0x36240, lambda em: e.w16(thing, 4))
+    compare = lib('msim').shim_dos_scenery_collision
+    out = (ctypes.c_int * 5)()
+
+    first_point = 633347
+    speeds = [0, 199999, 200000, 200001, first_point - 1, first_point, first_point + 1, 1000000, 1800000]
+    speeds.extend(rnd.randrange(200000, 2500000) for _ in range(n))
+    for speed in speeds:
+        for enabled, eligible, hp, owner in ((1, 1, 100, -2), (0, 1, 100, -2), (1, 0, 100, -2),
+                                             (1, 1, 0, -2), (1, 1, 1, -2), (1, 1, 1, -1)):
+            e.w8(dos_difficulty + 3, enabled)
+            e.w16(wall + 2, eligible * 0x200)
+            e.w32(unit + 0x100, speed)
+            e.w32(thing + 8, hp)
+            e.w16(thing, 0)
+            e.w32(0x9ee48, owner + 1)
+            e.w16(0xa563f, 0)
+            e.w16(0xa5656, 0)
+            e.call(0x20a50, eax=unit, edx=wall)
+            native = (e.r32(thing + 8), int(e.r16(thing) == 4),
+                      e.r16(0xa563f), e.r16(0xa5656), e.rs32(0x9ee48) - 1)
+            compare(speed, enabled, eligible, hp, owner, out)
+            rep.check(native == tuple(out), (speed, enabled, eligible, hp, owner, native, tuple(out)))
+
+
+@test
+def dos_collision_location_edges(rep, rnd, n):
+    """DOS compares the collision normal and splits damage in 16.16 units."""
+    e = emu()
+    unit, mover, other = [e.alloc(0x200) for _ in range(3)]
+    dif_block(e)
+    e.w32(mover, unit)
+    e.w32(0x95adc, -65536)
+    hits = []
+    e.stub(0x26270, lambda em: hits.append((em.reg('ebx'), em.reg('edx'))))
+    compare, vec, actual = collision_fixture()
+    speeds = [200001, 200020, 200040, 200060, 633347, 1000000]
+    speeds.extend(rnd.randrange(200001, 2500000) for _ in range(n))
+    for speed in speeds:
+        for y in (-56757, -56756, -56755, 46340, 46341, 46342):
+            for tons, target_tons in ((45, 35), (75, 15), (50, 0)):
+                e.w32(mover + 0x100, speed)
+                e.w32(mover + 0xe4, tons)
+                e.w32(other + 0xe4, target_tons)
+                e.w32(0x95ad8, y)
+                hits.clear()
+                e.call(0x20890 if target_tons else 0x20a50, eax=mover, edx=other)
+                expected = [0] * 8
+                for loc, damage in hits:
+                    expected[loc - 1] += damage
+                compare(int(target_tons != 0), speed, vec(0, y, -65536), 0, 0, tons, target_tons, actual)
+                rep.check(expected == list(actual), (speed, y, tons, target_tons, expected, list(actual)))
+
+
+@test
+def dos_collision_bearing(rep, rnd, n):
+    """Compare actual collision entry points around the DOS arm and torso boundaries."""
+    e = emu()
+    obj, mover, other, wall = [e.alloc(0x200) for _ in range(4)]
+    dif_block(e)
+    e.w32(mover, obj)
+    e.w32(mover + 0xe4, 50)
+    e.w32(other + 0xe4, 50)
+    speed = 900000
+    e.w32(mover + 0x100, speed)
+    hits = []
+    e.stub(0x26270, lambda em: hits.append((em.reg('ebx'), em.reg('edx'))))
+    compare, vec, actual = collision_fixture()
+    angles = [0, 45, 135, 180, -45, -135, -180]
+    normals = [(0, 0, 0), (0, 0, -65536), (65536, 0, 0), (65536, 0, 65536), (-65536, 0, -65536)]
+    normals.extend((rnd.randint(-65536, 65536), 0, rnd.randint(-65536, 65536)) for _ in range(n))
+    for normal in normals:
+        bearing = e.call(0x3a9e5, eax=-normal[0], edx=-normal[2])
+        for axis, component in enumerate(normal):
+            e.w32(0x95ad4 + 4 * axis, component)
+        twist = rnd.randint(-60 * 65536, 60 * 65536)
+        e.w32(obj + 0x6c, twist)
+        for angle in angles:
+            for near in (-1, 0, 1):
+                heading = (bearing - twist - (angle * 65536 + near) + 180 * 65536) % (360 * 65536) - 180 * 65536
+                e.w32(obj + 0x60, heading)
+                for unit in (0, 1):
+                    hits.clear()
+                    e.call(0x20890 if unit else 0x20a50, eax=mover, edx=other if unit else wall)
+                    expected = [0] * 8
+                    for loc, damage in hits:
+                        expected[loc - 1] += damage
+                    compare(unit, speed, vec(*normal), heading, twist, 50, 50, actual)
+                    rep.check(expected == list(actual), (normal, heading, twist, unit, expected, list(actual)))
+
 
 @test
 def manoeuvre_closing(rep, rnd, n):

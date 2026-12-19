@@ -19,6 +19,8 @@ static int fails;
 static char g_std_dir[1100];   /* im_load_std's opener for the tests: the files of one folder, any case */
 static FILE *open_in_dir(const char *rel) { char o[2048]; return dp_resolve_in(g_std_dir, rel, o, sizeof o) == 0 ? fopen(o, "rb") : NULL; }
 int main(int argc, char **argv){ inputmap m; char a[1100], b[1100]; snprintf(a, sizeof a, "%s/GAMEKEY.MAP", argc > 1 ? argv[1] : "."); snprintf(b, sizeof b, "%s/INPUT.MAP", argc > 1 ? argv[1] : "."); im_load(&m, a, b); printf("binds %d rules %d\n",m.nbinds,m.nrules);
+ const char *tmpdir = getenv("TMPDIR");
+ if (!tmpdir || !*tmpdir) tmpdir = "/tmp";
  CHK(im_action(&m,"NEXT_TARGET",SDLK_T,0)); CHK(!im_action(&m,"NEXT_TARGET",SDLK_T,SDL_KMOD_LCTRL)); CHK(im_action(&m,"RESET_TARGETTING",SDLK_T,SDL_KMOD_LCTRL));
  CHK(im_action(&m,"ALL_PT_MENU",SDLK_F1,SDL_KMOD_RCTRL)); CHK(im_action(&m,"PREV_NAVPOINT",SDLK_N,SDL_KMOD_LSHIFT)); CHK(im_action(&m,"EXIT_SIM",SDLK_Q,SDL_KMOD_LCTRL));
  CHK(im_action(&m,"REVERSE_DIRECTION",SDLK_BACKSPACE,0)); CHK(im_action(&m,"TOGGLE_GROUP_FIRE",SDLK_BACKSLASH,0)); CHK(im_action(&m,"SELF_DESTRUCT",SDLK_X,SDL_KMOD_LCTRL|SDL_KMOD_LALT));
@@ -36,7 +38,73 @@ int main(int argc, char **argv){ inputmap m; char a[1100], b[1100]; snprintf(a, 
  CHK(im_stick_calibrate(0, 0.125f) == 0.0f); CHK(im_stick_calibrate(0, -0.875f) == -1.0f);
  CHK(fabsf(im_stick_calibrate(0, 0.13f) - (0.13f - 0.125f) / 0.75f) < 1e-6f);
  CHK(im_stick_calibrate(0, 0.13f) < im_stick_calibrate(0, 0.14f));
+ {   /* Original JOYSTICK.DLL axis remapping (0x10660) and per-poll smoothing (0x10583). */
+   CHK(im_dos_stick_target(0, -8193) == -4096 && im_dos_stick_target(0, -8192) == 0);
+   CHK(im_dos_stick_target(0, 8192) == 0 && im_dos_stick_target(0, 8193) == 2048);
+   CHK(im_dos_stick_target(0, 32769) == 34816 && im_dos_stick_target(0, -32769) == -36864);
+   const int32_t right[] = {21845, 36408, 46117, 52590, 56905, 59782};
+   const int32_t left[] = {18009, -9839, -28404, -40781, -49032, -54533};
+   for (int i = 0; i < 6; i++) {
+       CHK(im_dos_stick_filter(0, 65536, i + 1) == right[i]);
+       CHK(im_dos_stick_filter(right[5], -65536, i + 1) == left[i]);
+   }
+   g_im_dos_stick.polls = 3;
+   g_im_dos_stick.target[0] = 65536;
+   g_im_dos_stick.value[0] = right[2];
+   const im_cond direct = {1, 1, 100}, inverted = {-1, 1, 100};
+   CHK(im_read_dos_axis(&direct, 1) * 65536 == right[0]);
+   CHK(im_read_dos_axis(&inverted, 1) * 65536 == -right[0]);
+   CHK(im_read_dos_axis(&direct, 2) * 65536 == right[1]);
+   CHK(im_read_dos_axis(&direct, IM_DOS_LAST_POLL) * 65536 == right[2]);
+   memset(&g_im_dos_stick, 0, sizeof g_im_dos_stick);
+ }
  { im_cond mc = {-1, 2, 101}; g_im_dev.mouse_y = 256; CHK(fabsf(im_read_axis(&mc, 0) + 0.5f) < 1e-6f); mc.sign = 1; mc.code = 100; g_im_dev.mouse_x = -512; CHK(im_read_axis(&mc, 0) == -1.0f); g_im_dev.mouse_x = g_im_dev.mouse_y = 0; }
+ {   /* A later inactive binding cannot hide an active axis for the same control. */
+   inputmap g;
+   int present;
+   parse_str(&g, NULL, "eyepoint_tilt {\n+ mouse Left/Right\n+ keyboard Shift\n}\n"
+                       "eyepoint_tilt {\n- mouse Up/Down\n+ keyboard Control\n}\n");
+   memset(ks, 0, sizeof ks);
+   g_im_dev.mouse_x = 128;
+   g_im_dev.mouse_y = 256;
+   CHK(im_axis(&g, "eyepoint_tilt", ks, 2, &present) == 0.0f && present == 1);
+   ks[SDL_SCANCODE_LSHIFT] = 1;
+   CHK(im_axis(&g, "eyepoint_tilt", ks, 2, &present) == 0.25f && present == 2);
+   ks[SDL_SCANCODE_LCTRL] = 1;
+   CHK(im_axis(&g, "eyepoint_tilt", ks, 2, &present) == -0.25f && present == 2);
+   ks[SDL_SCANCODE_LSHIFT] = 0;
+   CHK(im_axis(&g, "eyepoint_tilt", ks, 2, &present) == -0.5f && present == 2);
+   memset(ks, 0, sizeof ks);
+   g_im_dev.mouse_x = g_im_dev.mouse_y = 0;
+ }
+ {   /* DOS axis bindings keep independent readings and apply changes in map order. */
+   inputmap g;
+   float previous[IM_MAX_RULES] = {0}, value = 0;
+   parse_str(&g, NULL, "eyepoint_tilt {\n+ mouse Left/Right\n+ keyboard Shift\n}\n"
+                       "eyepoint_tilt {\n+ mouse Up/Down\n+ keyboard Control\n}\n");
+   g_im_dev.mouse_x = 256;
+   g_im_dev.mouse_y = -256;
+   ks[SDL_SCANCODE_LSHIFT] = 1;
+   CHK(im_dos_absolute_axes(&g, "eyepoint_tilt", ks, previous, &value, 0, 0, IM_DOS_LAST_POLL) == 2 && value == 0.5f);
+   ks[SDL_SCANCODE_LSHIFT] = 0;
+   ks[SDL_SCANCODE_LCTRL] = 1;
+   im_dos_absolute_axes(&g, "eyepoint_tilt", ks, previous, &value, 0, 0, IM_DOS_LAST_POLL);
+   CHK(value == -0.5f);
+   ks[SDL_SCANCODE_LSHIFT] = 1;
+   ks[SDL_SCANCODE_LCTRL] = 0;
+   im_dos_absolute_axes(&g, "eyepoint_tilt", ks, previous, &value, 0, 0, IM_DOS_LAST_POLL);
+   CHK(value == -0.5f);
+   ks[SDL_SCANCODE_LCTRL] = 1;
+   g_im_dev.mouse_x = 128;
+   g_im_dev.mouse_y = 192;
+   im_dos_absolute_axes(&g, "eyepoint_tilt", ks, previous, &value, 1, 0, IM_DOS_LAST_POLL);
+   CHK(value == -0.5f);
+   im_dos_absolute_axes(&g, "eyepoint_tilt", ks, previous, &value, 0, 0, IM_DOS_LAST_POLL);
+   CHK(value == 0.375f);
+   im_dos_absolute_axes(&g, "eyepoint_tilt", ks, previous, &value, 0, 1, IM_DOS_LAST_POLL);
+   CHK(g_im_dev.mouse_x == 0 && g_im_dev.mouse_y == 0 && previous[0] == 0 && previous[1] == 0);
+   memset(ks, 0, sizeof ks);
+ }
  {   /* the original's GAMEKEY.MAP reading (MW2.EXE 0x484e0): a modern editor's file - byte order mark, CR LF, tabs, comments
       * after the words, lower-case commands and keys, modifiers in any order; one command per key (the first line wins);
       * a command with two keys; Space reads as s; an unknown command ends the reading */
@@ -81,7 +149,7 @@ int main(int argc, char **argv){ inputmap m; char a[1100], b[1100]; snprintf(a, 
       * game's file search (datapath: the install folder first, then the disc's MECH2 folder) */
    char d[256], cd[300], sub[320], p1[400], p2[400], o1[2048], o2[2048];
    inputmap g;
-   snprintf(d, sizeof d, "/tmp/test_inputmap_%d", (int)getpid());
+   snprintf(d, sizeof d, "%s/test_inputmap_%d", tmpdir, (int)getpid());
    snprintf(cd, sizeof cd, "%s/cd", d); snprintf(sub, sizeof sub, "%s/MECH2", cd);
    mkdir(d, 0755); mkdir(cd, 0755); mkdir(sub, 0755);
    snprintf(p1, sizeof p1, "%s/gamekey.map", d); put(p1, "TOGGLE_AUTOPILOT p\n"); chmod(p1, 0444);
@@ -119,7 +187,7 @@ int main(int argc, char **argv){ inputmap m; char a[1100], b[1100]; snprintf(a, 
       * a .std names is loaded and its .std read in turn */
    char d[256], gd[300], p1[400], p2[400], p3[400];
    inputmap g;
-   snprintf(d, sizeof d, "/tmp/test_inputmap_std_%d", (int)getpid()); snprintf(gd, sizeof gd, "%s/giddi", d);
+   snprintf(d, sizeof d, "%s/test_inputmap_std_%d", tmpdir, (int)getpid()); snprintf(gd, sizeof gd, "%s/giddi", d);
    mkdir(d, 0755); mkdir(gd, 0755);
    snprintf(p1, sizeof p1, "%s/Keyboard.dll", gd); put(p1, "x");
    snprintf(p2, sizeof p2, "%s/keyboard.std", gd); put(p2, "menu_abort {\r\n\t+ keyboard\tJ\r\n}\r\nnot_a_control {\n}\nmenu_enter {\n+ keyboard K\n}\n");

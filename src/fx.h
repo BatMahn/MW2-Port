@@ -18,7 +18,9 @@
 #define MW2_FX_H
 
 #include <stdint.h>
+#include "dos_matrix.h"
 #include "prj.h"
+#include "wtb.h"
 
 #define FX_TYPES   32
 #define FX_LIVE    256
@@ -41,6 +43,23 @@ typedef struct {
     int texture, valid, reverse, draw_flags;
 } fx_dos_billboard;
 
+enum { FX_DOS_OUTLINE_FACES = 2 };
+typedef struct {
+    int32_t vertex[4][3], normal[3];
+    int count;
+} fx_dos_outline_face;
+
+typedef struct fx_dos_outline {
+    fx_dos_outline_face face[FX_DOS_OUTLINE_FACES];
+    int count;
+    unsigned draw_flags;
+} fx_dos_outline;
+
+void fx_dos_outline_load(fx_dos_outline *outline, const wtb_object *object,
+                         const int32_t scale[3], unsigned draw_flags);
+int fx_dos_outline_place(const fx_dos_outline_face *face, const dos_matrix *pose,
+                         const int32_t eye[3], int32_t placed[4][3]);
+
 typedef struct {
     int     slots[FX_TYPES];          /* pool slots of each type (XPLO count) */
     int     anim[FX_TYPES];           /* texture slot of the type's first pool object, -1 none */
@@ -50,6 +69,7 @@ typedef struct {
     int     bb[FX_TYPES];
     float   bb_foot[FX_TYPES][3], bb_top[FX_TYPES][3];
     fx_dos_billboard dos_billboard[FX_TYPES][FX_CARD_SLOTS];
+    fx_dos_outline dos_outline[FX_TYPES][FX_CARD_SLOTS];
     int     dos_restart[FX_TYPES][FX_CARD_SLOTS];
     /* a card drawn as a 3D polygon (colour 0x8xxx: MZL / JET, 0xbxxx: DEATH - 0x1002a4b0 -> 0x10026e80 -> 0x1002c880, not
      * the billboard): each pool object's polygons (up to 2, 3-4 corners) x its OBJ scale, in the object's frame (game x,
@@ -101,6 +121,7 @@ extern int fx_detail_low;   /* DISPLAY DETAIL low: no neighbouring effects of a 
 int  fx_spawn(fx_world *w, const fx_defs *d, int type, const float pos[3], int32_t now, int dos);
 void fx_update(fx_world *w, int32_t now);
 const fx_dos_billboard *fx_billboard(const fx_defs *d, const fx_live *e);
+const fx_dos_outline *fx_outline(const fx_defs *d, const fx_live *e);
 /* The cel id an effect shows at `now`, or -1 if it has no texture. */
 int  fx_frame(const fx_defs *d, const fx_world *w, const fx_live *e, int32_t now);
 
