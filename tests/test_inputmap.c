@@ -247,25 +247,49 @@ int main(int argc, char **argv){ inputmap m; char a[1100], b[1100]; snprintf(a, 
    CHK(im_load_std(&g, open_in_dir) == 2); CHK(g.ndrv == 2 && g.nrules == 3 && strcmp(g.rules[2].name, "menu_abort") == 0);
    remove(p2); snprintf(p2, sizeof p2, "%s/keyboard.std", gd); remove(p2); remove(p1); remove(p3); rmdir(gd); rmdir(d);
  }
+ {   /* Per-binding press history (0x48ada): a second device can confirm or
+      * cancel while the first is held. Simultaneous presses prefer Enter. */
+   inputmap g;
+   unsigned char previous[IM_MAX_RULES] = {0};
+   parse_str(&g, NULL, "menu_enter {\n+ keyboard J\n}\nmenu_enter {\n+ mouse LeftBtn\n}\n"
+                       "menu_abort {\n+ keyboard K\n}\nmenu_abort {\n+ mouse RightBtn\n}\n");
+   memset(ks, 0, sizeof ks);
+   ks[SDL_SCANCODE_J] = 1;
+   CHK(im_menu_key(&g, ks, 0, 0, previous) == 0);
+   g_im_dev.mouse_buttons = SDL_BUTTON_MASK(SDL_BUTTON_LEFT);
+   CHK(im_menu_key(&g, ks, 1, 0, previous) == SDLK_RETURN);
+   CHK(im_menu_key(&g, ks, 1, 0, previous) == 0);
+   g_im_dev.mouse_buttons = 0;
+   ks[SDL_SCANCODE_K] = 1;
+   CHK(im_menu_key(&g, ks, 1, 0, previous) == SDLK_ESCAPE);
+   g_im_dev.mouse_buttons = SDL_BUTTON_MASK(SDL_BUTTON_RIGHT);
+   CHK(im_menu_key(&g, ks, 1, 0, previous) == SDLK_ESCAPE);
+   g_im_dev.mouse_buttons = 0;
+   CHK(im_menu_key(&g, ks, 1, 0, previous) == 0);
+   g_im_dev.mouse_buttons = SDL_BUTTON_MASK(SDL_BUTTON_LEFT) | SDL_BUTTON_MASK(SDL_BUTTON_RIGHT);
+   CHK(im_menu_key(&g, ks, 1, 0, previous) == SDLK_RETURN);
+   CHK(im_menu_key(&g, ks, 1, 0, previous) == 0);
+   g_im_dev.mouse_buttons = 0;
+ }
  {   /* the menu controls (DOS 0x17cd0 / DLL 0x10065a70): menu_enter / menu_abort on the press only; menu_item past 1/8
       * of the travel after 91 ticks, menu_value after 45; the mouse axis recentred by the reset */
    inputmap g;
-   int pe = 0, pa = 0;
+   unsigned char previous[IM_MAX_RULES] = {0};
    parse_str(&g, NULL, "menu_enter {\n+ keyboard J\n}\nmenu_abort {\n+ keyboard K\n}\nmenu_item {\n+ mouse Up/Down\n}\nmenu_value {\n+ mouse Left/Right\n}\n");
    memset(ks, 0, sizeof ks);
-   CHK(im_menu_key(&g, ks, 1, 0, &pe, &pa) == 0);
-   ks[SDL_SCANCODE_J] = 1; CHK(im_menu_key(&g, ks, 1, 0, &pe, &pa) == SDLK_RETURN); CHK(im_menu_key(&g, ks, 1, 500, &pe, &pa) == 0);
-   ks[SDL_SCANCODE_J] = 0; CHK(im_menu_key(&g, ks, 1, 0, &pe, &pa) == 0);
-   ks[SDL_SCANCODE_K] = 1; CHK(im_menu_key(&g, ks, 0, 0, &pe, &pa) == 0); CHK(im_menu_key(&g, ks, 1, 0, &pe, &pa) == 0);   /* held as it opened */
-   ks[SDL_SCANCODE_K] = 0; im_menu_key(&g, ks, 1, 0, &pe, &pa); ks[SDL_SCANCODE_K] = 1; CHK(im_menu_key(&g, ks, 1, 0, &pe, &pa) == SDLK_ESCAPE);
-   ks[SDL_SCANCODE_K] = 0; im_menu_key(&g, ks, 1, 0, &pe, &pa);
+   CHK(im_menu_key(&g, ks, 1, 0, previous) == 0);
+   ks[SDL_SCANCODE_J] = 1; CHK(im_menu_key(&g, ks, 1, 0, previous) == SDLK_RETURN); CHK(im_menu_key(&g, ks, 1, 500, previous) == 0);
+   ks[SDL_SCANCODE_J] = 0; CHK(im_menu_key(&g, ks, 1, 0, previous) == 0);
+   ks[SDL_SCANCODE_K] = 1; CHK(im_menu_key(&g, ks, 0, 0, previous) == 0); CHK(im_menu_key(&g, ks, 1, 0, previous) == 0);   /* held as it opened */
+   ks[SDL_SCANCODE_K] = 0; im_menu_key(&g, ks, 1, 0, previous); ks[SDL_SCANCODE_K] = 1; CHK(im_menu_key(&g, ks, 1, 0, previous) == SDLK_ESCAPE);
+   ks[SDL_SCANCODE_K] = 0; im_menu_key(&g, ks, 1, 0, previous);
    g_im_dev.mouse_y = -100;   /* -0.195 */
-   CHK(im_menu_key(&g, ks, 1, 91, &pe, &pa) == 0); CHK(im_menu_key(&g, ks, 1, 92, &pe, &pa) == SDLK_UP);
-   g_im_dev.mouse_y = 100; CHK(im_menu_key(&g, ks, 1, 92, &pe, &pa) == SDLK_DOWN);
-   g_im_dev.mouse_y = 64; CHK(im_menu_key(&g, ks, 1, 92, &pe, &pa) == 0);   /* 0.125: not past */
+   CHK(im_menu_key(&g, ks, 1, 91, previous) == 0); CHK(im_menu_key(&g, ks, 1, 92, previous) == SDLK_UP);
+   g_im_dev.mouse_y = 100; CHK(im_menu_key(&g, ks, 1, 92, previous) == SDLK_DOWN);
+   g_im_dev.mouse_y = 64; CHK(im_menu_key(&g, ks, 1, 92, previous) == 0);   /* 0.125: not past */
    g_im_dev.mouse_y = 0; g_im_dev.mouse_x = -100;
-   CHK(im_menu_key(&g, ks, 1, 45, &pe, &pa) == 0); CHK(im_menu_key(&g, ks, 1, 46, &pe, &pa) == SDLK_LEFT);
-   g_im_dev.mouse_x = 100; CHK(im_menu_key(&g, ks, 1, 46, &pe, &pa) == SDLK_SPACE); CHK(im_menu_key(&g, ks, 0, 46, &pe, &pa) == 0);
+   CHK(im_menu_key(&g, ks, 1, 45, previous) == 0); CHK(im_menu_key(&g, ks, 1, 46, previous) == SDLK_LEFT);
+   g_im_dev.mouse_x = 100; CHK(im_menu_key(&g, ks, 1, 46, previous) == SDLK_SPACE); CHK(im_menu_key(&g, ks, 0, 46, previous) == 0);
    g_im_dev.mouse_y = 200; im_menu_recentre(&g, "menu_value"); CHK(g_im_dev.mouse_x == 0 && g_im_dev.mouse_y == 200);
    im_menu_recentre(&g, "menu_item"); CHK(g_im_dev.mouse_y == 0);
  }

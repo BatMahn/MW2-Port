@@ -694,17 +694,29 @@ static int im_held(const inputmap *m, const char *control, const bool *ks)
  * controls: on the press only, 0x48970 keeps the last state); else, once the menu's timer passed 91 ticks (0x5b),
  * menu_item past an eighth of its travel (-0x2000 / 0x2000 of 0x10000) gives Up / Down (0x96 / 0x97, the DLL's 0xc6 /
  * 0xc7: the previous / next item); else, past 45 ticks (0x2d), menu_value Left / Space (0x99 / 0x20: the value down /
- * up). ticks: the menu timer (the 182 Hz real-time count, 0x61eb3 / 0x1003db83) since its last reset; *prev_enter /
- * *prev_abort: the buttons' last state (updated here; call it every frame, the menu open or not, open = 0 when closed).
+ * up). ticks: the menu timer (the 182 Hz real-time count, 0x61eb3 / 0x1003db83) since its last reset. Each binding
+ * keeps its previous state even when the menu is closed, so opening it cannot repeat a held press.
  * The caller resets the timer and recentres the menu axes (menu_item_reset / menu_value_reset) on a key. The axes:
  * the sum of the stick and mouse blocks whose other conditions hold. (The 3Dfx DLL compares its float control value,
  * -1..1, with -8192.0 / 8192.0 - the DOS integer limits - so there the axes never move the menu; the port takes DOS's.) */
-static SDL_Keycode im_menu_key(const inputmap *m, const bool *ks, int open, int ticks, int *prev_enter, int *prev_abort)
+static SDL_Keycode im_menu_key(const inputmap *m, const bool *ks, int open, int ticks,
+                               unsigned char previous[IM_MAX_RULES])
 {
-    int en = im_held(m, "menu_enter", ks), ab = im_held(m, "menu_abort", ks);
-    int en_press = en && !*prev_enter, ab_press = ab && !*prev_abort;
+    int en_press = 0, ab_press = 0;
     float v;
-    *prev_enter = en; *prev_abort = ab;
+    /* 0x48ada checks each binding before 0x48aec combines the presses.
+     * Sample both actions before applying Enter's priority at 0x17da0. */
+    for (int i = 0; i < m->nrules; i++) {
+        const im_rule *rule = &m->rules[i];
+        const int enter = strcmp(rule->name, "menu_enter") == 0;
+        if (!enter && strcmp(rule->name, "menu_abort") != 0) continue;
+        const int down = im_digital_rule_held(rule, ks);
+        if (down && !previous[i]) {
+            if (enter) en_press = 1;
+            else ab_press = 1;
+        }
+        previous[i] = down;
+    }
     if (!open) return 0;
     if (en_press) return SDLK_RETURN;
     if (ab_press) return SDLK_ESCAPE;

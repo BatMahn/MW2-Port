@@ -2930,7 +2930,7 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   target and changes the recipient of the warning on the next launch. Both Sable Flame dropships
   use their elevated eyes to converge PPC and laser fire onto the player in the live regression.
 
-## DOS control bindings and throttle output (v2.77)
+## DOS control bindings and throttle output
 
 - MW2.EXE 0x4812c reads the first condition of a type 0 control as an axis.
   The lookups at 0x478a0 and 0x47950 accept zero-based axis and button
@@ -2940,7 +2940,9 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   1, 2, 4 and 8 for the four individual switches. Flightstick order is
   Trigger, LeftBtn, RightBtn, MiddleBtn. SideWinder order is Trigger,
   RearBtn, TopBtn, BottomBtn. The stock maps and menu driver files
-  were checked with a virtual SDL joystick.
+  were checked with a virtual SDL joystick. Across the seven stock
+  input maps and five driver STD files, only the six Flightstick and
+  two SideWinder conditions affected by the button order changed.
 - After signed calibration at 0x10a00 and 0x10a30 respectively, the
   drivers clear the low 12 bits at 0x10508 and 0x10528. This operation
   precedes the sign from the map. For each driver, 25,393 of 65,536
@@ -2953,6 +2955,12 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   The Pyre Light sequences dos_mapped_waypoints_and_group and
   dos_mapped_autopilot_and_self_destruct exercise these bindings with
   only the menu key defined in GAMEKEY.MAP.
+- At 0x48ada DOS checks the previous state of each menu binding before
+  combining new presses at 0x48aec. Enter takes priority over Escape at
+  0x17da0. The input tests cover overlapping keyboard and mouse presses,
+  simultaneous presses and buttons held while the menu opens.
+  In dos_menu_overlapping_bindings, K backs out of Abort Mission
+  and L closes the main menu while K remains held.
 
 ## Remaining comparisons
 

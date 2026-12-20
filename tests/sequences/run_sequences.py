@@ -8115,6 +8115,19 @@ def dos_mapped_autopilot_and_self_destruct(c):
 
 
 @sequence
+def dos_menu_overlapping_bindings(c):
+    """Another cancel binding still works while the first one is down."""
+    files = {'GAMEKEY.MAP': b'MAIN_MENU Esc\n',
+             'INPUT.MAP': (b'menu_enter {\n+ keyboard J\n}\nmenu_abort {\n+ keyboard K\n}\n'
+                           b'menu_abort {\n+ keyboard L\n}\n')}
+    run = c.run(secs=2.3, dos_look=True, nostart=True, throttle=0, files=files,
+                keys=[(0.4, 'esc')], hold=[(0.8, 1.1, 'j'), (1.2, 2.1, 'k'), (1.7, 2, 'l')],
+                dump='0.6,1.0,1.5,1.9,2.2', env={'SDL_AUDIODRIVER': 'none'})
+    depths = [run.at(t)['menu'] for t in (0.6, 1, 1.5, 1.9, 2.2)]
+    c(depths == [1, 2, 1, 0, 0], 'K backs out of confirmation and L closes the menu', str(depths))
+
+
+@sequence
 def dos_nav_binding_edges(c):
     """Pressing a second mapped key advances the selector while its first key stays down."""
     files = {'GAMEKEY.MAP': b'MAIN_MENU Esc\n',

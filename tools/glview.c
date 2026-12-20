@@ -211,7 +211,7 @@ static int        g_im_ok, g_im_mouse;   /* g_im_mouse: INPUT.MAP uses the mouse
 static int        g_im_menu_mouse;       /* a menu control (menu_item / menu_value ...) reads the mouse: it moves while the menu is up */
 static Uint64     g_mm_timer;            /* the MAIN MENU's timer (0x102653e8): reset on opening and after a control's key */
 static SDL_Window *g_text_win;          /* the sim's window: SDL3 text input is per window (TEST hooks read it) */
-static int        g_mm_prev_en, g_mm_prev_ab;   /* menu_enter / menu_abort last state (on the press only) */
+static unsigned char g_mm_previous[IM_MAX_RULES];   /* menu button history per binding */
 /* a game file by its DOS path for reading, found like the control files: the install folder, then the disc (folders,
  * then an .iso image), any case of the name */
 static FILE *im_open_game_file(const char *rel)
@@ -10372,7 +10372,7 @@ static void classic_flight_reset(void)
     g_dhdt_s = 0;
     g_heat_seen = g_thr_seen = g_jet_seen = 0;
     g_heat_s = g_heat_x = g_thr_s = g_jet_s = 0;
-    g_mm_prev_en = g_mm_prev_ab = 0;
+    memset(g_mm_previous, 0, sizeof g_mm_previous);
 }
 #endif
 
@@ -11213,7 +11213,7 @@ int main(int argc, char **argv)
                 const bool *mks = test_ks();   /* TEST hook: + MW2_HOLD */
                 SDL_Keycode mk;
                 if (g_im_menu_mouse) g_im_dev.mouse_buttons = SDL_GetMouseState(NULL, NULL);
-                mk = im_menu_key(&g_im, mks, g_mm_depth > 0, (int)((SDL_GetTicks() - g_mm_timer) * 182u / 1000u), &g_mm_prev_en, &g_mm_prev_ab);
+                mk = im_menu_key(&g_im, mks, g_mm_depth > 0, (int)((SDL_GetTicks() - g_mm_timer) * 182u / 1000u), g_mm_previous);
                 if (im_held(&g_im, "menu_item_reset", mks)) im_menu_recentre(&g_im, "menu_item");
                 if (im_held(&g_im, "menu_value_reset", mks)) im_menu_recentre(&g_im, "menu_value");
                 if (mk) {   /* the timer reset, menu_item_reset / menu_value_reset set (0x10065bfd / DOS 0x17e6d) */
