@@ -12393,7 +12393,12 @@ _GIDDI_RUNS = set()   # runs whose install folder gets an (empty) giddi folder f
 def install_dir(name, mech):
     d = _install_dir_plain(name, mech)
     if name in _GIDDI_RUNS:
-        os.makedirs(os.path.join(d, 'giddi'))
+        # Detach the fixture link before creating a private driver directory.
+        # GIDDI and giddi refer to the same path on case-insensitive volumes.
+        for entry in os.listdir(d):
+            if entry.lower() == "giddi" and os.path.islink(os.path.join(d, entry)):
+                os.unlink(os.path.join(d, entry))
+        os.makedirs(os.path.join(d, "giddi"))
     return d
 
 
@@ -12410,7 +12415,7 @@ def controls_driver_std_menu(c):
     keys = [(UP, '0'), (10, 'esc')]
     hold = [(11, 12.5, 'j'), (13.5, 13.8, 'k'), (14.5, 14.8, 'k')]
     cd = {'MW2_CD_DIR': os.path.join(GTEST, 'cd')}   # the disc (GIDDI\\KEYBOARD.DLL), as the launcher passes it
-    r = c.run(secs=16, files={'GIDDI': None, 'giddi/keyboard.std': std}, keys=keys, hold=hold, env=cd)
+    r = c.run(secs=16, files={'giddi/keyboard.std': std}, keys=keys, hold=hold, env=cd)
     c('controls: 1 driver map file(s)' in r.out, 'giddi/keyboard.std read after INPUT.MAP', (re.findall(r'controls: .*', r.out) or ['-'])[-1])
     c(r.at(10.5)['menu'] == 1, 'Esc opens the MAIN MENU', 'menu %d' % r.at(10.5)['menu'])
     c(r.at(12.4)['menu'] == 2, 'held J (menu_enter): Enter once - Abort Mission opens, not confirmed', 'menu %d' % r.at(12.4)['menu'])
