@@ -8656,6 +8656,30 @@ def ai_probe_dos_broad_phase(c):
 
 
 @sequence
+def dos_override_request(c):
+    """Override is consumed after heat processing, only on a HUD update."""
+    for label, keys, expected in [
+            ('heat', [(2.05, 'o')], [1, 1]),
+            ('hidden', [(1, 'f11'), (2.3, 'o'), (3, 'f11')], [0, 1])]:
+        r = c.run('_' + label, secs=3.8, throttle=0, nostart=True, dos_look=True, dump='/0.05',
+                  keys=keys, env={'MW2_TEST_HEAT': '2:90', 'SDL_AUDIODRIVER': 'none'})
+        states = [r.at(t)['ovr'] for t in (2.7, 3.5)]
+        c(states == expected, label + ' override timing', str(states))
+
+
+@sequence
+def dos_manual_auto_heading(c):
+    """A punched-in heading keeps the trial mech on its current course without a nav."""
+    r = c.run(secs=4, mission='AMY_SCN1', mech='maddog/mdg00std', dos_look=True,
+              nostart=True, throttle=0, twist=0, dump='/0.05',
+              files={'GAMEKEY.MAP': b'PUNCH_IN_AUTO_HDG h\nTOGGLE_AUTOPILOT a\n'},
+              keys=[(1, 'h'), (2, 'a')], env={'SDL_AUDIODRIVER': 'none'})
+    a, b = r.at(1.3), r.at(3.7)
+    c(b['autopilot'] and b['nav'] == -1 and abs(a['heading']) > 10 and a['heading'] == b['heading'],
+      'holds the punched-in heading', str((a['heading'], b['heading'])))
+
+
+@sequence
 def dos_trial_autopilot_without_nav(c):
     """The second Wolf Trial steers toward zero bearing without selecting a nav."""
     end = 2352

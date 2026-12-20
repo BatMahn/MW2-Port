@@ -382,6 +382,7 @@ static int       g_reset_inputs;   /* RESET_INPUTS (/): the reset sinks set for 
 #define g_radar_i g_radar_ri[g_radar_mode]
 static hud_sprite g_hs_rgp[3], g_hs_rtgp[3], g_hs_rtgt[3], g_hs_rtof[3], g_hs_ruser, g_hs_rnp[2], g_hs_rtnp[2];   /* radar sprites, side F / E / N */
 static int       g_autopilot;   /* a: TOGGLE_AUTOPILOT (engine 0x10015c00) */
+static int       g_dos_heading_request, g_dos_override_request;
 static int       g_dos_autopilot_request;   /* DOS control byte +0x42 */
 static int       g_dos_nav_stop;   /* final waypoint leaves one more turning update */
 static float     g_ap_turn;   /* the autopilot's turn input (+0xc, of 1024) */
@@ -8111,6 +8112,7 @@ static int load(glr *r, SDL_Window *win, prj_archive *ma, prj_archive *ta, int a
             g_dos_inspect_request = 0;
             g_dos_nearest_inspect = -1;
             g_dos_autopilot_request = 0;
+            g_dos_heading_request = g_dos_override_request = g_last_override = 0;
             g_throttle = 0; g_reverse = 0; g_pl_speed = 0; g_jet_vx = g_jet_vz = 0; g_pl_free = 0; g_pl_jet_fire = 0; g_pl_anim_held = 0; g_pl_free_h = 1e9f; g_pl_frac[0] = g_pl_frac[1] = 0; g_pl_wall_normal[0] = g_pl_wall_normal[1] = 0; g_pl_across = 0; g_pl_contact = -2; g_pl_contact_acc = 0; g_pl_contact_hold = 0; g_thr_srv = 0; g_spd_srv = 0; g_pl_reset_legs = 1; g_drive_slow = 0; g_pl_t = 0; g_pl_ap_ok = 0; g_pitch = 0; g_pl.twist = 0; g_masc = 0; g_dos_masc_drive = 0; g_twist_dem = g_pitch_dem = 0; g_tgt_any = 0;
             g_dos_masc_request = g_dos_masc_display = g_dos_group_fire_request = 0;
             g_dos_jettison_request = 0;
@@ -10369,6 +10371,7 @@ static void classic_flight_reset(void)
     g_dos_inspect_request = 0;
     g_dos_nearest_inspect = -1;
     g_dos_autopilot_request = 0;
+    g_dos_heading_request = g_dos_override_request = g_last_override = 0;
     g_dos_masc_request = g_dos_masc_display = g_dos_group_fire_request = 0;
     g_dos_jettison_request = 0;
     g_dos_jettison_slot = -1;
@@ -10990,6 +10993,10 @@ int main(int argc, char **argv)
                     continue;
                 }
                 if (g_world && g_sim_ok && msim_dos_int) {
+                    if (A("PUNCH_IN_AUTO_HDG")) {
+                        g_dos_heading_request = 1;
+                        continue;
+                    }
                     if (A("NEXT_OBJECTIVE")) {
                         target_control(TARGET_OBJECTIVE);
                         continue;
@@ -11189,7 +11196,10 @@ int main(int argc, char **argv)
                     if (msim_dos_int) g_throttle = g_dos_pilot_throttle = -g_dos_pilot_throttle;
                     else g_throttle = -g_throttle;
                 }
-                else if (g_world && A("OVERRIDE_SHUTDOWN") && g_sim_ok) combat_override(&g_sim.player_unit);
+                else if (g_world && A("OVERRIDE_SHUTDOWN") && g_sim_ok) {
+                    if (msim_dos_int) g_dos_override_request = 1;
+                    else combat_override(&g_sim.player_unit);
+                }
                 else if ((k == SDLK_F && !g_world) || (k == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT))) {
                     bool fs = (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN) != 0;
                     if (!fs) SDL_SetWindowFullscreenMode(win, NULL);   /* SDL2's FULLSCREEN_DESKTOP: the desktop's mode */
@@ -12531,6 +12541,17 @@ int main(int argc, char **argv)
                 g_sim.dos_player_anim = NULL;
                 if (!g_mm_depth && !g_paused) start_up_sounds();   /* the first frame's unit updates (0x1001ab71) */
                 if (!g_mm_depth && !g_paused) player_upkeep(dos_ticks);   /* self-destruct countdown, automatic ejection */
+                /* DOS 0x32c50 skips the HUD update while hidden. Both requests
+                 * survive until that pass, after movement and heat processing. */
+                if (msim_dos_int && !g_mm_depth && !g_paused && !g_hud_off && !g_sim.player_unit.destroyed) {
+                    if (g_dos_heading_request && !g_autopilot && targeting_online()) {
+                        /* 0x24e80 stores the torso bearing, in 16.16 degrees. */
+                        int32_t yaw = (int32_t)lrintf(g_pl.heading * 65536.0f) + (int32_t)lrintf(g_pl.twist * 65536.0f);
+                        g_sim.dos_player_target_bearing = ((yaw + 360 * 65536) % (360 * 65536)) / 65536.0f;
+                    }
+                    if (g_dos_override_request) combat_override(&g_sim.player_unit);
+                    g_dos_heading_request = g_dos_override_request = 0;
+                }
                 if (!g_mm_depth && !g_paused) player_messages();   /* heat, shutdown, criticals: messages + voices */
                 if (!g_mm_depth && !g_paused && (g_tex_kind != 3 || frame_ms > 0)) flash_upkeep();
                 if (!msim_dos_int && !g_mm_depth && !g_paused) obj_sounds();    /* object sound tasks (TSK type 4) */
