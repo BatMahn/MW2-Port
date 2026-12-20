@@ -9324,7 +9324,8 @@ static void cockpit_press_controls(const bool *ks, int enabled, int reload)
     unsigned pressed = 0;
     if (msim_dos_int) {
         if (reload) memset(was_binding, 0, sizeof was_binding);
-        if (!g_im_ok) return;
+        /* 0x48aa1 skips non-menu bindings, including their edge history. */
+        if (!g_im_ok || g_mm_depth) return;
         /* 0x48aec combines edges after checking each binding's previous state. */
         for (int i = 0; i < g_im.nrules; i++) {
             const im_rule *rule = &g_im.rules[i];
@@ -10629,7 +10630,7 @@ int main(int argc, char **argv)
             int ns = im_load_std(&g_im, im_open_game_file);
             if (MW2_DEVELOPMENT_LOGS && ns) printf("controls: %d driver map file(s) (GIDDI\\<driver>.STD)\n", ns);
         }
-        g_im_ok = g_im.nbinds > 0 && g_im.nrules > 0;
+        g_im_ok = g_im.nbinds > 0 || g_im.nrules > 0;   /* either map works independently */
         g_im_mouse = g_im_ok && im_uses(&g_im, 2);
         {
             int i, k;
@@ -10898,6 +10899,7 @@ int main(int argc, char **argv)
         /* the system's shortcuts off while the mission is played in front (see syskeys_update) */
         syskeys_update(g_world && !g_mm_depth && !g_paused && (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS)
                       && !(SDL_GetModState() & SDL_KMOD_GUI));   /* Cmd held: the system gets its shortcuts back (Cmd+Tab, Cmd+Shift+4 ...) */
+        int dos_menu_key = 0;
         int dos_throttle_preset = 0;
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_EVENT_QUIT) running = 0;
@@ -10941,7 +10943,12 @@ int main(int argc, char **argv)
 #ifdef __APPLE__
                 if (e.key.mod & SDL_KMOD_GUI) continue;   /* Cmd+key belongs to macOS (Cmd+Tab, screenshots), never the game */
 #endif
-                if (g_mm_depth) { mm_key(k, e.key.mod); continue; }   /* the MAIN MENU has the keys while open */
+                if (g_mm_depth) {
+                    /* 0x17cd0 takes a typed key before polling menu buttons. */
+                    if (msim_dos_int) dos_menu_key = 1;
+                    mm_key(k, e.key.mod);
+                    continue;
+                }
                 if (g_paused) {   /* 0x10009740: paused, the next key (DAT_10159e64, a character) ends the pause; nothing else */
                     if (k != SDLK_LSHIFT && k != SDLK_RSHIFT && k != SDLK_LCTRL && k != SDLK_RCTRL && k != SDLK_LALT && k != SDLK_RALT &&
                         k != SDLK_LGUI && k != SDLK_RGUI && k != SDLK_CAPSLOCK) {
@@ -10997,7 +11004,7 @@ int main(int argc, char **argv)
                     continue;
                 }
                 if (g_sim_ok && g_world && g_sim.ending && !g_sim.over && k == SDLK_ESCAPE && !A("EXIT_SIM")) continue;   /* the end phase: key dispatch off (0x100374e0) */
-                if (g_sim_ok && g_world && !g_sim.ending && (A("MAIN_MENU") || (!g_im_ok && k == SDLK_ESCAPE))) {
+                if (g_sim_ok && g_world && !g_sim.ending && (A("MAIN_MENU") || (!g_im.nbinds && k == SDLK_ESCAPE))) {
                     mm_open();   /* 0x10037c34: menu 4 (opens only with no other menu up - the COMMAND COMPUTER takes Esc first) */
                     continue;
                 }
@@ -11300,10 +11307,12 @@ int main(int argc, char **argv)
                 mk = im_menu_key(&g_im, mks, g_mm_depth > 0, (int)((SDL_GetTicks() - g_mm_timer) * 182u / 1000u), g_mm_previous);
                 if (im_held(&g_im, "menu_item_reset", mks)) im_menu_recentre(&g_im, "menu_item");
                 if (im_held(&g_im, "menu_value_reset", mks)) im_menu_recentre(&g_im, "menu_value");
-                if (mk) {   /* the timer reset, menu_item_reset / menu_value_reset set (0x10065bfd / DOS 0x17e6d) */
+                /* Sample the buttons even on a keyboard frame to consume their edges.
+                 * 0x17e6d resets the timer and axes for either input route. */
+                if (mk || dos_menu_key) {
                     g_mm_timer = SDL_GetTicks();
                     im_menu_recentre(&g_im, "menu_item"); im_menu_recentre(&g_im, "menu_value");
-                    mm_key(mk, 0);
+                    if (!dos_menu_key) mm_key(mk, 0);
                 }
             }
             /* the opening (the first 4 s of the mission, its fade from black included): a frame counts for at most 1/20 s, so

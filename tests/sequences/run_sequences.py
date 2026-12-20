@@ -8191,6 +8191,50 @@ def dos_mapped_autopilot_and_self_destruct(c):
 
 
 @sequence
+def dos_independent_maps(c):
+    """An empty map leaves the other control path active."""
+    for label, files, keys, hold in [
+            ('commands', {'INPUT.MAP': b''}, [(0.5, 'n')], []),
+            ('controls', {'GAMEKEY.MAP': b'', 'INPUT.MAP': b'advance_nav {\n+ keyboard N\n}\n'},
+             [], [(0.5, 0.8, 'n')])]:
+        r = c.run('_' + label, secs=1.3, nostart=True, throttle=0, dos_look=True, files=files,
+                  keys=keys, hold=hold, dump='/0.05')
+        c(r.at(0.3)['nav'] < 0 and r.last['nav'] >= 0, label + ' can select a waypoint', str(r.last['nav']))
+
+
+@sequence
+def dos_menu_capture(c):
+    """A typed menu key wins over a mapped button, and cockpit presses resume after exit."""
+    files = {'GAMEKEY.MAP': b'MAIN_MENU Esc\n',
+             'INPUT.MAP': b'menu_abort {\n+ keyboard K\n}\nadvance_nav {\n+ keyboard N\n}\n'}
+    r = c.run(secs=2.6, dos_look=True, nostart=True, throttle=0, files=files, dump='/0.05',
+              keys=[(0.4, 'esc'), (0.8, 'enter'), (1.3, 'esc'), (1.8, 'esc')],
+              hold=[(0.8, 1.1, 'k'), (1.5, 2.4, 'n')])
+    depths = [r.at(t)['menu'] for t in (0.6, 1, 1.6, 2)]
+    c(depths == [1, 2, 1, 0], 'Enter opens confirmation despite simultaneous cancel', str(depths))
+    c(r.at(1.6)['nav'] < 0 and r.at(2.2)['nav'] >= 0, 'a new press held across exit reaches the cockpit')
+
+
+@sequence
+def dos_menu_mouse_reset(c):
+    """Keyboard navigation recentres the mapped menu axes before returning to flight."""
+    files = {'INPUT.MAP': b'menu_value {\n+ mouse Left/Right\n}\ntorso_pan {\n+ mouse Left/Right\n}\n'}
+    r = c.run(secs=2.7, dos_look=True, nostart=True, throttle=0, files=files, dump='/0.05',
+              keys=[(0.4, 'esc'), (1.3, 'esc')], env={'MW2_MOUSE': '0.8:48:0'})
+    c(r.at(1)['menu'] == 1 and not r.last['menu'] and abs(r.last['twist']) < 0.1,
+      'menu motion does not turn the torso', str(r.last['twist']))
+
+
+@sequence
+def dos_menu_binding_history(c):
+    """A new cockpit press during a menu is sampled when controls resume."""
+    r = c.run(secs=2.5, dos_look=True, nostart=True, throttle=0, dump='/0.05',
+              files={'INPUT.MAP': b'advance_nav {\n+ keyboard J\n}\n'},
+              keys=[(0.4, 'esc'), (1.5, 'esc')], hold=[(1, 2.1, 'j')])
+    c(r.at(1.3)['nav'] < 0 and r.at(1.9)['nav'] >= 0, 'held press reaches cockpit on exit')
+
+
+@sequence
 def dos_menu_overlapping_bindings(c):
     """Another cancel binding still works while the first one is down."""
     files = {'GAMEKEY.MAP': b'MAIN_MENU Esc\n',
