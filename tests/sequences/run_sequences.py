@@ -8059,6 +8059,61 @@ def cockpit_input_map_uses_game_target_rules(c):
 
 
 @sequence
+def dos_target_class_bindings(c):
+    """DOS GAMEPIECE cycles units only and GAMETHING cycles structures only."""
+    bindings = (
+        ('NEXT_GAMEPIECE', 'advance_gamepiece', 'j'),
+        ('PREV_GAMEPIECE', 'previous_gamepiece', 'k'),
+        ('RESET_GAMEPIECE', 'reset_gamepiece', 'l'),
+        ('NEXT_GAMETHING', 'advance_gamething', 'u'),
+        ('PREV_GAMETHING', 'previous_gamething', 'i'),
+        ('RESET_GAMETHING', 'reset_gamething', 'o'),
+    )
+    gamekeys = ''.join(f'{command} {key}\n' for command, _, key in bindings).encode('ascii')
+    controls = ''.join(f'{name} {{\n+ keyboard {key.upper()}\n}}\n'
+                       for _, name, key in bindings).encode('ascii')
+    # AMY_SCN1 has four selectable units and four engagement spheres.
+    # A previous command from an empty selector starts at the first entry.
+    commands = ('k', 'k', 'j', 'j', 'l', 'i', 'u', 'u', 'o', 'i', 'j', 'u j')
+    times = [20 + 0.35 * i for i in range(len(commands))]
+    expected = [(0, -1), (3, -1), (0, -1), (1, -1), (0, -1),
+                (-1, 14), (-1, 11), (-1, 12), (-1, 11), (-1, 14), (0, -1), (0, -1)]
+    for mapped in (False, True):
+        events = [(t, key) for t, group in zip(times, commands) for key in group.split()]
+        files = {'GAMEKEY.MAP': b'MAIN_MENU Esc\n' if mapped else gamekeys,
+                 'INPUT.MAP': controls if mapped else b'weapon_fire {\n+ keyboard Space\n}\n'}
+        run = c.run('_input' if mapped else '_gamekey', secs=24.3, mission='AMY_SCN1',
+                    dos_look=True, nostart=True, throttle=0, dump='/0.05', files=files,
+                    keys=[] if mapped else events,
+                    hold=[(t, t + 0.16, key) for t, key in events] if mapped else [],
+                    env={'MW2_TEST_PASSIVE': 1, 'SDL_AUDIODRIVER': 'none'})
+        actual = [(run.at(t + 0.2)['tgt'], run.at(t + 0.2)['thing']) for t in times]
+        c(actual == expected, 'Cycle, wrap, reset and combine unit and structure requests in DOS order', str(actual))
+
+
+@sequence
+def dos_next_objective(c):
+    """The DOS objective filter rejects unmarked units but accepts targetable structures."""
+    files = {'GAMEKEY.MAP': b'NEXT_OBJECTIVE v\nNEXT_TARGET t\nNEXT_NAVPOINT n\nRESET_GAMEPIECE j\n'}
+    # The +0x3b request is consumed after the normal cycle and before the unit-only reset.
+    groups = ('t', 'v', 'v v', 'v', 'v', 'v', 'j v', 'v t')
+    times = [20 + i * 0.4 for i in range(len(groups))]
+    run = c.run(secs=23.3, mission='AMY_SCN1', dos_look=True, nostart=True, throttle=0,
+                files=files, keys=[(t, key) for t, group in zip(times, groups) for key in group.split()],
+                dump='/0.05', env={'MW2_TEST_PASSIVE': 1, 'SDL_AUDIODRIVER': 'none'})
+    actual = [(run.at(t + 0.2)['tgt'], run.at(t + 0.2)['thing']) for t in times]
+    expected = [(0, -1), (-1, 11), (-1, 12), (-1, 13), (-1, 14), (-1, 11), (0, -1), (-1, 11)]
+    c(actual == expected, 'Cycle the engagement spheres once per update in controller order', str(actual))
+
+    empty = c.run('_empty', secs=23.5, dos_look=True, nostart=True, throttle=0, files=files,
+                  keys=[(22, 't'), (22.4, 'v'), (22.8, 'n'), (23.2, 'v')], dump='/0.05',
+                  env={'MW2_TEST_PASSIVE': 1, 'SDL_AUDIODRIVER': 'none'})
+    states = [tuple(empty.at(t)[k] for k in ('tgt', 'thing', 'nav')) for t in (22.2, 22.6, 23.0, 23.4)]
+    c(states == [(0, -1, -1), (-1, -1, -1), (-1, -1, 8), (-1, -1, -1)],
+      'An empty objective search clears either a unit or a waypoint', str(states))
+
+
+@sequence
 def dos_target_control_update_order(c):
     """Repeated DOS requests coalesce, then the controller handles nav before combat targets."""
     with open(os.path.join(GTEST, 'GAMEKEY.MAP'), 'rb') as stream:

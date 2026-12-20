@@ -2160,6 +2160,8 @@ static int unit_targetable(int q, int side, float *dist)
     if (dist) *dist = d;
     return 1;
 }
+typedef enum { TARGET_ALL, TARGET_UNITS, TARGET_THINGS, TARGET_OBJECTIVES } target_class;
+
 /* the selector walk 0x1001cca0 for t / r (side -1), f (0) and e's steps (1): the units, then the things, then the nav
  * points (refused by every cycling key: 0x1001cea0 refuses flags & 0xe), round again - from the target's entry one step
  * on; with nothing selected (+0xdc 0x1000) from the first unit going forward whichever key; from a selected nav point
@@ -2167,7 +2169,7 @@ static int unit_targetable(int q, int side, float *dist)
  * in walk order (units 0.., things n2..) into out[] (at most one round), their count. step 0: 0x1001cca0 with param_2
  * 0 - restart at the first unit going forward whatever is selected (e's first call, 0x1001dba4 xor ecx / DOS 0x2acf0
  * uVar5 = 0) */
-static int target_walk(int step, int side, int *out, int max)
+static int target_walk(int step, int side, target_class filter, int *out, int max)
 {
     int n2 = g_actor_count, nb = g_sim.bld_count, n = n2 + nb, cur, i, k = 0;
     if (n <= 0) return 0;
@@ -2178,6 +2180,13 @@ static int target_walk(int step, int side, int *out, int max)
     else { cur = 0; step = 1; }
     for (i = 0; i < n && k < max; i++, cur += step) {
         int q = ((cur % n) + n) % n;
+        /* 0x29e90 walks the same ring even when the command accepts only
+         * units (0x2ac60) or only structures (0x2ac30). */
+        if ((filter == TARGET_UNITS && q >= n2) || (filter == TARGET_THINGS && q < n2)) continue;
+        /* NEXT_OBJECTIVE uses 0x10008. 0x2a2c5 requires unit flag 0x40.
+         * The structure test at 0x2a4e5 ANDs a boolean with 0x10000,
+         * so all otherwise targetable structures pass. */
+        if (filter == TARGET_OBJECTIVES && q < n2 && !(g_actors[q].unit_flags & 0x40)) continue;
         if (q < n2 ? unit_targetable(q, side, NULL)
                    : (thing_targetable(q - n2, NULL) && (side < 0 || g_sim.bld[q - n2].side == side))) out[k++] = q;
     }
@@ -9118,9 +9127,28 @@ static void target_at_reticle(void)
 /* DOS 0x27850..0x27a43 handles these request flags in this order. */
 typedef enum {
     NAV_NEXT, NAV_PREVIOUS, NAV_FIRST,
-    TARGET_NEXT, TARGET_PREVIOUS, TARGET_FIRST, TARGET_NEAREST, TARGET_FRIEND, TARGET_RETICLE,
+    TARGET_NEXT, TARGET_PREVIOUS, TARGET_FIRST, TARGET_NEAREST, TARGET_FRIEND,
+    /* DOS 0x2795e..0x27a35 processes objectives, structures, units, then the reticle. */
+    TARGET_OBJECTIVE,
+    THING_NEXT, THING_PREVIOUS, THING_FIRST, UNIT_NEXT, UNIT_PREVIOUS, UNIT_FIRST,
+    TARGET_RETICLE,
     TARGET_RESET
 } target_action;
+
+/* The two input files write the same six request bytes (+0x3c..+0x41). */
+static const struct {
+    const char *command, *control;
+    target_action action;
+    target_class filter;
+    int step;
+} dos_class_targets[] = {
+    {"NEXT_GAMETHING",   "advance_gamething",   THING_NEXT,     TARGET_THINGS,  1},
+    {"PREV_GAMETHING",   "previous_gamething",  THING_PREVIOUS, TARGET_THINGS, -1},
+    {"RESET_GAMETHING",  "reset_gamething",     THING_FIRST,    TARGET_THINGS,  0},
+    {"NEXT_GAMEPIECE",   "advance_gamepiece",   UNIT_NEXT,      TARGET_UNITS,   1},
+    {"PREV_GAMEPIECE",   "previous_gamepiece",  UNIT_PREVIOUS,  TARGET_UNITS,  -1},
+    {"RESET_GAMEPIECE",  "reset_gamepiece",     UNIT_FIRST,     TARGET_UNITS,   0}
+};
 
 static void select_target(target_action action)
 {
@@ -9136,7 +9164,7 @@ static void select_target(target_action action)
     } else if (action == TARGET_NEAREST) {
         /* DOS 0x2acf0 starts at the first entry and retains the first exact tie.
          * An empty search or a target beyond 1750 m leaves the selector alone. */
-        int candidates[512], count = target_walk(0, 1, candidates, 512);
+        int candidates[512], count = target_walk(0, 1, TARGET_ALL, candidates, 512);
         int best = -1;
         float closest = 1e30f;
         for (int i = 0; i < count; i++) {
@@ -9155,8 +9183,15 @@ static void select_target(target_action action)
         g_tgt_thing = best < g_actor_count ? -1 : best - g_actor_count;
     } else {
         int index;
-        const int step = action == TARGET_FIRST ? 0 : action == TARGET_PREVIOUS ? -1 : 1;
-        int found = target_walk(step, action == TARGET_FRIEND ? 0 : -1, &index, 1);
+        int step = action == TARGET_FIRST ? 0 : action == TARGET_PREVIOUS ? -1 : 1;
+        target_class filter = action == TARGET_OBJECTIVE ? TARGET_OBJECTIVES : TARGET_ALL;
+        for (int i = 0; i < COUNT(dos_class_targets); i++) {
+            if (dos_class_targets[i].action != action) continue;
+            step = dos_class_targets[i].step;
+            filter = dos_class_targets[i].filter;
+            break;
+        }
+        int found = target_walk(step, action == TARGET_FRIEND ? 0 : -1, filter, &index, 1);
         g_tgt_sel = found && index < g_actor_count ? index : -1;
         g_tgt_thing = found && index >= g_actor_count ? index - g_actor_count : -1;
     }
@@ -9269,6 +9304,7 @@ static void cockpit_press_controls(const bool *ks, int enabled, int reload)
     };
     static unsigned char was_binding[IM_MAX_RULES];
     static unsigned char was_control[COUNT(controls)];
+    const int count = COUNT(controls) + (msim_dos_int ? COUNT(dos_class_targets) : 0);
     unsigned pressed = 0;
     if (msim_dos_int) {
         if (reload) memset(was_binding, 0, sizeof was_binding);
@@ -9276,8 +9312,10 @@ static void cockpit_press_controls(const bool *ks, int enabled, int reload)
         /* 0x48aec combines edges after checking each binding's previous state. */
         for (int i = 0; i < g_im.nrules; i++) {
             const im_rule *rule = &g_im.rules[i];
-            for (int control = 0; control < COUNT(controls); control++) {
-                if (strcmp(rule->name, controls[control]) != 0) continue;
+            for (int control = 0; control < count; control++) {
+                const char *name = control < COUNT(controls) ? controls[control] :
+                                   dos_class_targets[control - COUNT(controls)].control;
+                if (strcmp(rule->name, name) != 0) continue;
                 const int down = im_digital_rule_held(rule, ks);
                 if (down && !was_binding[i]) pressed |= 1u << control;
                 was_binding[i] = down;
@@ -9292,8 +9330,12 @@ static void cockpit_press_controls(const bool *ks, int enabled, int reload)
         }
     }
     if (!enabled || g_sim.ending) return;
-    for (int control = 0; control < COUNT(controls); control++) {
+    for (int control = 0; control < count; control++) {
         if (!(pressed & (1u << control))) continue;
+        if (control >= COUNT(controls)) {
+            target_control(dos_class_targets[control - COUNT(controls)].action);
+            continue;
+        }
         switch (control) {
         case 0:
             if (msim_dos_int) g_dos_weapon_cycle_request = 1;
@@ -10940,6 +10982,19 @@ int main(int argc, char **argv)
                 if (g_sim_ok && g_world && !g_sim.ending && (A("MAIN_MENU") || (!g_im_ok && k == SDLK_ESCAPE))) {
                     mm_open();   /* 0x10037c34: menu 4 (opens only with no other menu up - the COMMAND COMPUTER takes Esc first) */
                     continue;
+                }
+                if (g_world && g_sim_ok && msim_dos_int) {
+                    if (A("NEXT_OBJECTIVE")) {
+                        target_control(TARGET_OBJECTIVE);
+                        continue;
+                    }
+                    int i;
+                    for (i = 0; i < COUNT(dos_class_targets); i++)
+                        if (A(dos_class_targets[i].command)) break;
+                    if (i < COUNT(dos_class_targets)) {
+                        target_control(dos_class_targets[i].action);
+                        continue;
+                    }
                 }
                 if ((k == SDLK_ESCAPE && !(g_sim_ok && g_world)) || A("EXIT_SIM")) {
                     if (g_sim_ok && g_world && !g_sim.over) {

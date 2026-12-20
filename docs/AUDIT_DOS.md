@@ -3687,13 +3687,19 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   the first combined Nearest Enemy and Inspect press. The broader
   change passed 369 OpenGL and 71 Vulkan replays. After adding the
   nearest-enemy pass, all 17 focused replays passed on both backends.
-- **Additional DOS target commands.** The original maps also offer
-  previous and reset nav bindings in INPUT.MAP, plus separate GameThing
-  and GamePiece walkers in both maps. A native fixture exercises
-  forward, reverse and reset for structures and units. Next Objective
-  selects units marked with flag 0x40 and cycles through targetable
-  structures even when that flag is clear. Those custom bindings still
-  need port coverage.
+- **Additional DOS target commands.** DOS consumes Next Objective at
+  0x2795e, the three GameThing commands at 0x27981 and the three
+  GamePiece commands at 0x279d8, before targeting at the reticle.
+  Both maps now drive the same forward, reverse and reset commands.
+  The selector at 0x29e90 walks one shared list, using mask 4 for
+  structures and 2 for units. In AMY_SCN1 both maps reproduce the
+  unit and engagement sphere order, including wraparound, a reverse
+  start on an empty selector and simultaneous presses.
+  Next Objective uses mask 0x10008. DOS checks unit flag 0x40 at
+  0x2a2c5. The structure test at 0x2a4e5 compares a zero or one
+  against bit 16, so it accepts any otherwise targetable structure.
+  The port cycles all four engagement spheres and clears an empty
+  objective selection on Pyre Light.
 - **Radar input and Satellite View transitions.** DOS 0x12330 and
   0x123d0 write the requested mode. The display update at 0x116d0
   consumes it after command processing. Repeated mode keys in one

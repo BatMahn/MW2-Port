@@ -6,6 +6,7 @@
 - Match the final throttle steps from the DOS Flightstick and SideWinder drivers. Read numeric axis and button entries in the original driver order.
 - Restore five custom DOS INPUT.MAP bindings for previous waypoint, reset waypoint, current weapon group fire, autopilot and self-destruct. Existing custom self-destruct bindings now take effect.
 - Track each mission menu button separately. Holding one confirm or cancel button no longer blocks another binding for the same action.
+- Restore separate DOS unit and structure cycling in both control maps. Custom NEXT_OBJECTIVE keys follow the original target filters and request order.
 
 ## v2.76 (2026-12-20)
 
