@@ -642,10 +642,15 @@ static hud_sprite g_hs_paused;   /* SHP PAUSED (+6 / K): resource 0x61 + the res
 static struct { char text[96]; int32_t until; int pri; } g_msg_line[2];
 static float     g_msg_t;   /* > 0 while any line shows (tests and the display-damage reset clear it) */
 static void hud_message_v(const char *m, int voice);
+/* DOS 0x11102 stores a tick deadline. The 3D editions use 181 ticks
+ * for a nominal second and the port keeps their millisecond clock. */
+static int notice_ticks(int seconds) { return seconds * (msim_dos_int ? 182 : 181); }
+static int32_t hud_clock(void) { return msim_dos_int ? msim_dos_frame_ticks(0, g_sim.now) : g_sim.now; }
+
 static void hud_message_ex(const char *m, int ticks, int pri)
 {
     int k, pick = -1;
-    int32_t now = g_sim.now;
+    int32_t now = hud_clock();
     for (k = 0; k < 2 && pick < 0; k++) if (g_msg_line[k].until <= now) pick = k;
     if (pick < 0)
         for (k = 0; k < 2; k++)
@@ -656,10 +661,10 @@ static void hud_message_ex(const char *m, int ticks, int pri)
                 (msim_dos_int && g_msg_line[k].pri == g_msg_line[pick].pri && g_msg_line[k].until > g_msg_line[pick].until))) pick = k;
     if (pick < 0) return;
     snprintf(g_msg_line[pick].text, sizeof g_msg_line[pick].text, "%s", m);
-    g_msg_line[pick].until = now + ticks * 1000 / 182;
+    g_msg_line[pick].until = now + (msim_dos_int ? ticks : ticks * 1000 / 182);
     g_msg_line[pick].pri = pri;
     g_msg_t = 1;
-    if (mw2_development_env("MW2_STATE_DUMP")) printf("MSG now=%d %s\n", (int)now, m);   /* TEST hook (tests/sequences) */
+    if (mw2_development_env("MW2_STATE_DUMP")) printf("MSG now=%d %s\n", (int)g_sim.now, m);   /* TEST hook (tests/sequences) */
 }
 static void hud_message_notice(const char *m, int ticks)
 {
@@ -731,7 +736,7 @@ static void draw_message_lines(int w, int h, const float *color)
     if (g_msg_t <= 0) return;
     int active = 0;
     for (int k = 0; k < 2; k++) {
-        if (g_msg_line[k].until <= g_sim.now) continue;
+        if (g_msg_line[k].until <= hud_clock()) continue;
         active = 1;
         msg_bar(k, w, h);
         msg_text(k, w, h, color);
@@ -2053,7 +2058,8 @@ static void inspect_now(void)
     if (r == 2) hud_message_v("Target is beyond inspection radius", 69);
     if (r) {
         g_inspect_res = r; g_inspect_tgt = g_tgt_sel; g_inspect_thing = g_tgt_sel < 0 ? g_tgt_thing : -1;
-        g_inspect_until = g_sim.now + 0x16a * 1000 / 182;
+        /* 0x2fd18 and 0x2fe4a include the final tick. */
+        g_inspect_until = msim_dos_int ? hud_clock() + 365 : g_sim.now + 0x16a * 1000 / 182;
         if (r != 2 && g_sfx) sfx_play(g_sfx, 0xdc, 0x64, 0.0f);   /* 0x10020f63: 0x10032b60(0xdc, 0x64, 0x40, 5, 0x32) */
     }
     if (mw2_development_env("MW2_STATE_DUMP")) {   /* TEST hook (tests/sequences) */
@@ -2065,7 +2071,7 @@ static void inspect_now(void)
 static const char *inspect_text(int actor, int thing)
 {
     const char *t;
-    if (g_inspect_until <= g_sim.now || actor != g_inspect_tgt || thing != g_inspect_thing) return NULL;
+    if (g_inspect_until <= hud_clock() || actor != g_inspect_tgt || thing != g_inspect_thing) return NULL;
     if (g_inspect_res == 2) return "Out of range";
     t = actor >= 0 ? g_actors[actor].pilot : thing >= 0 && thing < g_sim.bld_count ? g_sim.bld[thing].sub : "";
     return t[0] ? t : "Contents unknown";
@@ -5070,10 +5076,10 @@ static void hud_message_v2(const char *m, int voice, int suffix)
     if (vq_flushed()) return;   /* DAT_1024f6c4: nothing posted once the end sequence has flushed the queue */
     if (g_voice_off || !(v1 || v2) || !sfx_voice_available(g_sfx, v1 ? v1 : v2)) {
         /* DOSBox (SB16 on / off, the S key): "Shutting down" is spoken without text when voices play, shown when silent */
-        hud_message_ex(txt, v1 || v2 ? 0x712 : 0x16a, 0x32);
+        hud_message_ex(txt, notice_ticks(v1 || v2 ? 10 : 2), 0x32);
         return;
     }
-    if (mw2_development_env("MW2_VOICE_TEXT")) hud_message_ex(txt, 0x712, 0x32);
+    if (mw2_development_env("MW2_VOICE_TEXT")) hud_message_ex(txt, notice_ticks(10), 0x32);
     if (!msim_dos_int && v1 == 74 && !v2) {
         /* The 3D cue plays as the contact appears on radar. DOS 0x2820f
          * posts it through the normal cockpit queue (message 0x1a). */
@@ -5115,7 +5121,7 @@ static void hud_message_v2(const char *m, int voice, int suffix)
 static void hud_message_v(const char *m, int voice)
 {
     if (voice <= 0) {
-        hud_message_notice(m, 0x16a);
+        hud_message_notice(m, notice_ticks(2));
         return;
     }
     hud_message_v2(m, voice, 0);
@@ -8108,6 +8114,8 @@ static int load(glr *r, SDL_Window *win, prj_archive *ma, prj_archive *ta, int a
             }
             g_pl.heading = g_sim.player_heading;
             g_tgt_sel = g_tgt_thing = g_nav_sel = -1;
+            g_inspect_until = 0;
+            memset(g_msg_line, 0, sizeof g_msg_line);
             g_dos_target_requests = 0;
             g_dos_inspect_request = 0;
             g_dos_nearest_inspect = -1;
@@ -10201,7 +10209,7 @@ static void cheat_reset(void)
     g_cheat_tc_key = g_cheat_front = g_cheat_dbg = 0;
     dorcs_end();
 }
-static void cheat_msg(const char *m) { hud_message_ex(m, 0x16a, 0x32); }
+static void cheat_msg(const char *m) { hud_message_ex(m, notice_ticks(2), 0x32); }
 static void cheat_key(char ch, SDL_Window *win)
 {
     combat_unit *pu = &g_sim.player_unit;
@@ -10209,6 +10217,7 @@ static void cheat_key(char ch, SDL_Window *win)
     memmove(g_cheat_buf, g_cheat_buf + 1, sizeof g_cheat_buf - 2);   /* 0x1004b958: 14 bytes left, the new one at +0xe */
     g_cheat_buf[sizeof g_cheat_buf - 2] = ch;
     for (c = 0; c < CH_N && !cheat_match(c); c++) {}
+    if (msim_dos_int && c == CH_LEMMY) return;   /* DOS 0x45814 goes straight from BLORB to CIA. */
     switch (c) {
     case CH_BLORB: pu->invulnerable = !pu->invulnerable; cheat_msg(pu->invulnerable ? "Invulnerability ON" : "Invulnerability OFF"); break;
     case CH_LEMMY:   /* the 3D editions' own code (MW2_ACCEL builds; the Win95 1.1 DLL has "dorcs" instead): all at once */
@@ -10233,21 +10242,21 @@ static void cheat_key(char ch, SDL_Window *win)
     case CH_HANGAROUND:
         g_sim.hang_around = !g_sim.hang_around;
         if (MW2_DEVELOPMENT_LOGS) g_cheat_dbg = g_sim.hang_around;
-        hud_message_ex(g_sim.hang_around ? "That's better........" : "Now how do I win!", 0xb5, 0x32);
+        hud_message_ex(g_sim.hang_around ? "That's better........" : "Now how do I win!", notice_ticks(1), 0x32);
         break;
     case CH_ICANTHACKIT: g_sim.logic.force_win = 1; break;   /* DAT_10154a60: every star counts as won - no message */
     case CH_IDKFA:   /* the message (0x16a ticks at 0x50), then action 0x3b: EJECT */
-        hud_message_ex("This ain't DOOM, Bub.", 0x16a, 0x50);
+        hud_message_ex("This ain't DOOM, Bub.", notice_ticks(2), 0x50);
         if (!pu->destroyed) player_eject(1);
         break;
     case CH_LAIRDO:   /* orders to all points reach every unit on the player's side (msim_command); the message both ways */
         g_sim.lairdo = !g_sim.lairdo;
-        hud_message_ex("ATTENTION ENEMIES: Don't mess with the blimp.", 0xb5, 0x32);
+        hud_message_ex("ATTENTION ENEMIES: Don't mess with the blimp.", notice_ticks(1), 0x32);
         break;
     case CH_MEEPMEEP:
         g_cheat_tc_key = !g_cheat_tc_key;
-        if (!g_cheat_tc_key) g_time_compress = 1.0f;
-        hud_message_ex(g_cheat_tc_key ? "Time Compression key enabled" : "Time Compression key disabled", 0xb5, 0x32);
+        if (!msim_dos_int && !g_cheat_tc_key) g_time_compress = 1.0f;
+        hud_message_ex(g_cheat_tc_key ? "Time Compression key enabled" : "Time Compression key disabled", notice_ticks(1), 0x32);
         break;
     case CH_MICHELIN: cheat_msg("bounding spheres"); break;   /* the debug drawing of the collision spheres and part frames (DrawBoundingSpheres): not in the port */
     case CH_MIGHTYMOUSE: pu->infinite_jets = !pu->infinite_jets; cheat_msg(pu->infinite_jets ? "Infinite Jumpjet juice ON" : "Infinite Jumpjet juice OFF"); break;
@@ -10962,7 +10971,7 @@ int main(int argc, char **argv)
                         else if (it == 3) g_hud_off = !g_hud_off;
                         else if (!g_sim.player_unit.destroyed) {
                             combat_set_auto_eject(!combat_auto_eject());
-                            hud_message_ex(combat_auto_eject() ? "Automatic ejection ON" : "Automatic ejection OFF", 0x16a, 0x32);
+                            if (!msim_dos_int) hud_message_ex(combat_auto_eject() ? "Automatic ejection ON" : "Automatic ejection OFF", notice_ticks(2), 0x32);
                         }
                     }
                     else if (act < 0 && g_cc_page == 1) { if (msim_set_formation(&g_sim, -act - 1) == 0) g_cc_page = 0; }
@@ -11106,14 +11115,15 @@ int main(int argc, char **argv)
                 else if (g_world && g_sim_ok && A("CRACK_MODE") && g_cheat_tc_key) {
                     /* action 0x92 (Win95 0x1004d21c): only after the cheat "meepmeep"; the frame's ticks x 8 (0x1000c337) */
                     g_time_compress = g_time_compress > 1.0f ? 1.0f : 8.0f;
-                    hud_message_ex(g_time_compress > 1.0f ? "Time compression enabled" : "Time compression disabled", 0xb50, 0x32);
+                    hud_message_ex(g_time_compress > 1.0f ? "Time compression enabled" : "Time compression disabled",
+                                   notice_ticks(msim_dos_int && g_time_compress == 1.0f ? 2 : 16), 0x32);
                 }
                 else if (g_world && g_sim_ok && A("EJECT")) player_eject(1);   /* 0x3b: 0x100174f0(c, 1) */
                 else if (g_world && g_sim_ok && A("TOGGLE_AUTOEJECT")) {   /* 0x3c: only with the mech up (+0x15 & 0x20) */
                     const combat_unit *pu2 = &g_sim.player_unit;
                     if (!pu2->destroyed && !(g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP"))) {
                         combat_set_auto_eject(!combat_auto_eject());
-                        hud_message_ex(combat_auto_eject() ? "Automatic ejection ON" : "Automatic ejection OFF", 0x16a, 0x32);
+                        hud_message_ex(combat_auto_eject() ? "Automatic ejection ON" : "Automatic ejection OFF", notice_ticks(2), 0x32);
                     }
                 }
                 else if (g_world && A("MFD_CYCLE")) {
@@ -11267,7 +11277,10 @@ int main(int argc, char **argv)
                  * pace for other simulations and honor explicit speed settings. */
                 dt *= configured_speed > 0.0f ? configured_speed : msim_dos_int ? 1.0f : 0.85f;
             }
-            if (g_world && g_sim_ok) dt *= g_time_expand * g_time_compress;   /* the cheats' time expansion / compression (0x1000c337 / 0x1000c36f) */
+            /* DOS 0x1584f takes the compression branch before testing expansion.
+             * The hotkey enable at 0x45b5a is separate from both clock flags. */
+            if (g_world && g_sim_ok)
+                dt *= msim_dos_int && g_time_compress > 1.0f ? g_time_compress : g_time_expand * g_time_compress;
             if (g_auto_on && mw2_development_env("MW2_TEST_HITCH")) {   /* TEST ONLY: "every_s,ms[,jitter_ms]" - one long frame of ms every
                                                             * every_s seconds, other frames 1/N s +- a random jitter */
                 static float hacc;
@@ -14965,6 +14978,9 @@ int main(int argc, char **argv)
                 if (full && g_pow == 2) {   /* (not while starting up / shut down: the box alone - DOSBox YELLSCN1 / TNJ1SCN1 start-up)
                      * DOS footage: a mech target shows its damage outline, name below in red, range in green;
                      * otherwise the current nav point: VTGT_NP6 emblem, name and range below in yellow */
+                    /* 0x2fcf8 forgets inspection text when the viewer displays a different selector. */
+                    if (msim_dos_int && (tgt >= 0 || g_tgt_thing >= 0 || g_nav_sel >= 0) &&
+                        (tgt != g_inspect_tgt || g_tgt_thing != g_inspect_thing)) g_inspect_until = 0;
                     char info[48];
                     /* the text in window 14 (DOS 0x2fc95 / 3Dfx 0x10021150): the name at the window's corner (its text
                      * routine +0x58 / 0x10063e49 with 0, 0); the range "\n%3ldm" / "\n%2.2fk" through the wrapping text

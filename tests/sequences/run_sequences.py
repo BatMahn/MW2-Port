@@ -8656,6 +8656,82 @@ def ai_probe_dos_broad_phase(c):
 
 
 @sequence
+def dos_notice_lifetimes(c):
+    """DOS HUD notices use the 182 Hz clock and expire on the deadline tick."""
+    def code(word):
+        return ['ctrl+alt+shift+' + ch for ch in word]
+
+    cases = [('auto', ['ctrl+e'], 364, 'Automatic ejection'),
+             ('voice', ['l'], 1820, 'Light amplification'),
+             ('toggle', code('meepmeep'), 182, 'Time Compression key enabled'),
+             ('off', code('meepmeep') + ['ctrl+alt+f'] * 2, 364, 'Time compression disabled')]
+    for tag, keys, duration, text in cases:
+        end = 182 + duration
+        ticks = list(range(14, end - 2, 14)) + [end - 1, end, end + 1]
+        r = c.run('_' + tag, secs=(end + 2) / 182, nostart=True, throttle=0, dos_look=True,
+                  keys=[(0.99, key) for key in keys], files=voice_off_cfg(), dump='/0.001',
+                  env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, ticks)), 'MW2_TEST_PASSIVE': 1})
+        states = {s['now'] * 182 // 1000: s['msg'] for s in r.states}
+        c(any(text in msg for _, msg in r.msgs), tag + ' message posted', str(r.msgs))
+        c([states.get(i) for i in (end - 1, end)] == [1, 0], tag + ' expiration',
+          str((r.msgs, sorted(states.items())[-5:])))
+
+
+@sequence
+def dos_systems_auto_eject(c):
+    """The menu writes the setting directly. Only the shortcut announces the new setting."""
+    r = c.run(secs=3, throttle=0, nostart=True, dos_look=True, dump='/0.05',
+              keys=[(0.5, 'u'), (1, '4'), (1.5, 'esc'), (2, 'ctrl+e')])
+    c(r.at(1.3)['autoeject'] and not r.at(2.5)['autoeject'], 'both routes toggle auto eject')
+    notices = [msg for _, msg in r.msgs if 'Automatic ejection' in msg]
+    c(notices == ['Automatic ejection OFF'], 'only the shortcut posts a notice', str(notices))
+
+
+@sequence
+def dos_inspection_name(c):
+    """Changing selection cancels the pilot name. Otherwise it lasts through tick 364."""
+    def red(r, g, b):
+        return (r > 200) & (g == 0) & (b == 0)
+
+    for label, extra in [('return', [(1.4, 'n'), (1.7, 't')]), ('deadline', [])]:
+        ticks = list(range(14, 580, 14))
+        r = c.run('_' + label, secs=3.25, throttle=0, nostart=True, dos_look=True, size='640x480',
+                  keys=[(0.4, 't'), (0.99, 'i')] + extra,
+                  shots=[(0.8, 'name'), (1.2, 'pilot'), (2, 'back'), (2.99, 'last'), (3.07, 'expired')],
+                  env={'MW2_TEST_AIM': '0,5000,0', 'MW2_TEST_PASSIVE': 1, 'SDL_AUDIODRIVER': 'none',
+                       'MW2_TEST_FRAME_TICKS': ' '.join(map(str, ticks))})
+        c('INSPECT r=1 text=St.Cpt.Haines' in r.out, 'the Nova was inspected')
+        name, pilot, back, last, expired = counts = [
+            count_px(r.shots.get(shot), red, (0.025, 0.91, 0.25, 0.945))
+            for shot in ('name', 'pilot', 'back', 'last', 'expired')]
+        c(name > 0 and pilot > 0 and name != pilot and expired == name, label + ' name restored', str(counts))
+        c(abs(back - last) <= 3 and last == (name if extra else pilot), label + ' viewer text', str(counts))
+
+
+@sequence
+def dos_clock_modes(c):
+    """Compression takes precedence over expansion. Disabling its key leaves the clock running."""
+    def code(at, word):
+        return [(at, 'ctrl+alt+shift+' + ch) for ch in word]
+
+    keys = code(0.4, 'meepmeep') + [(0.8, 'ctrl+alt+f')] + code(1.5, 'zmak') + code(2.3, 'meepmeep')
+    r = c.run(secs=3.2, nostart=True, throttle=0, dos_look=True, keys=keys, dump='/0.01',
+              env={'MW2_TEST_PASSIVE': 1, 'SDL_AUDIODRIVER': 'none'})
+    for t, name in [(0.9, 'compressed'), (1.6, 'both active'), (2.5, 'key disabled')]:
+        ms = r.at(t + 0.4)['now'] - r.at(t)['now']
+        c(2900 < ms < 3500, name + ' runs at 8x', str(ms))
+
+
+@sequence
+def dos_edition_codes(c):
+    """The 3D-only combined code is absent from the DOS command table."""
+    for dos in (True, False):
+        r = c.run('_dos' if dos else '_3d', secs=1, nostart=True, throttle=0, dos_look=dos,
+                  keys=[(0.4, 'ctrl+alt+shift+' + ch) for ch in 'lemmy'])
+        c(any('Invulnerable,' in msg for _, msg in r.msgs) == (not dos), 'edition-specific code', str(r.msgs))
+
+
+@sequence
 def dos_override_request(c):
     """Override is consumed after heat processing, only on a HUD update."""
     for label, keys, expected in [

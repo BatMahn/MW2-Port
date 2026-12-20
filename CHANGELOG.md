@@ -9,6 +9,8 @@
 - Restore separate DOS unit and structure cycling in both control maps. Custom NEXT_OBJECTIVE keys follow the original target filters and request order.
 - Show selected structures on the DOS compass and altitude tape. Compass guidance now uses the original fixed-point angles and target heights.
 - Restore PUNCH_IN_AUTO_HDG for manual heading entry and process shutdown override after the heat update when the DOS HUD is active.
+- Match DOS HUD notice and voice-caption lifetimes. Systems Status toggles auto-eject silently. Inspection text lasts through its final tick and clears when the viewer changes targets.
+- Preserve DOS time compression when slow motion is also active or the shortcut is disabled. Shorten the compression-off notice and keep the combined LEMMY code exclusive to the 3D editions.
 
 ## v2.76 (2026-12-20)
 
