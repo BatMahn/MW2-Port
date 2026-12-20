@@ -52,6 +52,7 @@ MW2C const char *mw2c_GetBasePath(void)
 #define SDL_KMOD_LSHIFT KMOD_LSHIFT
 #define SDL_KMOD_CTRL KMOD_CTRL
 #define SDL_KMOD_LCTRL KMOD_LCTRL
+#define SDL_KMOD_RCTRL KMOD_RCTRL
 #define SDL_KMOD_ALT KMOD_ALT
 #define SDL_KMOD_LALT KMOD_LALT
 #define SDL_KMOD_GUI KMOD_GUI
@@ -417,6 +418,9 @@ MW2C SDL_JoystickID *SDL_GetJoysticks(int *count)
 }
 #define SDL_OpenJoystick(id) SDL_JoystickOpen((int)(id))
 #define SDL_CloseJoystick SDL_JoystickClose
+#define SDL_JoystickConnected SDL_JoystickGetAttached
+#define SDL_EVENT_JOYSTICK_ADDED SDL_JOYDEVICEADDED
+#define SDL_EVENT_JOYSTICK_REMOVED SDL_JOYDEVICEREMOVED
 #define SDL_GetNumJoystickAxes SDL_JoystickNumAxes
 #define SDL_GetNumJoystickButtons SDL_JoystickNumButtons
 #define SDL_GetNumJoystickHats SDL_JoystickNumHats

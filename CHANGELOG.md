@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.76 (2026-12-20)
+
+- Connect or reconnect a joystick during a mission when joystick controls are configured. Connecting a second stick keeps the active one in control. Unplugging the active stick clears its axis filters and selects the next available stick.
+
 ## v2.75 (2026-12-18)
 
 - Fix KHORG’s DOS Satellite View report. Radar damage temporarily hides the cockpit instruments and stretches a low-resolution map across the whole screen, making the lines blocky. [VOGONS report](https://www.vogons.org/viewtopic.php?p=1463181#p1463181)

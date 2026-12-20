@@ -21,6 +21,7 @@
 
 #include "sdlcompat.h"   /* SDL3 (SDL2 in the legacy build: SDL=2) */
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 #include <strings.h>
@@ -391,6 +392,30 @@ static float im_stick_calibrate(int ax, float v)
     return v < 0.0f ? -y : y;
 }
 
+static struct {
+    float sm[8];
+    Uint64 last[8];
+    Uint32 acc[8];
+} g_im_smoothing;
+
+/* Keep the active device when another stick connects. Re-enumerate on
+ * removal because SDL2 device indices may have changed. */
+static void im_refresh_stick(void)
+{
+#ifndef MW2_CARBON_SDL_H
+    if (g_im_dev.joy && SDL_JoystickConnected(g_im_dev.joy)) return;
+    if (g_im_dev.joy) SDL_CloseJoystick(g_im_dev.joy);
+    g_im_dev.joy = NULL;
+    memset(&g_im_dos_stick, 0, sizeof g_im_dos_stick);
+    memset(&g_im_smoothing, 0, sizeof g_im_smoothing);
+    int count = 0;
+    SDL_JoystickID *ids = SDL_GetJoysticks(&count);
+    for (int i = 0; ids && i < count && !g_im_dev.joy; ++i)
+        g_im_dev.joy = SDL_OpenJoystick(ids[i]);
+    SDL_free(ids);
+#endif
+}
+
 /* a stick axis as the GIDDI joystick driver reports it (JOYSTICK.DLL, read 0x10500 -> 0x10660, calibration 0x10eb0):
  * the deflection from the calibrated centre within a dead zone of span / 16 (axes 1 and 2: 12.5 % of the half travel;
  * the third axis span / 10, 20 %; the fourth raw) - or twice the centre's jitter if more - reads 0; beyond it the output
@@ -398,8 +423,8 @@ static float im_stick_calibrate(int ax, float v)
  * the next 1/32 (>> 11, + 1, << 11), and each read is smoothed: (2 x the last + the new) / 3 (at the 30 fps reference) */
 static float im_stick_shape(int ax, float v)
 {
-    static float sm[8];
-    static Uint64 last[8];
+    float *sm = g_im_smoothing.sm;
+    Uint64 *last = g_im_smoothing.last;
     float y = im_stick_calibrate(ax, v);
     Uint64 now = SDL_GetTicks();
     int k = ax & 7;
@@ -410,7 +435,7 @@ static float im_stick_shape(int ax, float v)
     }
     if (ax == 3) return y;   /* FLTSTCK / MSJSTICK throttle has no smoothing (0x109ca / 0x10a00). */
     {   /* (2 x last + new) / 3 for each 1/30 s frame passed */
-        static Uint32 acc[8];
+        Uint32 *acc = g_im_smoothing.acc;
         int n;
         if (!last[k] || now - last[k] > 1000) { sm[k] = y; acc[k] = 0; last[k] = now; return y; }
         acc[k] += (Uint32)((now - last[k]) * 30u); last[k] = now;

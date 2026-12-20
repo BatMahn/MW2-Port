@@ -10368,6 +10368,7 @@ static int dos_unit_draw_sequence(int unit)
 
 int main(int argc, char **argv)
 {
+    int watch_sticks = 0;
     char err[256], title[256];
     prj_archive *ma = NULL, *ta = NULL;
     SDL_Window *win = NULL;
@@ -10557,11 +10558,9 @@ int main(int argc, char **argv)
                 for (k = 0; k < g_im.rules[i].ncond; k++)
                     if (strncmp(g_im.rules[i].name, "menu_", 5) == 0 && g_im.rules[i].c[k].device == 2) g_im_menu_mouse = 1;
         }
-        if (g_im_ok && im_uses(&g_im, 1) && SDL_InitSubSystem(SDL_INIT_JOYSTICK)) {   /* the configured stick: the first one SDL finds */
-            int nj = 0;
-            SDL_JoystickID *ids = SDL_GetJoysticks(&nj);   /* SDL3: opened by instance id, not by index */
-            if (ids && nj > 0) g_im_dev.joy = SDL_OpenJoystick(ids[0]);
-            SDL_free(ids);
+        if (g_im_ok && im_uses(&g_im, 1) && SDL_InitSubSystem(SDL_INIT_JOYSTICK)) {
+            watch_sticks = 1;
+            im_refresh_stick();
         }
         if (MW2_DEVELOPMENT_LOGS) printf("controls: %d key commands, %d control rules (%s)\n", g_im.nbinds, g_im.nrules, dir);
     }
@@ -10823,6 +10822,10 @@ int main(int argc, char **argv)
         int dos_throttle_preset = 0;
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_EVENT_QUIT) running = 0;
+#ifndef MW2_CARBON_SDL_H
+            else if (watch_sticks && (e.type == SDL_EVENT_JOYSTICK_ADDED || e.type == SDL_EVENT_JOYSTICK_REMOVED))
+                im_refresh_stick();
+#endif
             else if (dos_exit_requested || g_exit_state != DOS_EXIT_INACTIVE) continue;
             else if ((g_mm_depth || g_paused) && (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_WHEEL)
                      && !(e.type == SDL_EVENT_MOUSE_MOTION && g_mm_depth && !g_paused && g_im_menu_mouse)) continue;   /* controls off (0x1003a3c0); the mouse driver still moves for menu controls on it */
