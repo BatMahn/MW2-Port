@@ -7754,6 +7754,27 @@ def target_things_cycle(c):
 
 
 @sequence
+def dos_structure_instrument_markers(c):
+    """A targeted engagement sphere gets both compass and altitude guidance."""
+    run = c.run(secs=3.4, mission='AMY_SCN1', dos_look=True, nostart=True, throttle=0, twist=0, size='640x480',
+                files={'GAMEKEY.MAP': b'NEXT_GAMETHING u\nRESET_TARGETTING Ctrl+t\n'},
+                keys=[(1.3, 'u'), (2.6, 'ctrl+t')],
+                shots=[(1, 'before'), (2.2, 'sphere'), (3.1, 'clear')], dump='/0.05',
+                env={'MW2_TEST_PASSIVE': 1, 'SDL_AUDIODRIVER': 'none'})
+    states = [run.at(t)['thing'] for t in (1, 2.2, 3.1)]
+    c(states == [-1, 11, -1], 'The first sphere is selected and Ctrl+T clears it', str(states))
+    def red(r, g, b):
+        return (r > 150) & (g < 75) & (b < 75)
+
+    # High-density displays can return a larger framebuffer than the requested window.
+    for label, box in [('compass', (222/640, 15/480, 421/640, 65/480)),
+                       ('altitude', (53/640, 172/480, 78/640, 275/480))]:
+        counts = [count_px(run.shots.get(shot), red, box) for shot in ('before', 'sphere', 'clear')]
+        c(counts[0] == counts[2] == 0 and counts[1] > 0,
+          label + ' gains a red direction marker until reset', str(counts))
+
+
+@sequence
 def target_lost_no_marker(c):
     """the HUD's marks follow the player's one selector (+0xdc, 0x10022830 / 0x10022960 / 0x100222e0): a unit, a thing or
     a nav point - and nothing when it is empty (0x1000: at the load 0x100237fe, Ctrl+t, a target lost - the upkeep

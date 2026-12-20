@@ -7,6 +7,7 @@
 - Restore five custom DOS INPUT.MAP bindings for previous waypoint, reset waypoint, current weapon group fire, autopilot and self-destruct. Existing custom self-destruct bindings now take effect.
 - Track each mission menu button separately. Holding one confirm or cancel button no longer blocks another binding for the same action.
 - Restore separate DOS unit and structure cycling in both control maps. Custom NEXT_OBJECTIVE keys follow the original target filters and request order.
+- Show selected structures on the DOS compass and altitude tape. Compass guidance now uses the original fixed-point angles and target heights.
 
 ## v2.76 (2026-12-20)
 

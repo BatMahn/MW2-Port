@@ -1160,12 +1160,18 @@ static int snd_cockpit(void)
 }
 /* DOS 0x2ab60: recover the horizontal distance from the larger axis, then divide by cos(elevation).
  * Both divisions truncate. Targeting and positional audio use the same calculation. */
-static int64_t dos_spatial_range(int x, int y, int z, int32_t yaw)
+static int32_t dos_horizontal_range(int x, int z, int32_t yaw)
 {
     const int64_t one = INT64_C(1) << 29;
     int use_x = llabs(x) > llabs(z);
     int32_t axis = use_x ? glr_dos_sin(yaw) : glr_dos_cos(yaw);
-    int32_t horizontal = axis ? (int32_t)((use_x ? x : z) * one / axis) : 0;
+    return axis ? (int32_t)((use_x ? x : z) * one / axis) : 0;
+}
+
+static int64_t dos_spatial_range(int x, int y, int z, int32_t yaw)
+{
+    const int64_t one = INT64_C(1) << 29;
+    int32_t horizontal = dos_horizontal_range(x, z, yaw);
     int32_t elevation = glr_dos_atan2(y, horizontal);
     int32_t cosine = glr_dos_cos(elevation);
     return cosine ? horizontal * one / cosine : 0;
@@ -14145,9 +14151,14 @@ int main(int argc, char **argv)
                 }
             }
             /* (the player's messages: player_messages, every sim step whatever the view) */
-            if (!hud_dead) {   /* the instruments (dark while shut down) */
             /* target: the selected one only (the DOS footage shows the nav point with no selection) */
-            if (tgt >= g_actor_count || (tgt >= 0 && g_sim.armed[tgt] && g_sim.units[tgt].destroyed)) tgt = g_tgt_sel = -1;
+            if (!hud_dead && (tgt >= g_actor_count || (tgt >= 0 && g_sim.armed[tgt] && g_sim.units[tgt].destroyed))) tgt = g_tgt_sel = -1;
+            /* DOS 0x2a61c stores the structure's world centre for the compass.
+             * The altitude tape queries the same point at 0x29022. */
+            float thing_point[3];
+            const int show_thing = !hud_dead && g_tex_kind == 3 && tgt < 0 && g_tgt_thing >= 0 &&
+                                   msim_thing_point(&g_sim, g_tgt_thing, thing_point);
+            if (!hud_dead) {   /* the instruments (dark while shut down) */
             /* compass (engine 0x10022b10 / 0x10022960; window 24 = (115,1)-(205,35) in 320x200 -> 640 units x 230-411,
              * y 2-84; its reference point (0.5, 0.4) of the window = local (91, 33) -> (321, 35); the HUD record's
              * positions are never read). The tape shows the LEGS' heading: COMPASS by its hotspot (the 00 mark) at
@@ -14194,27 +14205,39 @@ int main(int argc, char **argv)
                         hud_rect(g_hud, x0, y0 + 2.5f * uy, wv, 1.25f * uy, b0); hud_rect(g_hud, x0, y0 + 3.75f * uy, wv, 1.25f * uy, b2);
                     }
                     if (tgt >= 0) {
-                        tbx = (float)g_actors[tgt].mech.origin[0]; tbz = (float)g_actors[tgt].mech.origin[2]; tby = g_sim.units[tgt].y; tx_ok = 1;
+                        tbx = (float)g_actors[tgt].mech.origin[0]; tbz = (float)g_actors[tgt].mech.origin[2];
+                        tby = dosc ? target_unit_y(tgt) : g_sim.units[tgt].y;
+                        tx_ok = 1;
+                    } else if (show_thing) {
+                        tbx = thing_point[0]; tby = thing_point[1]; tbz = thing_point[2];
+                        tx_ok = 1;
                     } else {
                         int nv = current_nav(NULL);
                         if (nv >= 0) { tbx = (float)g_sim.navs[nv].x; tbz = (float)g_sim.navs[nv].z; tby = (float)g_sim.navs[nv].y; tx_ok = 1; nav_t = 1; }
                     }
                     if (tx_ok) {
-                        float ddx = tbx - (float)g_pl.origin[0], ddz = tbz - (float)g_pl.origin[2], dd = sqrtf(ddx * ddx + ddz * ddz);
-                        float bear = atan2f(ddx, ddz) * 180.0f / 3.14159265f, rel = bear - lhead - (nav_t ? 0.0f : twist), mx, elev;
+                        float ddx = tbx - (float)g_pl.origin[0], ddz = tbz - (float)g_pl.origin[2];
+                        float rel, mx, elev;
                         const hud_sprite *ar = g_hs_edge;   /* CRTLFT, CRTRGHT, CRTUP, CRTDOWN */
-                        while (rel > 180.0f) rel -= 360.0f;
-                        while (rel < -180.0f) rel += 360.0f;
-                        if (dosc) {   /* DOS 0x32c50: whole degrees, each wrapped to -180..180 */
-                            int bd = (int)floorf(bear) % 360, d = bd - hdeg;
+                        if (dosc) {   /* 0x2ab60 supplies 16.16 angles. 0x32c50 takes whole degrees only for bearing. */
+                            const int x = (int)lrintf(ddx), z = (int)lrintf(ddz);
+                            const int y = (int)lrintf(tby - target_unit_y(-1));
+                            const int32_t bearing = glr_dos_atan2(x, z);
+                            elev = glr_dos_atan2(y, dos_horizontal_range(x, z, bearing)) / 65536.0f - g_pitch;
+                            int d = (bearing >> 16) - hdeg;
                             if (d > 180) d -= 360; else if (d < -180) d += 360;
                             if (!nav_t) {
                                 d -= (int)floorf(twist) % 360;
                                 if (d > 180) d -= 360; else if (d < -180) d += 360;
                             }
                             rel = (float)d;
+                        } else {
+                            float dd = sqrtf(ddx * ddx + ddz * ddz);
+                            rel = atan2f(ddx, ddz) * 180.0f / 3.14159265f - lhead - (nav_t ? 0.0f : twist);
+                            while (rel > 180.0f) rel -= 360.0f;
+                            while (rel < -180.0f) rel += 360.0f;
+                            elev = atan2f(tby - pu->y, dd > 1 ? dd : 1) * 180.0f / 3.14159265f - g_pitch;
                         }
-                        elev = atan2f(tby - pu->y, dd > 1 ? dd : 1) * 180.0f / 3.14159265f - g_pitch;
                         if (fabsf(rel) < 1e-7f) {
                             if (g_hs_cmpmk[1].tex) hud_draw(g_hud, &g_hs_cmpmk[1], cxu, cyu, NULL);
                             if (g_hs_cmpmk[3].tex) hud_draw(g_hud, &g_hs_cmpmk[3], cxu, cyu, NULL);
@@ -14623,9 +14646,10 @@ int main(int argc, char **argv)
                 }
                 {
                     int nv = tgt < 0 ? current_nav(NULL) : -1;
-                    if (tgt >= 0 || nv >= 0) {
-                        float ta = tgt >= 0 ? g_sim.units[tgt].y / 100.0f : (float)g_sim.navs[nv].y / 100.0f;
-                        float ty = (float)(ry + alt_tape_px((alt - ta) * 100.0f, g_hs_alt.h, dos));
+                    if (tgt >= 0 || show_thing || nv >= 0) {
+                        const float ta = tgt >= 0 ? g_sim.units[tgt].y : show_thing ? thing_point[1] : g_sim.navs[nv].y;
+                        const float delta = dos ? pu->y - ta : (alt - ta / 100.0f) * 100.0f;
+                        float ty = (float)(ry + alt_tape_px(delta, g_hs_alt.h, dos));
                         const hud_sprite *ar = g_hs_edge;   /* the same sprite for a nav (red) */
                         if (ty < 0) { if (ar[2].tex) hud_draw(g_hud, &ar[2], RX + (float)(3 * mw) * ux, Y0, NULL); }
                         else if (ty > (float)(wh + 1)) { if (ar[3].tex) hud_draw(g_hud, &ar[3], RX + (float)(3 * mw) * ux, Y0 + (float)(wh + 1) * uy, NULL); }

@@ -3700,6 +3700,11 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   against bit 16, so it accepts any otherwise targetable structure.
   The port cycles all four engagement spheres and clears an empty
   objective selection on Pyre Light.
+- **Structure guidance.** The DOS selector at 0x2a61c uses the world
+  centre from 0x367f0. The compass at 0x29570 draws guidance for
+  structures too. The altitude tape at 0x29022 compares that same
+  point with the player’s feet. In AMY_SCN1, selecting sphere 11
+  adds red markers to both instruments and Ctrl+T clears both.
 - **Radar input and Satellite View transitions.** DOS 0x12330 and
   0x123d0 write the requested mode. The display update at 0x116d0
   consumes it after command processing. Repeated mode keys in one
