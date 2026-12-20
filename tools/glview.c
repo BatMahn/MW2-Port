@@ -9245,12 +9245,27 @@ static void request_group_fire(void)
     else toggle_group_fire();
 }
 
+/* GAMEKEY.MAP and INPUT.MAP set the same controller byte (+0x43).
+ * DOS consumes it immediately at 0x2781c. The 3D versions start a timer. */
+static void request_self_destruct(void)
+{
+    const combat_unit *unit = &g_sim.player_unit;
+    if (unit->destroyed || unit->shutdown || g_sd_at >= 0) return;
+    if (g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP")) return;
+    hud_message_v("Self-destruct sequence initiated", 16);
+    if (msim_dos_int) {
+        player_eject(0);
+        g_sim.player_unit.down_in_update = 1;
+    } else g_sd_at = g_sim.now + 0x16a * 1000 / 182;
+}
+
 static void cockpit_press_controls(const bool *ks, int enabled, int reload)
 {
     static const char *const controls[] = {
         "weapon_cycle", "weapon_cycle_group", "toggle_group_fire", "advance_target",
         "previous_target", "target_reticle", "target_friendly", "nearest_enemy",
-        "inspect_target", "advance_nav", "reset_target"
+        "inspect_target", "advance_nav", "reset_target",
+        "previous_nav", "reset_nav", "autopilot", "self_destruct"
     };
     static unsigned char was_binding[IM_MAX_RULES];
     static unsigned char was_control[COUNT(controls)];
@@ -9294,6 +9309,10 @@ static void cockpit_press_controls(const bool *ks, int enabled, int reload)
         case 8: if (msim_dos_int || targeting_online()) request_inspect(); break;
         case 9: target_control(NAV_NEXT); break;
         case 10: target_control(msim_dos_int ? TARGET_FIRST : TARGET_RESET); break;
+        case 11: if (msim_dos_int) target_control(NAV_PREVIOUS); break;
+        case 12: if (msim_dos_int) target_control(NAV_FIRST); break;
+        case 13: if (msim_dos_int && !g_sim.player_unit.destroyed) g_dos_autopilot_request = 1; break;
+        case 14: if (msim_dos_int) request_self_destruct(); break;
         }
     }
 }
@@ -11015,14 +11034,7 @@ int main(int argc, char **argv)
                 else if (g_world && g_sim_ok && A("PAUSE_GAME")) {   /* action 0x58: DAT_1024acd4 -> the pause timer */
                     flight_pause(1);
                 }
-                else if (g_world && g_sim_ok && A("SELF_DESTRUCT")) {   /* 0x57: input +0x43, taken by 0x1001a180 in state 2 */
-                    const combat_unit *pu2 = &g_sim.player_unit;
-                    if (!pu2->destroyed && !pu2->shutdown && g_sd_at < 0 && !(g_sim.now < g_sim.player_online_at && !mw2_development_env("MW2_NO_STARTUP"))) {
-                        hud_message_v("Self-destruct sequence initiated", 16);   /* message 4 */
-                        if (msim_dos_int) { player_eject(0); g_sim.player_unit.down_in_update = 1; }   /* DOS: at once, inside the unit's update (its case 4 at once: msim on_player_down) */
-                        else g_sd_at = g_sim.now + 0x16a * 1000 / 182;            /* state 7: 0x16a ticks */
-                    }
-                }
+                else if (g_world && g_sim_ok && A("SELF_DESTRUCT")) request_self_destruct();
                 else if (g_world && g_sim_ok && A("CRACK_MODE") && g_cheat_tc_key) {
                     /* action 0x92 (Win95 0x1004d21c): only after the cheat "meepmeep"; the frame's ticks x 8 (0x1000c337) */
                     g_time_compress = g_time_compress > 1.0f ? 1.0f : 8.0f;
@@ -11352,11 +11364,11 @@ int main(int argc, char **argv)
             }
             g_sim.no_player_muzzle = VIEW_IN_COCKPIT;
             const int dos_ejected = msim_dos_int && g_sim.player_unit.intact_out;
-            const int player_moves = !g_sim.player_unit.destroyed || dos_ejected;
             if (msim_dos_int && g_sim_ok && g_pl_ok && g_pilot) {
                 g_im_dev.mouse_buttons = SDL_GetMouseState(NULL, NULL);
-                cockpit_press_controls(test_ks(), player_moves && !controls_paused, reload);
+                cockpit_press_controls(test_ks(), (!g_sim.player_unit.destroyed || dos_ejected) && !controls_paused, reload);
             }
+            const int player_moves = !g_sim.player_unit.destroyed || dos_ejected;
             int jet = 0;
             if (g_pl_ok && g_pilot && player_moves && !controls_paused) {
                 /* Engine (3dfx MW2.DLL 0x1001a180 / 0x10041410): full throttle = walk MP x 105.49/64
@@ -12326,7 +12338,10 @@ int main(int argc, char **argv)
                     if (!msim_dos_int) cockpit_press_controls(ks, !controls_paused, reload);
                     const int primary = !controls_paused && (H("weapon_fire") ||
                         (!g_im_mouse && (g_im_dev.mouse_buttons & SDL_BUTTON_MASK(SDL_BUTTON_LEFT))));
-                    const int current = !controls_paused && g_im_ok && im_action_held(&g_im, "FIRE_WEAPON_GROUP", ks);
+                    /* Both routes feed DOS +0x27 (0x5217c), with one shared trigger latch. */
+                    const int current = !controls_paused && g_im_ok &&
+                        (im_action_held(&g_im, "FIRE_WEAPON_GROUP", ks) ||
+                         (msim_dos_int && im_held(&g_im, "weapon_fire_group", ks)));
                     unsigned groups = 0;
                     if (!controls_paused)
                         for (int group = 0; group < 3; group++)

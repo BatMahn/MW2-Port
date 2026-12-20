@@ -8082,6 +8082,39 @@ def dos_target_control_update_order(c):
 
 
 @sequence
+def dos_mapped_waypoints_and_group(c):
+    """INPUT.MAP drives the same waypoint requests and current-group trigger as GAMEKEY.MAP."""
+    files = {'GAMEKEY.MAP': b'MAIN_MENU Esc\n',
+             'INPUT.MAP': (b'advance_nav {\n+ keyboard N\n}\nprevious_nav {\n+ keyboard P\n}\n'
+                           b'reset_nav {\n+ keyboard R\n}\nweapon_fire_group {\n+ keyboard G\n}\n')}
+    times = (0.3, 0.6, 0.9, 1.35, 1.65, 2.0)
+    run = c.run(secs=2.1, dos_look=True, nostart=True, throttle=0, files=files, mech='maddog/mdg00std',
+                hold=[(0.15, 0.35, 'n'), (0.45, 0.65, 'n'), (0.75, 0.95, 'n'),
+                      (1.05, 1.4, 'p'), (1.5, 1.7, 'r'), (1.8, 2.05, 'g')],
+                dump=','.join(map(str, times)),
+                env={'MW2_TEST_FPS': 60, 'MW2_GROUPS': '1:0,1;2:2,3;3:4,5', 'SDL_AUDIODRIVER': 'none'})
+    navs = [run.at(t)['nav'] for t in times]
+    c(navs == [8, 9, 10, 9, 8, 8], 'Previous steps back once and reset selects Alpha', str(navs))
+    counts = [run.at(t)['fired'] for t in times]
+    c(counts == [0, 0, 0, 0, 0, 2], 'A held group trigger fires the two selected weapons once', str(counts))
+
+
+@sequence
+def dos_mapped_autopilot_and_self_destruct(c):
+    """Each mapped autopilot press toggles once. Self-destruct requires the whole chord."""
+    files = {'GAMEKEY.MAP': b'MAIN_MENU Esc\n',
+             'INPUT.MAP': (b'autopilot {\n+ keyboard A\n}\n'
+                           b'self_destruct {\n+ keyboard Control\n+ keyboard X\n}\n')}
+    times = (0.1, 0.5, 0.9, 1.25, 1.7)
+    run = c.run(secs=1.8, dos_look=True, nostart=True, files=files,
+                hold=[(0.2, 0.6, 'a'), (0.7, 1.0, 'a'), (1.1, 1.3, 'x'), (1.45, 1.65, 'ctrl+x')],
+                dump=','.join(map(str, times)), env={'MW2_TEST_FPS': 60, 'SDL_AUDIODRIVER': 'none'})
+    states = [(run.at(t)['autopilot'], run.at(t)['dead']) for t in times]
+    c(states == [(0, 0), (1, 0), (0, 0), (0, 0), (0, 1)],
+      'Two autopilot edges, then only the complete chord destroys the mech', str(states))
+
+
+@sequence
 def dos_nav_binding_edges(c):
     """Pressing a second mapped key advances the selector while its first key stays down."""
     files = {'GAMEKEY.MAP': b'MAIN_MENU Esc\n',

@@ -2930,6 +2930,30 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   target and changes the recipient of the warning on the next launch. Both Sable Flame dropships
   use their elevated eyes to converge PPC and laser fire onto the player in the live regression.
 
+## DOS control bindings and throttle output (v2.77)
+
+- MW2.EXE 0x4812c reads the first condition of a type 0 control as an axis.
+  The lookups at 0x478a0 and 0x47950 accept zero-based axis and button
+  numbers respectively. GIDDI lists vertical movement before horizontal.
+  A numeric button qualifier after an axis uses the button table.
+- FLTSTCK.DLL 0x104d4 and MSJSTICK.DLL 0x104f4 return button masks
+  1, 2, 4 and 8 for the four individual switches. Flightstick order is
+  Trigger, LeftBtn, RightBtn, MiddleBtn. SideWinder order is Trigger,
+  RearBtn, TopBtn, BottomBtn. The stock maps and menu driver files
+  were checked with a virtual SDL joystick.
+- After signed calibration at 0x10a00 and 0x10a30 respectively, the
+  drivers clear the low 12 bits at 0x10508 and 0x10528. This operation
+  precedes the sign from the map. For each driver, 25,393 of 65,536
+  signed SDL throttle inputs differed before the fix. All now match
+  the emulated conversion and output routines using the port's normalized
+  input and 81920 scale. This comparison excludes hardware calibration.
+- The control table at 0x9d1c4 routes previous_nav, reset_nav, autopilot
+  and self_destruct to bytes +0x31, +0x32, +0x42 and +0x43 in the input
+  block. The held weapon_fire_group binding feeds +0x27 at 0x5217c.
+  The Pyre Light sequences dos_mapped_waypoints_and_group and
+  dos_mapped_autopilot_and_self_destruct exercise these bindings with
+  only the menu key defined in GAMEKEY.MAP.
+
 ## Remaining comparisons
 
 - **Live manoeuvre execution.** The first Umber Wall capture matched 520 horizontal positions

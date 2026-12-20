@@ -249,6 +249,69 @@ static void im_parse_gamekey(inputmap *m, FILE *f)
     m->have_gamekey = 1;
 }
 
+/* MW2.EXE 0x4812c: type 0 in the control table (0x9d1c4) takes an axis
+ * first. Any following conditions, and all other controls, take buttons. */
+static int im_axis_control(const char *name)
+{
+    static const char *const axes[] = {
+        "torso_tilt", "torso_pan", "throttle", "legs_pan_delta", "pilot_tilt", "pilot_pan",
+        "eyepoint_tilt", "eyepoint_pan_delta", "eyepoint_slide_delta", "track_distance_delta",
+        "track_height_delta", "zoom_factor", "menu_item", "menu_value"
+    };
+    return im_find(axes, sizeof axes / sizeof axes[0], name) >= 0;
+}
+
+/* Driver-local name tables (GIDDI). 0x478a0 and 0x47950 also accept a
+ * zero-based entry number. The first two axes are Y, X in DOS and X, Y
+ * in SDL. Button names such as TopBtn have different indices per stick. */
+static void im_device_condition(im_cond *c, const char *driver, const char *token, int axis)
+{
+    static const struct {
+        const char *driver;
+        const char *axes[4], *buttons[8];
+    } devices[] = {
+        {"joystick", {"Up/Down", "Left/Right"}, {"Button1", "Button2"}},
+        {"mouse", {"Up/Down", "Left/Right"}, {"LeftBtn", "MiddleBtn", "RightBtn"}},
+        {"fltstck", {"Up/Down", "Left/Right", "Rudder", "Throttle"},
+            {"Trigger", "LeftBtn", "RightBtn", "MiddleBtn", "HatUp", "HatRight", "HatDown", "HatLeft"}},
+        {"msjstick", {"Up/Down", "Left/Right", "Twist", "Throttle"},
+            {"Trigger", "RearBtn", "TopBtn", "BottomBtn", "HatUp", "HatRight", "HatDown", "HatLeft"}},
+        {"tmaster", {"Up/Down", "Left/Right", "Rudder"},
+            {"Trigger", "TopBtn", "MiddleBtn", "BottomBtn", "HatUp", "HatRight", "HatDown", "HatLeft"}}
+    };
+    static const int axis_codes[] = {101, 100, 102, 103};
+    static const int mouse_codes[] = {SDL_BUTTON_LEFT, SDL_BUTTON_MIDDLE, SDL_BUTTON_RIGHT};
+    c->device = 3;
+    c->code = -100;
+    for (size_t i = 0; i < sizeof devices / sizeof devices[0]; i++) {
+        if (strcasecmp(driver, devices[i].driver)) continue;
+        c->device = strcasecmp(driver, "mouse") == 0 ? 2 : 1;
+        const char *const *names = axis ? devices[i].axes : devices[i].buttons;
+        const long number = isdigit((unsigned char)token[0]) ? strtol(token, NULL, 10) : -1;
+        for (int j = 0; j < (axis ? 4 : 8) && names[j]; j++) {
+            if (number >= 0 ? number != j : strcasecmp(names[j], token) != 0) continue;
+            if (axis) c->code = axis_codes[j];
+            else if (c->device == 2) c->code = mouse_codes[j];
+            else c->code = j < 4 ? j : 200 + j - 4;
+            return;
+        }
+        /* Older port profiles used generic joystick names on any stick.
+         * Keep those aliases only when the driver's own table has no match. */
+        if (c->device == 1 && number < 0) {
+            static const struct { const char *name; int code; } aliases[] = {
+                {"Rudder", 102}, {"Twist", 102}, {"Throttle", 103},
+                {"Button1", 0}, {"Trigger", 0}, {"LeftBtn", 0},
+                {"Button2", 1}, {"TopBtn", 1}, {"RearBtn", 1},
+                {"MiddleBtn", 2}, {"BottomBtn", 3}, {"RightBtn", 3},
+                {"HatUp", 200}, {"HatRight", 201}, {"HatDown", 202}, {"HatLeft", 203}
+            };
+            for (size_t j = 0; j < sizeof aliases / sizeof aliases[0]; j++)
+                if (strcasecmp(token, aliases[j].name) == 0) c->code = aliases[j].code;
+        }
+        return;
+    }
+}
+
 /* INPUT.MAP (MW2.EXE 0x48090): "control {" (the name in any case; an unknown one ends the reading), then up to 8
  * conditions "+|- device key" (more: "chord too big", the reading ends), "}" closes the block */
 static void im_parse_input(inputmap *m, FILE *f)
@@ -285,25 +348,10 @@ static void im_parse_input(inputmap *m, FILE *f)
                 for (q = 0; q < m->ndrv && strcasecmp(m->drv[q], b) != 0; q++) ;
                 if (q == m->ndrv && m->ndrv < IM_MAX_DRV) snprintf(m->drv[m->ndrv++], sizeof m->drv[0], "%.15s", b);
             }
-            k->device = strcasecmp(b, "keyboard") == 0 ? 0 : strcasecmp(b, "mouse") == 0 ? 2 :
-                        (strcasecmp(b, "joystick") == 0 || strcasecmp(b, "fltstck") == 0 || strcasecmp(b, "msjstick") == 0 ||
-                         strcasecmp(b, "tmaster") == 0) ? 1 : 3;
-            if (k->device == 0) k->code = im_scancode(c);
-            else {
-                static const struct { const char *n; int code; } IN[] = {
-                    {"Left/Right", 100}, {"Up/Down", 101}, {"Rudder", 102}, {"Twist", 102}, {"Throttle", 103},
-                    {"HatUp", 200}, {"HatRight", 201}, {"HatDown", 202}, {"HatLeft", 203},
-                    {"Button1", 0}, {"Trigger", 0}, {"LeftBtn", 0}, {"Button2", 1}, {"TopBtn", 1}, {"RearBtn", 1},
-                    {"MiddleBtn", 2}, {"BottomBtn", 3}, {"RightBtn", 3}};
-                size_t q;
-                k->code = -100;
-                for (q = 0; q < sizeof IN / sizeof IN[0]; q++) if (strcasecmp(IN[q].n, c) == 0) k->code = IN[q].code;
-                if (k->device == 2) {   /* the mouse: LeftBtn 1, MiddleBtn 2, RightBtn 3 (SDL numbering) */
-                    if (strcasecmp(c, "LeftBtn") == 0) k->code = SDL_BUTTON_LEFT;
-                    else if (strcasecmp(c, "MiddleBtn") == 0) k->code = SDL_BUTTON_MIDDLE;
-                    else if (strcasecmp(c, "RightBtn") == 0) k->code = SDL_BUTTON_RIGHT;
-                }
-            }
+            if (strcasecmp(b, "keyboard") == 0) {
+                k->device = 0;
+                k->code = im_scancode(c);
+            } else im_device_condition(k, b, c, r->ncond == 1 && im_axis_control(r->name));
         }
     }
     m->have_input = 1;
@@ -505,6 +553,9 @@ static float im_read_dos_axis(const im_cond *c, int poll)
     const int axis = c->code - 100;
     if (c->device != 1 || axis < 0 || axis >= IM_DOS_STICK_AXES) return im_read_axis(c, 0);
     int32_t value = g_im_dos_stick.value[axis];
+    /* FLTSTCK 0x10508 / MSJSTICK 0x10528: AND AX,0xf000 on the
+     * signed throttle output, before the binding applies its sign. */
+    if (axis == 3) value &= ~4095;
     if (axis != 3 && poll >= 0 && poll < g_im_dos_stick.polls)
         value = im_dos_stick_filter(g_im_dos_stick.before[axis], g_im_dos_stick.target[axis], poll);
     return (float)(c->sign < 0 ? -value : value) / 65536.0f;

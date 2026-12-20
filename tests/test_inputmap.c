@@ -38,6 +38,52 @@ int main(int argc, char **argv){ inputmap m; char a[1100], b[1100]; snprintf(a, 
  CHK(im_stick_calibrate(0, 0.125f) == 0.0f); CHK(im_stick_calibrate(0, -0.875f) == -1.0f);
  CHK(fabsf(im_stick_calibrate(0, 0.13f) - (0.13f - 0.125f) / 0.75f) < 1e-6f);
  CHK(im_stick_calibrate(0, 0.13f) < im_stick_calibrate(0, 0.14f));
+ {   /* Driver numbers select the axis table first, then button qualifiers. */
+   inputmap g;
+   parse_str(&g, NULL, "torso_pan {\n+ mouse 1\n- mouse 1\n}\n"
+                       "torso_tilt {\n- joystick 0\n+ joystick 0\n}\n"
+                       "throttle {\n- msjstick 3\n}\n"
+                       "glance_left {\n+ fltstck 7\n}\n"
+                       "weapon_cycle {\n+ joystick 2\n}\n");
+   CHK(g.nrules == 5);
+   CHK(g.rules[0].c[0].code == 100 && g.rules[0].c[1].code == SDL_BUTTON_MIDDLE);
+   CHK(g.rules[1].c[0].code == 101 && g.rules[1].c[1].code == 0);
+   CHK(g.rules[2].c[0].code == 103 && g.rules[2].c[0].sign == -1);
+   CHK(g.rules[3].c[0].code == 203 && g.rules[4].c[0].code < 0);
+   g_im_dev.mouse_x = 256;
+   g_im_dev.mouse_buttons = 0;
+   CHK(im_axis(&g, "torso_pan", ks, 2, NULL) == 0.5f);
+   g_im_dev.mouse_buttons = SDL_BUTTON_MASK(SDL_BUTTON_MIDDLE);
+   CHK(im_axis(&g, "torso_pan", ks, 2, NULL) == 0.0f);
+   g_im_dev.mouse_x = g_im_dev.mouse_buttons = 0;
+ }
+ {   /* GIDDI button order, including names shared by different drivers. */
+   static const struct { const char *driver, *buttons[4]; } profiles[] = {
+       {"fltstck", {"Trigger", "LeftBtn", "RightBtn", "MiddleBtn"}},
+       {"msjstick", {"Trigger", "RearBtn", "TopBtn", "BottomBtn"}},
+       {"tmaster", {"Trigger", "TopBtn", "MiddleBtn", "BottomBtn"}},
+       {"joystick", {"Button1", "Button2"}},
+   };
+   inputmap g;
+   for (size_t i = 0; i < sizeof profiles / sizeof profiles[0]; i++) {
+       for (int b = 0; b < 4 && profiles[i].buttons[b]; b++) {
+           char map[128];
+           snprintf(map, sizeof map, "weapon_fire {\n+ %s %s\n}\n", profiles[i].driver, profiles[i].buttons[b]);
+           parse_str(&g, NULL, map);
+           CHK(g.nrules == 1 && g.rules[0].c[0].device == 1 && g.rules[0].c[0].code == b);
+       }
+   }
+ }
+ {   /* FLTSTCK 0x10508 and MSJSTICK 0x10528 clear the low 12 bits before the map sign applies. */
+   const im_cond direct = {1, 1, 103}, inverted = {-1, 1, 103};
+   for (int bin = -32; bin <= 32; bin++) {
+       g_im_dos_stick.value[3] = bin * 2048;
+       const float expected = floorf(bin / 2.0f) / 16.0f;
+       CHK(im_read_dos_axis(&direct, IM_DOS_LAST_POLL) == expected);
+       CHK(im_read_dos_axis(&inverted, IM_DOS_LAST_POLL) == -expected);
+   }
+   memset(&g_im_dos_stick, 0, sizeof g_im_dos_stick);
+ }
  {   /* Original JOYSTICK.DLL axis remapping (0x10660) and per-poll smoothing (0x10583). */
    CHK(im_dos_stick_target(0, -8193) == -4096 && im_dos_stick_target(0, -8192) == 0);
    CHK(im_dos_stick_target(0, 8192) == 0 && im_dos_stick_target(0, 8193) == 2048);
