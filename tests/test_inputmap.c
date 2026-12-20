@@ -179,6 +179,36 @@ int main(int argc, char **argv){ inputmap m; char a[1100], b[1100]; snprintf(a, 
    CHK(g.nrules == 3);   /* bogus_control and what follows: not read */
    memset(ks, 0, sizeof ks);
  }
+ {   /* 0x48090 reads the control with "%s {", then the driver and key
+      * with " %1[+-] %s %s". Whitespace following the sign is optional. */
+   inputmap g;
+   memset(ks, 0, sizeof ks);
+   ks[SDL_SCANCODE_J] = 1;
+   parse_str(&g, NULL, "weapon_fire {\n+keyboard J\n-keyboard Shift\n}\n");
+   CHK(im_held(&g, "weapon_fire", ks));
+   ks[SDL_SCANCODE_LSHIFT] = 1;
+   CHK(!im_held(&g, "weapon_fire", ks));
+   ks[SDL_SCANCODE_LSHIFT] = 0;
+   parse_str(&g, NULL, "advance_nav\n+ keyboard J\n}\n");
+   CHK(im_held(&g, "advance_nav", ks));
+   parse_str(&g, NULL, "advance_target {\n+ keyboard J");
+   CHK(im_held(&g, "advance_target", ks));   /* EOF also ends a chord, 0x47efe */
+   parse_str(&g, NULL, "weapon_cycle {\n+ keyboard J\n}\nweapon_fire {\n+ keyboard J\n- keyboard\n}\n"
+                       "advance_nav {\n+ keyboard J\n}\n");
+   CHK(g.nrules == 1 && im_held(&g, "weapon_cycle", ks) && !im_held(&g, "weapon_fire", ks));
+   parse_str(&g, NULL, "weapon_fire {\n? keyboard J\n}\n");
+   CHK(!im_held(&g, "weapon_fire", ks));
+   /* Axis at 0x481bb, then up to eight additional button conditions at 0x47ed0. */
+   parse_str(&g, NULL, "legs_pan_delta {\n+ mouse Left/Right\n+ keyboard J\n- keyboard Shift\n- keyboard Alt\n"
+                       "- keyboard Control\n- keyboard A\n- keyboard B\n- keyboard C\n- keyboard D\n}\n");
+   g_im_dev.mouse_x = 128;
+   float turn;
+   CHK(im_dos_delta_axes(&g, "legs_pan_delta", ks, &turn, 0, -1) == 1 && turn == 0.25f);
+   ks[SDL_SCANCODE_D] = 1;
+   CHK(im_dos_delta_axes(&g, "legs_pan_delta", ks, &turn, 0, -1) == 1 && turn == 0);
+   g_im_dev.mouse_x = 0;
+   memset(ks, 0, sizeof ks);
+ }
  {   /* a WASD set: GAMEKEY.MAP's w / a / s moved off (a key does only what its line says), INPUT.MAP drives with W A S D */
    inputmap g;
    const bool *k2 = ks;

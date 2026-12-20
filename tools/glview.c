@@ -10943,9 +10943,17 @@ int main(int argc, char **argv)
 #ifdef __APPLE__
                 if (e.key.mod & SDL_KMOD_GUI) continue;   /* Cmd+key belongs to macOS (Cmd+Tab, screenshots), never the game */
 #endif
+                /* 0x17d03 compares the complete key word. Only Shift+Tab
+                 * (0x209) is a modified menu key. Lock states are separate. */
+                const int modified = e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_SHIFT);
                 if (g_mm_depth) {
-                    /* 0x17cd0 takes a typed key before polling menu buttons. */
-                    if (msim_dos_int) dos_menu_key = 1;
+                    if (msim_dos_int) {
+                        if (modified && !(k == SDLK_TAB && !(modified & (SDL_KMOD_CTRL | SDL_KMOD_ALT)))) continue;
+                        if (k != SDLK_ESCAPE && k != SDLK_TAB && k != SDLK_SPACE && k != SDLK_RETURN &&
+                            k != SDLK_KP_ENTER && k != SDLK_LEFT && k != SDLK_RIGHT && k != SDLK_UP && k != SDLK_DOWN &&
+                            !(k >= SDLK_0 && k <= SDLK_9) && !(k >= SDLK_KP_1 && k <= SDLK_KP_0)) continue;
+                        dos_menu_key = 1;
+                    }
                     mm_key(k, e.key.mod);
                     continue;
                 }
@@ -10962,7 +10970,7 @@ int main(int argc, char **argv)
                     if (k > 0 && k < 128 && k != ' ') cheat_key((char)k, win);
                     continue;
                 }
-                if (g_world && g_sim_ok && g_cc_page >= 0 && (k == SDLK_ESCAPE || (k >= SDLK_0 && k <= SDLK_9))) {
+                if (g_world && g_sim_ok && g_cc_page >= 0 && (!msim_dos_int || !modified) && (k == SDLK_ESCAPE || (k >= SDLK_0 && k <= SDLK_9))) {
                     /* 0x10065df0: a digit picks the row with that number (0 the Esc row); Esc / the Esc row go back a page
                      * (0x10066330), from the first page close the menu */
                     cc_row rr[10];
@@ -11005,6 +11013,8 @@ int main(int argc, char **argv)
                 }
                 if (g_sim_ok && g_world && g_sim.ending && !g_sim.over && k == SDLK_ESCAPE && !A("EXIT_SIM")) continue;   /* the end phase: key dispatch off (0x100374e0) */
                 if (g_sim_ok && g_world && !g_sim.ending && (A("MAIN_MENU") || (!g_im.nbinds && k == SDLK_ESCAPE))) {
+                    /* The menu poll (0x15d6a) precedes dispatch of MAIN_MENU. */
+                    if (msim_dos_int) dos_menu_key = 1;
                     mm_open();   /* 0x10037c34: menu 4 (opens only with no other menu up - the COMMAND COMPUTER takes Esc first) */
                     continue;
                 }

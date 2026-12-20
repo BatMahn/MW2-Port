@@ -12,6 +12,8 @@
 - Match DOS HUD notice and voice-caption lifetimes. Systems Status toggles auto-eject silently. Inspection text lasts through its final tick and clears when the viewer changes targets.
 - Preserve DOS time compression when slow motion is also active or the shortcut is disabled. Shorten the compression-off notice and keep the combined LEMMY code exclusive to the 3D editions.
 - Let each control map work when the other is empty. In DOS menus, give typed keys priority over mapped buttons, recentre the menu axes on keyboard input and resume cockpit button polling on exit.
+- Keep modified shortcuts separate from menu selections and prevent a shared menu button from opening Abort Mission on the same press.
+- Accept compact INPUT.MAP signs, control names on their own line, a final binding at end of file and eight button conditions after an axis. Stop at a malformed chord so a missing modifier cannot activate a partial binding.
 
 ## v2.76 (2026-12-20)
 

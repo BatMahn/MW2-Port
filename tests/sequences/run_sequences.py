@@ -8235,6 +8235,35 @@ def dos_menu_binding_history(c):
 
 
 @sequence
+def dos_menu_modified_keys(c):
+    """DOS compares the full modifier word for menu shortcuts. Shift+Tab remains valid."""
+    r = c.run(secs=2.6, throttle=0, nostart=True, dos_look=True, dump='/0.05',
+              keys=[(0.4, 'esc'), (0.8, 'ctrl+1'), (1.2, 'alt+esc'), (1.6, 'shift+tab'), (2, 'enter')])
+    depths = [r.at(t)['menu'] for t in (0.6, 1, 1.4, 2.3)]
+    c(depths == [1, 1, 1, 0], 'modified digits and Escape leave the menu alone, Shift+Tab selects Accept', str(depths))
+
+
+@sequence
+def dos_systems_shortcuts(c):
+    """A modified digit remains available to GAMEKEY.MAP while Systems Status is open."""
+    r = c.run(secs=2, throttle=0, nostart=True, dos_look=True, dump='/0.05',
+              files={'GAMEKEY.MAP': b'USER_MENU u\nNEXT_NAVPOINT Ctrl+4\n'},
+              keys=[(0.4, 'u'), (0.9, 'ctrl+4')])
+    c(r.last['cc'] == 100 and r.last['nav'] >= 0 and not r.last['autoeject'],
+      'Ctrl+4 advances the nav without toggling auto eject', str((r.last['cc'], r.last['nav'], r.last['autoeject'])))
+
+
+@sequence
+def dos_menu_open_press(c):
+    """The key opening the menu cannot also confirm its first item on that poll."""
+    r = c.run(secs=2, throttle=0, nostart=True, dos_look=True, dump='/0.05',
+              files={'GAMEKEY.MAP': b'MAIN_MENU j\n', 'INPUT.MAP': b'menu_enter {\n+ keyboard J\n}\n'},
+              keys=[(0.5, 'j')], hold=[(0.5, 0.9, 'j'), (1.2, 1.6, 'j')])
+    depths = [r.at(t)['menu'] for t in (0.8, 1.5)]
+    c(depths == [1, 2], 'only a fresh press opens the confirmation', str(depths))
+
+
+@sequence
 def dos_menu_overlapping_bindings(c):
     """Another cancel binding still works while the first one is down."""
     files = {'GAMEKEY.MAP': b'MAIN_MENU Esc\n',

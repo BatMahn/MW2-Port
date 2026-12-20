@@ -48,8 +48,8 @@ static struct {
     int32_t before[IM_DOS_STICK_AXES], target[IM_DOS_STICK_AXES], value[IM_DOS_STICK_AXES];
     int polls;
 } g_im_dos_stick;
-#define IM_MAX_COND 8   /* conditions in a block: the sim takes 8 (0x47ed0, "chord too big" past them) */
-typedef struct { char name[40]; int ncond; im_cond c[IM_MAX_COND]; } im_rule;
+#define IM_MAX_COND 8   /* button conditions, excluding the leading axis */
+typedef struct { char name[40]; int ncond; im_cond c[IM_MAX_COND + 1]; } im_rule;
 typedef struct { char action[40]; SDL_Keycode key; int ctrl, alt, shift; } im_bind;
 #define IM_MAX_DRV 16   /* device names kept in the order the conditions name them (the sim loads at most 5, see im_load_std) */
 typedef struct {
@@ -312,8 +312,8 @@ static void im_device_condition(im_cond *c, const char *driver, const char *toke
     }
 }
 
-/* INPUT.MAP (MW2.EXE 0x48090): "control {" (the name in any case; an unknown one ends the reading), then up to 8
- * conditions "+|- device key" (more: "chord too big", the reading ends), "}" closes the block */
+/* DOS 0x48090 reads a header with "%s {". The name alone satisfies
+ * the conversion. Analog rules read their axis before the button chord. */
 static void im_parse_input(inputmap *m, FILE *f)
 {
     char line[256];
@@ -324,7 +324,7 @@ static void im_parse_input(inputmap *m, FILE *f)
         if (!im_line(line, &lineno)) continue;
         while (*p == ' ' || *p == '\t') p++;
         if (*p == '}') { if (r) { m->nrules++; r = NULL; } continue; }
-        if (!r && sscanf(p, "%63s %63s", a, b) >= 1 && strchr(p, '{')) {
+        if (!r && sscanf(p, "%63s", a) == 1) {
             char *br = strchr(a, '{');
             int q;
             if (br) *br = 0;
@@ -338,9 +338,18 @@ static void im_parse_input(inputmap *m, FILE *f)
             for (q = 0; a[q] && q < 39; q++) r->name[q] = (char)tolower((unsigned char)a[q]);
             continue;
         }
-        if (r && sscanf(p, "%63s %63s %63s", a, b, c) == 3) {
+        if (r) {
+            if (!r->ncond && *p == '{') continue;
+            const int analog = im_axis_control(r->name);
+            /* The sign is one character, even when adjacent to the driver.
+             * A bad condition must never turn a chord into a simpler binding. */
+            if (sscanf(p, "%1[+-] %63s %63s", a, b, c) != 3) {
+                fprintf(stderr, "INPUT.MAP line %d: bad condition - the rest is ignored\n", lineno);
+                r = NULL;
+                break;
+            }
             im_cond *k;
-            if (r->ncond >= IM_MAX_COND) { fprintf(stderr, "INPUT.MAP line %d: chord too big - the rest is ignored\n", lineno); r = NULL; break; }
+            if (r->ncond >= IM_MAX_COND + analog) { fprintf(stderr, "INPUT.MAP line %d: chord too big - the rest is ignored\n", lineno); r = NULL; break; }
             k = &r->c[r->ncond++];
             k->sign = a[0] == '-' ? -1 : 1;
             {   /* the driver: looked up / loaded as the condition names it (0x47ed0 -> 0x476a0) */
@@ -351,9 +360,11 @@ static void im_parse_input(inputmap *m, FILE *f)
             if (strcasecmp(b, "keyboard") == 0) {
                 k->device = 0;
                 k->code = im_scancode(c);
-            } else im_device_condition(k, b, c, r->ncond == 1 && im_axis_control(r->name));
+            } else im_device_condition(k, b, c, r->ncond == 1 && analog);
         }
     }
+    /* 0x47ed0 accepts EOF in place of the final closing brace. */
+    if (r && r->ncond && feof(f)) m->nrules++;
     m->have_input = 1;
 }
 

@@ -3705,6 +3705,34 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   structures too. The altitude tape at 0x29022 compares that same
   point with the player’s feet. In AMY_SCN1, selecting sphere 11
   adds red markers to both instruments and Ctrl+T clears both.
+- **Heading and heat requests.** The DOS HUD update at 0x32c50 checks
+  visibility before consuming either request. PUNCH_IN_AUTO_HDG at
+  0x32da8 calls 0x24e80 while online to store the leg heading plus
+  torso twist when autopilot is off. In AMY_SCN1 the pilot can hold
+  −45° instead of steering toward zero. Shutdown override at 0x32dcd
+  follows the heat update. A press can override a sequence on its
+  first frame. A press with the HUD hidden waits until the HUD returns.
+- **Text timing.** 0x11102 and 0x11130 store and compare tick deadlines.
+  DOS uses 182 ticks for a short acknowledgement, 364 for an ordinary
+  notice and 1820 for a voice caption (0x41e8a). The time compression
+  messages at 0x467bb and 0x467d0 last 2912 ticks on activation and
+  364 on deactivation. The Systems Status setter at 0x19b8e writes
+  auto-eject directly. The keyboard toggle at 0x46509 posts the notice.
+  The viewer at 0x2fcf8 clears an inspection when a different selector
+  appears. 0x2fe4a still displays the result on tick 364.
+- **Clock switches.** 0x1584f tests compression first and branches past
+  expansion when active. The MEEPMEEP switch at 0x45b5a gates the key
+  without changing either clock flag. The DOS code checks CIA directly
+  after BLORB at 0x45814. LEMMY belongs to the accelerated editions.
+- **Control maps and menus.** 0x483b0 and 0x484e0 load separate files.
+  0x48090 accepts a control name alone. The format at 0x92fdc consumes
+  one sign even when it touches the driver name. A bad condition stops
+  parsing that file. EOF at 0x47efe closes the last chord. Analog
+  bindings read the axis at 0x481bb before the eight-button limit.
+  The DOS menu poll at 0x15d6a runs before dispatch of MAIN_MENU.
+  0x17d03 compares the complete key including modifiers. A typed key
+  takes priority over a button and 0x17e6d resets both menu axes and
+  the repeat timer. 0x48aa1 skips cockpit button history in the menu.
 - **Radar input and Satellite View transitions.** DOS 0x12330 and
   0x123d0 write the requested mode. The display update at 0x116d0
   consumes it after command processing. Repeated mode keys in one
