@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v2.77 (2026-12-20)
+
+This release includes 30 DOS compatibility fixes covering cockpit controls, targeting, HUD guidance, menus and simulation timing.
 
 - Restore the DOS Flightstick Pro and SideWinder button assignments. Firing no longer cycles weapons on the Flightstick, and cycling weapons no longer selects a target on the SideWinder. The Flightstick menu buttons now confirm and cancel separately.
 - Match the final throttle steps from the DOS Flightstick and SideWinder drivers. Read numeric axis and button entries in the original driver order.
