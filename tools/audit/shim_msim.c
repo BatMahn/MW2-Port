@@ -1,7 +1,7 @@
 /* shim_msim.c - the port's msim.c with its statics reachable, for tools/audit/simdiff.py */
 #include "../../src/msim.c"
 #include "dos_raster.h"
-void shim_set_dos(int on) { msim_dos_int = on; }
+void shim_set_dos(int on) { msim_set_dos(on); }
 float shim_dos_jet_turn(float command, int firing) { return dos_jet_turn(command, firing); }
 
 int shim_dos_face_front(const int64_t cross[3], const int32_t matrix[12],
@@ -1469,6 +1469,52 @@ int shim_player_lock(int y, int z, int flags, int *timer, int ticks)
     return lock;
 }
 
+int shim_fire_arc(int heading, int twist, int bearing)
+{
+    return dos_ai_fire_arc(heading / 65536.0f, twist / 65536.0f, bearing);
+}
+
+/* Exercise the callers as well as the lock cone. The controller tracks
+ * ground height separately from the object's vertical centre. */
+int shim_lock_centres(int ai, int own_h, int target_h, int y, int z, int flags, int *timer, int ticks)
+{
+    msim *s = calloc(1, sizeof *s);
+    if (!s) return -1;
+    world_actor actor = {0};
+    combat_unit unit = {0};
+    ai_mind mind = {0};
+    float height = 1000, centre = (float)(ai ? own_h : target_h);
+    int armed = 1;
+    s->actor_count = 1;
+    s->actors = &actor;
+    s->units = &unit;
+    s->armed = &armed;
+    s->height = &height;
+    s->centre_h = &centre;
+    s->player_centre_h = (float)(ai ? target_h : own_h);
+    if (ai) {
+        unit.weapon_count = 1;
+        mind.lock = flags;
+        mind.lock_ticks = (float)*timer;
+        s->player_unit.y = (float)y;
+        s->player[2] = (float)z;
+        ai_missile_lock(s, 0, &mind, 1, -1, 0, (float)y, (float)z, (float)ticks);
+        flags = mind.lock;
+        *timer = (int)mind.lock_ticks;
+    } else {
+        s->player_unit.weapon_count = 1;
+        s->player_lock = flags;
+        s->player_lock_ticks = (float)*timer;
+        actor.mech.origin[2] = z;
+        unit.y = (float)y;
+        player_lock_step(s, 950.0f, (float)ticks);
+        flags = s->player_lock;
+        *timer = (int)s->player_lock_ticks;
+    }
+    free(s);
+    return flags;
+}
+
 /* one face against one segment (eseg_poly): v = n world vertices, nrm the face normal; returns 1 and the cut end */
 int shim_seg_poly(const float *v, int n, const float *nrm, const float *p0, const float *p1, float *out)
 {
@@ -1603,4 +1649,32 @@ unsigned shim_dos_damage_rolls(unsigned index, int location, int damage, int arm
     }
     combat_damage_at(&u, (float)damage, location, &s.rng);
     return s.dos_random_index;
+}
+
+/* Replay the same weapon impacts as the original damage routine. The
+ * returned snapshots contain the surviving armor, structure and cue. */
+void shim_dos_breach(int side, int rear, int offline, int *out)
+{
+    combat_unit u = {.human = 1};
+    unsigned seed = 1;
+    const int arm = side == 2 ? 5 : 6;
+    const int locations[] = {side, side, side, arm, arm, arm, 6 - side};
+    const int weapon[] = {11, 0, 11, 0, 11, 0, 11};
+    combat_damage_live = 1;
+    for (int i = 0; i < 8; ++i) {
+        u.armor[i] = 4;
+        u.rear[i] = 6;
+        u.internal[i] = 3;
+    }
+    for (int i = 0; i < 7; ++i) {
+        u.breach_sound = 0;
+        u.offline = offline && i == 0;
+        combat_hit(&u, weapon[i], locations[i], (i == 0 ? rear : !rear) ? 0 : 180, &seed);
+        for (int j = 0; j < 8; ++j) {
+            *out++ = (int)u.armor[j];
+            *out++ = (int)u.rear[j];
+            *out++ = (int)u.internal[j];
+        }
+        *out++ = u.breach_sound;
+    }
 }

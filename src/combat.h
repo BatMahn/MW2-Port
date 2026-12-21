@@ -75,6 +75,8 @@ typedef struct {
     int   homing;       /* slot +0x18 / +0x1c: the target latched when the volley was triggered (0x100437a0 / 0x10044440 /
                            0x100443a0: the unit's target if the controller was locked, 0x80) - every projectile of the volley
                            homes on it (0x10043cc0 copies it to the projectile's +0x30 / +0x34); -2 none */
+    int   dos_mount;    /* DOS slot +0x28 encoded as mount + 1, zero uses location */
+    int   dos_disabled; /* slot +0x00 zeroed by critical damage, independently of the spent state */
 } combat_weapon;
 
 /* an ammo bin (engine 0x16-byte record, 0x10041410): the ammo item id, the weapon it feeds, rounds left */
@@ -110,6 +112,7 @@ typedef struct combat_unit {
     int           human;          /* a human pilot: edge-triggered fire, no range check (0x100437a0) */
     uint32_t      fire_held, fire_prev, fire_edge;   /* human: weapons whose trigger is held now / last tick / newly pressed */
     int           dos_group_trigger;  /* any of the DOS controller's group fire inputs is held */
+    int           dos_turret;      /* class 3 uses a separate DOS weapon shutdown path */
     int           dos_ai_select_limit; /* weapon-selection attempts for DOS turret controllers */
     unsigned      dos_missing_mounts;  /* turret locations with no DOS projectile origin */
     int           shutdown_pending;  /* engine flag 4: sequence started above 80, shuts down 1086 ticks later */
@@ -173,7 +176,7 @@ typedef struct combat_unit {
     uint16_t      rating;           /* loadout rating, object +0x150 (0x10041c80; group member choice 0x10014920) */
     int           jets;             /* jump MP (c[0x31]) */
     float         jet_ddy;          /* thrust, cm/tick^2: jump MP / walk MP x 0.1184 (c[0x3b]) */
-    float         jet_fuel;         /* ticks, max combat_jet_fuel_max (c[0x30]); burns 1/tick, recharges 1/4 per tick */
+    float         jet_fuel;         /* tank ticks. DOS -2 means absent, -1 means a negative jump rating */
     float         jet_refill_acc;   /* DOS refill (combat_jet_refill_dos): the 30 fps frames not yet taken, in frames */
     int32_t       dos_vel[2];       /* world X and Z, 16.16 cm per tick */
     float         dos_attempted[3]; /* world velocity before movement contacts, cm per tick */
@@ -210,14 +213,17 @@ static inline int combat_weapon_slot(const combat_unit *unit, int index)
  * climb damping divisor, hostile atmosphere. Set before combat_init (dissipation depends on it). */
 typedef struct { float gravity_g; int temperature; float jet_damping; int hostile; } combat_planet;
 void combat_set_planet(const combat_planet *p);
-/* engine DAT_1024c570: 0 from the mission start (0x1002388d) until the player first comes online (0x1001ac68); while 0,
+/* DOS single-player damage is live from mission entry (0x26375).
+ * The 3Dfx engine DAT_1024c570: 0 from the mission start (0x1002388d) until the player first comes online (0x1001ac68); while 0,
  * 0x100171d0 applies no damage to anyone (weapon hits, splash, collisions, falls) and 0x10015e10 (BlowAmmo) does nothing.
  * The sim sets it; 1 by default (tools) */
 extern int combat_damage_live;
 extern int combat_ct_split;
 extern int combat_jet_refill_dos;  /* 1: the DOS look's refill - whole ticks >> 2 a 30 fps frame (0x27c63); 0: ticks / 4 */
+#ifndef MW2_RELEASE
 extern float combat_test_wheat[COMBAT_WEAPON_COUNT];  /* TEST ONLY (MW2_TEST_WHEAT): > 0 replaces a weapon's heat per projectile, as a patched
                                         table (DOSBox: MW2.EXE copy, the large pulse laser's heat 3.5 -> 85 at file 0xb1f24) */
+#endif
 extern int combat_dos;             /* DOS combat rules and weapon data */
 enum titanium_combat { TITANIUM_COMBAT_NONE, TITANIUM_COMBAT_BATTLE, TITANIUM_COMBAT_MERCSW };
 extern enum titanium_combat combat_titanium;
@@ -245,7 +251,8 @@ void combat_set_armor_mult(combat_unit *u, float mult);
 int combat_dos_damage_level(const combat_unit *u, int loc, int rear, int divisor);
 /* Advance weapon cycles, heat and shutdown by dt seconds. DOS heat override uses the whole clock ticks elapsed. */
 void combat_tick(combat_unit *u, float dt, int clock_ticks);
-/* DOS dispatch and cooling run on either side of the player's gait callback. */
+/* DOS accounts for gait and jet heat between dispatch and cooling. */
+void combat_tick_weapons(combat_unit *u, float dt, int clock_ticks);
 uint32_t combat_dos_player_weapons(combat_unit *u, int ticks, uint32_t mask);
 void combat_tick_heat(combat_unit *u, float dt, int clock_ticks);
 /* trigger ready weapons in range at `target` and resolve projectiles now due.
@@ -264,6 +271,7 @@ int  combat_ai_fire(combat_unit *u, float distance, unsigned (*rng)(void *ctx, u
  * returned (-1 none); nothing fires - the AI then sets its trigger (ai_trigger) and the next combat_ai_trigger starts
  * the volley */
 int  combat_ai_select(combat_unit *u, float distance, unsigned (*rng)(void *ctx, unsigned n), void *ctx);
+int  combat_dos_ai_select_at_tick(combat_unit *u, float distance, unsigned (*rng)(void *ctx, unsigned n), void *ctx);
 /* The weapon step's trigger (engine 0x100437a0, a unit that is up), before combat_tick: the trigger pressed (ai_trigger
  * set, ai_latch clear) starts the selected weapon's volley if it is ready; released (ai_trigger clear, ai_latch set)
  * moves the selection to the next weapon still there (0x10043f80 with 0) - so an AI fires its weapons in turn, one per
@@ -292,9 +300,11 @@ int   combat_weapon_min_range(int w);
 /* JETTISON_AMMO (DOS 0x52b20, Win95 0x10044220): the selected weapon is marked spent and its ammunition total is zeroed.
  * Returns 1 if there was any. */
 int  combat_jettison(combat_unit *u, int wi);
+#ifndef MW2_RELEASE
 /* a critical on the item of the unit's first ammunition bin that can explode (rounds left, not LRM 20 ammunition;
  * 0x100167b0, not silent). Returns 0 when there is none. (Tests: provokes an ammunition explosion.) */
 int  combat_crit_ammo(combat_unit *u);
+#endif
 /* MASC fitted: a critical slot holding an item 5000..5049 (engine loader 0x1004xxxx sets controller +0x43 bit 0x10) */
 int  combat_has_masc(const combat_unit *u);
 int   combat_weapon_life(int w);    /* ticks */
@@ -316,12 +326,17 @@ int  combat_jets(combat_unit *u, int jetting, float dt, unsigned *rng);
 typedef struct { float dy, vy; int ticks, landed; } combat_motion;
 float combat_jets_dy(const combat_unit *u, int jetting, float dt);
 int combat_jets_motion(combat_unit *u, int jetting, float dt, unsigned *rng, const combat_motion *motion);
+void combat_dos_masc_heat(combat_unit *unit);
+/* Predict steering after this frame's fuel burn without changing the tank. */
+enum { JETS_OFF, JETS_HELD, JETS_FIRING };
+int combat_dos_jet_state(const combat_unit *u, int jetting, int ticks);
 int combat_dos_jets(combat_unit *u, int jetting, int ticks);
 void combat_apply_dos_motion(combat_unit *u, unsigned *rng, const combat_motion *motion);
 /* would combat_jets fire the jets this step (input held, jets fitted and working, fuel left after the step's burn)? */
 int   combat_jets_firing(const combat_unit *u, int jetting, float dt);
 /* a touch-down at vertical speed vy (cm/tick) as combat_jets lands: fall damage beyond 16.154 cm/tick (Collision Damage on),
  * landed_vy set, y = ground, vy 0 - a harmless 3D impact lands the unit (engine 0x10019c4e -> 0x10019e41) */
+int combat_landing_sound(float vy);
 void combat_land(combat_unit *u, float vy, unsigned *rng);
 /* Collision speed is in cm/tick. Heading and torso twist are supplied
  * separately in degrees so DOS can compare the bearing in 16.16 units. */

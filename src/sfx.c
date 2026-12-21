@@ -606,7 +606,9 @@ void sfx_play_priority_voice(sfx *s, int index, float volume)
     s->next_is_voice = 0;
 }
 
+#ifndef MW2_RELEASE
 double sfx_log_time = -1;   /* TEST ONLY (MW2_SFX_LOG): the caller's clock (s) printed with each play */
+#endif
 /* TEST ONLY (MW2_SFX_SIMCLOCK=1): the voice channel counts as busy for each line's length on that clock (sfx_log_time),
  * not while the audio device plays it - headless runs go faster than real time, so voice order is checkable */
 static double s_sim_voice_end = -1;

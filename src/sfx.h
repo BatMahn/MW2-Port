@@ -95,6 +95,10 @@ void sfx_unlock(sfx *s);
 int  sfx_decode(prj_archive *a, int index, unsigned char **out);
 
 /* TEST ONLY: with MW2_SFX_LOG set every play is printed (stderr) with this clock (seconds, set by the caller) */
+#ifdef MW2_RELEASE
+#define sfx_log_time (-1.0)
+#else
 extern double sfx_log_time;
+#endif
 
 #endif

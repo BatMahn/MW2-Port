@@ -20,14 +20,13 @@
 #endif
 #include <windows.h>
 #endif
+/* Apple's system gl.h lacks the PFN types used to load optional FBO and shader entry points. */
 #if defined(MW2_CLASSIC_MAC)
 #include <SDL3/SDL_opengl.h>   /* the classic Mac build: GL loaded by name at start (platform/carbon/gl_dyn.h) */
-#elif defined(_WIN32) && defined(MW2_SDL2)
+#elif (defined(_WIN32) || defined(__APPLE__)) && defined(MW2_SDL2)
 #include <SDL_opengl.h>
-#elif defined(_WIN32)
+#elif defined(_WIN32) || defined(__APPLE__)
 #include <SDL3/SDL_opengl.h>
-#elif defined(__APPLE__)
-#include <OpenGL/gl.h>
 #else
 #include <GL/gl.h>
 #endif
@@ -152,7 +151,7 @@ typedef struct {
 extern gl12_state G;
 extern gl12_tex *g12_tex;
 extern int g12_ntex;
-extern int g12_maxtex, g12_units, g12_lodok, g12_trace, g12_nofog, g12_exact_spans, g12_npot;
+extern int g12_maxtex, g12_units, g12_lodok, g12_exact_spans, g12_npot;
 
 /* rb_gl12.c */
 gl12_tex *gl12_T(rb_tex t);

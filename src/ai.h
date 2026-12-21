@@ -139,6 +139,11 @@ typedef struct {
 
 struct ai_mind {
     int   state, prev_state;
+    /* DOS has a single saved state and reference (+0x124). */
+    struct {
+        int unit, node, waypoint, to_navref, target;
+    } dos_saved;
+    int dos_popped;          /* a saved reference replaced the active one this update */
     int   target;            /* 1 = engaged with the enemy, 0 = none */
     int   counter;           /* engine +0x140 */
     int   progs[3];          /* slot 0 default, 1 order program, 2 unused */
@@ -147,6 +152,7 @@ struct ai_mind {
     float torso;             /* patrol sweep, degrees */
     int   sweep_dir;
     float sweep_ticks;
+    int   dos_sweep_clock;   /* mission clock at the last patrol sweep check */
     int   wants_fire;
     int   event_cond;        /* posted event (engine +0x144), 0 = none */
     int   post_cond;         /* set by action 4: event for the group leader (msim delivers it) */
@@ -235,6 +241,8 @@ struct ai_mind {
 };
 
 void ai_init(ai_mind *m, int order_prog);
+void ai_dos_push(ai_mind *m, int assigned);
+int ai_dos_pop(ai_mind *m, int clock);   /* 1 if a saved reference was restored */
 void ai_waypoint_add(ai_mind *m, float x, float y, float z);
 void ai_waypoint_drop(ai_mind *m);
 void ai_save_patrol_point(ai_mind *m, const ai_view *v);

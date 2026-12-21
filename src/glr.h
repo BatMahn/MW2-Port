@@ -186,7 +186,9 @@ void glr_set_particles(glr *r, const glr_particle *p, int n, float alpha);
 /* The bank-0 bitmap table (BMID bank 0: scrub rocks / cacti) for colour type 3 billboards; call before glr_set_mech.
  * The array is the caller's and must stay valid. */
 void glr_set_bank0(glr *r, texture *const bank0[GLR_SLOTS]);
+#ifndef MW2_RELEASE
 int  glr_billboard_count(void);   /* TEST ONLY: billboards in the last world layer built */
+#endif
 
 /* The Titanium edition's sky dome (its SKYDOME object, POLY TL1SKYDM: the cloud ceiling, the mountain ring, the sun and
  * the moon), drawn around the eye before the ground; each polygon's texture is slots[colour & 0xff], its texel UVs

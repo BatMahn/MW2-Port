@@ -4558,3 +4558,25 @@ The reference is DOS MW2.EXE 1.1 (`51634b60...`), YELLSCN1, a stock Mad Dog at r
   are absent from both Titanium single-player shell tables. The 151-of-161 count above
   describes the raw archive sweep. The shipped Titanium single-player campaign, training
   and Instant Action objective coverage is 54 of 54.
+
+### DOS controller and star order checks after v2.77
+
+- The order program overrides equivalent default conditions at 0x21770 and 0x21864. FRECON uses 250 m. The single interrupted-order slot (0x22723, 0x23334) stores unit, structure and waypoint references. After a restore, 0x2160c continues with the next rule in the restored program. Disengage resolves the star's home reference at 0x239c2 and 0x172a0.
+- Missile tracking uses the vertical centres from 0x2a210. Of 680 unequal-height checks, 96 differed when measuring from the feet. All agreed after the change. The clear-path test at 0x2bf20 adds one turn before signed division. Normalizing a negative remainder disagreed on 15 of 6,151 cases. The corrected implementation matched all 6,151. The turret traversal comparison now requires exact angular agreement.
+- A DOS mech runs its AI at 0x27812 and updates weapons at 0x27836. Jet heat enters the accumulator at 0x27c35 before cooling at 0x28160. Deferring jet heat to the next update kept the Amethyst attacker in manoeuvre 5 one frame too long at 31.803 s. The existing irregular replay again sees both weapon 25 pulses at 43.07 and 43.36 s.
+- The initial slope limit at 0x961e8 is 8192 in 16.16, and 0x4e6e6 only replaces it for positive PLNT values. Fourteen stock missions rely on this default. The middle recoil phase lasts 91 ticks while the servo uses 90 (0x3ff40, 0x3fd90). Comparing 545 recoil samples at 14 frame intervals reduced 115 discrepancies to zero.
+- The objective sweep now checks class 5 aircraft against the DOS object centre. Umber Wall's eight gunships sit 100 m above their ground reference. The 15 m tolerance is unchanged. The Swiss Nova initially exceeded that tolerance. The follow-up below explains why.
+
+### DOS damage, objectives and scoring follow-up
+
+- At 43.5 seconds in SWISSCN1 the inactive Nova model lagged the collision model by 1,697 cm. The sweep now uses the active parts for both the centre and leg checks. Switching back to full detail via the camera or target display refreshes the pose immediately. The hip height is 3,850 cm on both paths. The sweep keeps the 15 m tolerance.
+- DOS limits a mission node to 16 eligible targets after class filtering (0x4d6cf). The limit applies to both objective evaluation and AI assignments. The other editions retain 40 slots. The radio copy at 0x15f00 collapses runs of spaces. Both caption paths use the 51-byte limit at 0x41c5a and 0x41cc4. The campaign report retains its original text.
+- 0x52b20 empties a launcher's usable ammunition while preserving the bin count. In an isolated LRM 15 test, dumping three rounds and hitting the bin at 0x25960 reduced internal structure from 19 to 13. The launcher counter went to −3. The next launcher critical still generated voice requests 22 and 0 once. The harness intercepted the secondary explosion, so this measurement covers the immediate damage only.
+- The DOS damage routine at 0x26270 applies armor loss even after an arm is detached. 0x264a4 sets the breach bit during shutdown and startup. The audit case `dos_breach_sequence` compares 56 successive states across left and right torso hits, front and rear armor, and both power states. It compares usable structure, clamping negative values on detached DOS limbs to zero. It also checks the number of 0xec sound requests after each hit.
+- The DOS shell sets 53-bit precision at 0x59d11 and truncates the difficulty adjustment at 0x22691 via 0x4a992. On Apple silicon a fused multiply-subtract could reduce the Easy penalty by one point. For a 5,125-point mission the penalty is 1,025. The promotion replay now ends at 5,600 career honor.
+
+### Burning Chrome encounter checks
+
+- GREYSCN1 has separate radii for the visible Nav Rho marker (100 m) and the hidden greyGOU1 trigger (420 m). The replay moves the player from 425 m to 415 m west of Rho after startup. The trigger succeeds and both Kit Fox power-up notices arrive together. The visible nav remains unreached.
+- At 30 and 60 FPS the stock Timber Wolf can destroy the northwest panel with group fire. The replay starts at a fixed elevated position, aims by holding Down for 1/15 s and fires with Space. It checks for 25 HP beforehand and the panel's destruction afterward. The array objective remains active. This isolates weapon and objective behavior. The elevated position has not been reached on foot.
+- Run the new sequences with `--only dos_burning_chrome_ambush,dos_burning_chrome_array_fire`. The DOS comparison suite also initializes the full DOS mode in the simulation shim so the combat rules and centre-torso split agree with the game.

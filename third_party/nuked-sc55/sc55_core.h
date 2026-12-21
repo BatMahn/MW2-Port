@@ -26,7 +26,9 @@ int         nsc55_rate(void);                    /* the output rate: 66207 Hz (S
 void        nsc55_midi(const uint8_t *data, int len);   /* bytes into the MIDI IN port (UART) */
 /* Run the emulation until `frames` stereo 16-bit frames are out; returns that count (fewer only if the unit stalls). */
 int         nsc55_render(int16_t *out, int frames);
+#ifndef MW2_RELEASE
 void        nsc55_test_all_voices(void);   /* TEST ONLY (CPU measurement without firmware): all 28 voice slots on */
+#endif
 
 #ifdef __cplusplus
 }

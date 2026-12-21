@@ -443,14 +443,24 @@ static void hold_clear_of_escort_route(msim *s, const mtbl_table *table)
     }
 }
 
-/* the posed parts' centre and height range (cm); returns 1 if the centre is more than 15 m from the unit's own point
- * (origin, unit height + half the model) - a model drawn away from where the sim keeps the unit */
+/* A DOS gunship's reference height can be on the ground while its
+ * targetable centre and the entire hull are 100 m in the air. */
+static float hull_reference_y(const msim *s, int e)
+{
+    if (msim_dos_int && s->actors[e].unit_class == 5) return msim_dos_object_y(s, e);
+    float base = s->draw_lift && s->draw_lift[e] > 20000.0f ? msim_draw_y(s, e) : s->units[e].y;
+    return base + s->height[e] * 0.5f;
+}
+
+/* Return 1 if the posed parts' centre is more than 15 m from its expected position. */
 static int hull_centre(const msim *s, int e, float c[3], float *y0, float *y1)
 {
-    const mech3d *m = &s->actors[e].mech;
+    /* DOS updates the active collision model after movement. The base
+     * model can still hold the pre-move pose on a landing frame. */
+    const mech3d *m = msim_dos_int ? msim_unit_hull(s, e) : &s->actors[e].mech;
     int q, n = 0;
-    float base = s->draw_lift && s->draw_lift[e] > 20000.0f ? msim_draw_y(s, e) : s->units[e].y;
-    float ux = (float)m->origin[0], uy = base + s->height[e] * 0.5f, uz = (float)m->origin[2], d2;
+    float ux = (float)m->origin[0], uy = hull_reference_y(s, e), uz = (float)m->origin[2], d2;
+    float base = uy - s->height[e] * 0.5f;
     c[0] = c[1] = c[2] = 0; *y0 = 1e9f; *y1 = -1e9f;
     for (q = 0; q < m->part_count; q++) {
         if (m->parts[q].model.object_count < 1) continue;
@@ -461,9 +471,10 @@ static int hull_centre(const msim *s, int e, float c[3], float *y0, float *y1)
     if (!n) { c[0] = ux; c[1] = uy; c[2] = uz; *y0 = base; *y1 = base + s->height[e]; return 0; }
     c[0] /= (float)n; c[1] /= (float)n; c[2] /= (float)n;
     d2 = (c[0] - ux) * (c[0] - ux) + (c[1] - uy) * (c[1] - uy) + (c[2] - uz) * (c[2] - uz);
-    if (d2 <= 1500.0f * 1500.0f) { *y0 = base; *y1 = base + s->height[e]; return 0; }
-    *y1 += 200.0f;
-    return 1;
+    int displaced = d2 > 1500.0f * 1500.0f;
+    if (displaced || (msim_dos_int && s->actors[e].unit_class == 5)) *y1 += 200.0f;
+    else { *y0 = base; *y1 = base + s->height[e]; }
+    return displaced;
 }
 
 static int run_scene(prj_archive *a, const char *scene)
@@ -801,17 +812,17 @@ static int run_scene(prj_archive *a, const char *scene)
                     int displaced = hull_centre(&s, e, hc, &hy0, &hy1);
                     if (displaced && !displaced_noted[e < 256 ? e : 255]) {
                         displaced_noted[e < 256 ? e : 255] = 1;
-                        anom(&nanom, scene, "actor %d %s (%s, skeleton %s): its parts are posed around %.0f,%.0f,%.0f, %.0f m from its origin %d,%.0f,%d - shots at the unit miss; aiming at the parts",
+                        anom(&nanom, scene, "actor %d %s (%s, skeleton %s): its parts are posed around %.0f,%.0f,%.0f, %.0f m from its expected centre %d,%.0f,%d - aiming at the parts",
                              e, s.actors[e].name, s.actors[e].group, s.actors[e].skel, hc[0], hc[1], hc[2],
-                             sqrtf((hc[0] - (float)s.actors[e].mech.origin[0]) * (hc[0] - (float)s.actors[e].mech.origin[0]) + (hc[1] - s.units[e].y) * (hc[1] - s.units[e].y) +
+                             sqrtf((hc[0] - (float)s.actors[e].mech.origin[0]) * (hc[0] - (float)s.actors[e].mech.origin[0]) + (hc[1] - hull_reference_y(&s, e)) * (hc[1] - hull_reference_y(&s, e)) +
                                    (hc[2] - (float)s.actors[e].mech.origin[2]) * (hc[2] - (float)s.actors[e].mech.origin[2])) / 100.0f,
-                             s.actors[e].mech.origin[0], s.units[e].y, s.actors[e].mech.origin[2]);
+                             s.actors[e].mech.origin[0], hull_reference_y(&s, e), s.actors[e].mech.origin[2]);
                     }
                     aim_point[0] = hc[0];
                     aim_point[1] = hy0 + (hy1 - hy0) * AIM_H[at.aim & 3];
                     aim_point[2] = hc[2];
                     if (bad[best] && nd->objective != 'M' && (nd->kind & 3)) {
-                        const mech3d *model = &s.actors[e].mech;
+                        const mech3d *model = msim_dos_int ? msim_unit_hull(&s, e) : &s.actors[e].mech;
                         const mech3d_part *leg = NULL;
                         for (int q = 0; q < model->part_count; q++) {
                             const mech3d_part *part = &model->parts[q];

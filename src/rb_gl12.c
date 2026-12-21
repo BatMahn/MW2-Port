@@ -27,7 +27,13 @@ typedef void (APIENTRY *pfn_active_tex)(GLenum);
 gl12_state G;
 gl12_tex *g12_tex;
 int g12_ntex;
-int g12_maxtex = 256, g12_units = 1, g12_lodok, g12_trace, g12_nofog, g12_exact_spans, g12_npot;
+int g12_maxtex = 256, g12_units = 1, g12_lodok, g12_exact_spans, g12_npot;
+
+#ifdef MW2_RELEASE
+enum { g12_trace = 0, g12_nofog = 0 };
+#else
+static int g12_trace, g12_nofog;
+#endif
 
 static int g_captex;
 static gl12_buf *g_buf;
@@ -295,8 +301,10 @@ int rb_init(SDL_Window *win, int pref, int samples, char *err, size_t errn)
                      fbo_gen_rb && fbo_bind_rb && fbo_storage && fbo_attach_rb && fbo_delete_rb;
     }
 #endif
+#ifndef MW2_RELEASE
     g12_trace = mw2_development_env("MW2_GL12_TRACE") != NULL;
     g12_nofog = mw2_development_env("MW2_GL12_NOFOG") != NULL;
+#endif
 #ifdef MW2_CLASSIC_MAC
     env = getenv("MW2_GL12_EXACT_DOS");
     g12_exact_spans = env && atoi(env) != 0;

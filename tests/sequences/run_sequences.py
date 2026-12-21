@@ -4191,6 +4191,18 @@ def titanium_smoke_and_lights(c):
     d = mean_diff(r.shots.get('smoke'), o.shots.get('smoke'), box=(0.3, 0.25, 0.7, 0.7))
     c(d > 1.0, 'the trails show (the picture differs from the one without particles)', 'mean diff %.2f' % d)
     c.note('trail box mean diff with / without the particles: %.2f' % d)
+    # A valid header followed by a partial run must disable smoke cleanly.
+    import tempfile
+    with tempfile.TemporaryDirectory(dir=OUT) as partial:
+        for fn in ('MW2.PRJ', 'SKYGND.PAR'):
+            os.symlink(os.path.join(tdir, fn), os.path.join(partial, fn))
+        with open(pid, 'rb') as src, open(os.path.join(partial, 'particle.PID'), 'wb') as dst:
+            dst.write(src.read(32) + b'\xff')
+        p = c.run('_partial', secs=4, throttle=0, nostart=True, mission='CYANSCN1', shots=shots,
+                  keys=keys, hold=hold, env=titanium_chase_env('titanium_smoke_partial', partial, 4))
+        c('missile smoke' not in p.out and os.path.isfile(p.shots['smoke']), 'incomplete particles disable smoke')
+
+
 @sequence
 def powerup_snow_clipped(c):
     """display damage while the windows close / open (0x10021730 / 0x10011aa0 set the window record to the moving box,
@@ -5096,7 +5108,8 @@ def mirror_cage_dropship_in_repair_group(c):
         r = c.run('_%d' % dos, secs=0.5, mission='RED_SCN1', dos_look=dos, nostart=True,
                   throttle=0, env={'MW2_START': '-48707,44000,300', 'MW2_START_HEADING': 0, 'MW2_DEBUG_SPH': 1})
         # The central engine is near RED_STD1, inside the triangle formed by the repair vehicles.
-        engine = re.search(r'^sph li1 TE1ENGNI \S+ \S+ (-?\d+) \S+ (-?\d+)', r.out, re.M)
+        model = 'TE3ENGNI' if dos else 'TE1ENGNI'
+        engine = re.search(rf'^sph li1 {model} \S+ \S+ (-?\d+) \S+ (-?\d+)', r.out, re.M)
         c(engine is not None and math.hypot(int(engine[1]) + 48707, -int(engine[2]) - 51812) < 100,
           'dropship hull stays at RED_STD1 (DOS=%s)' % dos, engine.group(0) if engine else 'no hull')
 
@@ -5668,7 +5681,9 @@ def dos_satellite_projectile_faces(c):
     from PIL import Image
 
     frames = ' '.join(map(str, range(168, 2870, 14)))
-    run = c.run(secs=15.6, throttle=0, twist=0, mission='GOLDSCN1', dos_look=True, mech=None,
+    # Satellite View centres on the cockpit eye. Match the capture's Mad Dog
+    # even if the install's USERSTAR lists a mech with a different eye offset.
+    run = c.run(secs=15.6, throttle=0, twist=0, mission='GOLDSCN1', dos_look=True, mech='maddog/mdg00std',
                 size='640x480', keys=[(973 / 182, '5'), (1715 / 182, 'f3'), (2037 / 182, 'x'), (2541 / 182, 'f11')],
                 shots=[(2289 / 182, 'lasers'), (2793 / 182, 'debris')],
                 env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_RENDER': '640x480', 'MW2_CLAN': '0',
@@ -6602,6 +6617,22 @@ def starmate_attacks_structure(c):
         c(r.at(10.25).get('cc') == 0, 'issuing the order returns to the Command Computer root')
         c('damage structure Blocking-Spike by USERSTAR' in r.out, 'Point 2 lands a shot on the roadblock')
         c(r.msg_time('Point 2 reports target destroyed') is not None, 'Point 2 recognizes that its structure target is gone')
+
+
+@sequence
+def dos_starmate_defends_structure(c):
+    """DOS 0x239ab accepts the roadblock as a patrol centre for Point 2."""
+    star = bytearray(userstar_with_mate('maddog', 'mdg00std'))
+    mate = star.index(b'GPS\0', star.index(b'GPS\0') + 4)
+    struct.pack_into('<H', star, mate + 10, 29)
+    r = c.run(secs=12, mission='GOLDSCN1', dos_look=True, nostart=True, throttle=0, twist=0,
+              files={'USERSTAR.BWD': star}, keys=[(9.25, 'b'), (9.5, '2'), (10, '2')],
+              env={'MW2_START': '585,-59500,200', 'MW2_START_HEADING': 0, 'MW2_TEST_THING': '9:107',
+                   'MW2_WATCH_ACTOR': '0', 'MW2_DEBUG_INVULN': 1})
+    c(r.msg_time('Point 2 patrolling your target') is not None, 'the structure order is accepted')
+    state = r.at(11)
+    c(state.get('w_st') == 7 and state.get('w_order') == (0x40000 | 107),
+      'the starmate patrols the selected structure', str((state.get('w_st'), state.get('w_order'))))
 
 
 @sequence
@@ -8652,7 +8683,7 @@ def dos_fire_cards_red_in_enhancement(c):
         env = {'MW2_VISION': '2'}
         if start:
             env.update(MW2_START=start, MW2_START_HEADING='0')
-        run = c.run('_' + mission, secs=0.6, throttle=0, mission=mission, mech=None,
+        run = c.run('_' + mission, secs=0.6, throttle=0, mission=mission, mech='maddog/mdg00std',
                     nostart=True, dos_look=True, size='640x480', env=env)
         width, _, pixels = ppm(run.shots['final'])
         colours = [tuple(pixels[3 * (y * width + x):3 * (y * width + x) + 3]) for x, y in edges + background]
@@ -9693,6 +9724,40 @@ def sable_flame_lrm_final_step(c):
         c(len(impacts) == hits, f'{distance / 100:g} m produces {hits} hull hits', str(len(impacts)))
         c((r.last.get('a_health', 0) < r.at(5.6).get('a_health', 0)) == (hits > 0),
           'the hull loses health only when missiles reach it')
+
+
+@sequence
+def dos_burning_chrome_ambush(c):
+    """GREYGOU1 is a hidden 420 m trigger around Rho. Both Kit Foxes wake on entry."""
+    # Wait for startup so the radar can report both alerts. Place the pilot
+    # first 425 m west of Rho, then 415 m west, outside the visible nav circle.
+    r = c.run(secs=15, mission='GREYSCN1', dos_look=True, throttle=0, twist=0,
+              env={'MW2_TEST_PLACE_PLAYER': '10:-70958:-25006,12:-69958:-25006',
+                   'MW2_CLAN': '0', 'SDL_AUDIODRIVER': 'none'})
+    alerts = re.findall(r'^MSGV now=(\d+) voice=74 Enemy power-up detected', r.out, re.M)
+    c('reach ok target greyGOU1' in r.out and 'reach ok target greynav1' not in r.out,
+      'the ambush triggers outside the visible nav circle')
+    c(len(alerts) == 2 and all(12000 <= int(t) < 12200 for t in alerts),
+      'only the second position wakes both Kit Foxes', str(alerts))
+
+
+@sequence
+def dos_burning_chrome_array_fire(c):
+    """Isolate a real group salvo against the northwest panel from a fixed elevated firing position."""
+    yaw = math.degrees(math.atan2(-61862 + 88113, 68951 - 94572))
+    for fps in (30, 60):
+        r = c.run(f'_{fps}', secs=5, mission='GREYSCN1', dos_look=True, nostart=True,
+                  mech='timbrwlf/tbr00std', throttle=0, twist=0, size='320x200',
+                  keys=[(0.25, 'backslash')], hold=[(1.001, 1.001 + 2/30, 'down'), (3, 3.3, 'space')],
+                  env={'MW2_START': '-88113,94572,6336', 'MW2_START_HEADING': str(yaw),
+                       'MW2_RENDER': '320x200', 'MW2_CLAN': '0', 'SDL_AUDIODRIVER': 'none',
+                       'MW2_TEST_THING': '0.4:9', 'MW2_TEST_FPS': str(fps)},
+                  files={'MW2DIF.CFG': bytes([0, 0, 1, 1, 1, 1, 0, 0])})
+        c(r.at(2.5).get('thing_hp') == 25, f'{fps} FPS, panel intact before firing')
+        c('Solar-Array (P/N-SiloconSubstrate) destroyed' in r.out and r.last.get('thing') == -1,
+          f'{fps} FPS, the volley destroys the selected panel')
+        c('destroy ok target greyare1' not in r.out,
+          f'{fps} FPS, one panel does not complete the array objective')
 
 
 @sequence
@@ -12899,7 +12964,7 @@ def dos_umber_wall_campaign_crest(c):
     """The Umber Wall DropShip and Hovertrain match samples from the original SVGA opening."""
     tick = 812
     frames = ' '.join(map(str, range(168, tick + 43, 14)))
-    setup = dict(secs=5, throttle=0, mech=None, mission='UMBESCN1', dos_look=True, size='640x480',
+    setup = dict(secs=5, throttle=0, mech='maddog/mdg00std', mission='UMBESCN1', dos_look=True, size='640x480',
                  shots=[((tick - 21) / 182, 'hull')],
                  env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_RENDER': '640x480', 'MW2_CLAN': '1'})
     run = c.run(**setup)
@@ -12931,7 +12996,7 @@ def dos_rust_heart_terrain_lighting(c):
     """Rust Heart uses the original slope lighting and shoreline height."""
     tick = 812
     frames = ' '.join(map(str, range(168, tick + 43, 14)))
-    run = c.run(secs=5, throttle=0, mech=None, mission='RUSTSCN1', dos_look=True, size='1024x768',
+    run = c.run(secs=5, throttle=0, mech='maddog/mdg00std', mission='RUSTSCN1', dos_look=True, size='1024x768',
                 shots=[((tick - 21) / 182, 'slope')],
                 env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_RENDER': '1024x768'})
     w, _, pixels = ppm(run.shots['slope'])
@@ -13012,7 +13077,7 @@ def dos_opening_surface_raster(c):
                                     (355, 389, (4, 4, 8)), (665, 265, (4, 4, 8)), (560, 264, (0, 0, 0)))),
     )
     for mission, clan, size, samples in cases:
-        run = c.run(f'_{mission}_{size}', secs=5, throttle=0, mech=None, mission=mission, dos_look=True,
+        run = c.run(f'_{mission}_{size}', secs=5, throttle=0, mech='maddog/mdg00std', mission=mission, dos_look=True,
                     size=size, shots=[((tick - 21) / 182, 'opening')],
                     env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_RENDER': size,
                          'MW2_CLAN': clan, 'SDL_AUDIODRIVER': 'none'})
@@ -13029,7 +13094,7 @@ def dos_opening_surface_raster(c):
             c(sample == rgb, '%s matches the DOS surface at (%d, %d)' % (mission, x, y), str(sample))
 
     # A Falcon Trial floor face exceeds the signed raster range during the glance.
-    run = c.run('_falcon_glance', secs=5, throttle=0, mech=None, mission='CINDSCN1', dos_look=True,
+    run = c.run('_falcon_glance', secs=5, throttle=0, mech='maddog/mdg00std', mission='CINDSCN1', dos_look=True,
                 size='640x480', shots=[((tick - 21) / 182, 'floor')],
                 hold=[(616 / 182, 756 / 182, 'kp7')],
                 env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_RENDER': '640x480',
@@ -13040,7 +13105,7 @@ def dos_opening_surface_raster(c):
         sample = tuple(pixels[offset:offset + 3])
         c(sample == expected, f'Falcon Trial matches the DOS ground texture at ({x}, {y})', str(sample))
 
-    run = c.run('_training_glance', secs=5, throttle=0, mech=None, mission='TNJ1SCN1', dos_look=True,
+    run = c.run('_training_glance', secs=5, throttle=0, mech='maddog/mdg00std', mission='TNJ1SCN1', dos_look=True,
                 size='640x480', shots=[((tick - 21) / 182, 'windows')],
                 hold=[(616 / 182, 756 / 182, 'kp7')],
                 env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_RENDER': '640x480',
@@ -13058,7 +13123,7 @@ def dos_opening_surface_raster(c):
     with open(os.path.join(GTEST, 'MW2SND.CFG'), 'rb') as source:
         snd = bytearray(source.read())
     snd[0x18:0x1c] = bytes(4)
-    run = c.run('_terrain_off', secs=5, throttle=0, mech=None, mission='CINDSCN1', dos_look=True,
+    run = c.run('_terrain_off', secs=5, throttle=0, mech='maddog/mdg00std', mission='CINDSCN1', dos_look=True,
                 size='640x480', shots=[((tick - 21) / 182, 'opening')],
                 env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_RENDER': '640x480',
                      'MW2_CLAN': '1', 'SDL_AUDIODRIVER': 'none'},
@@ -13076,7 +13141,7 @@ def dos_iron_piston_boundary_dither(c):
     """The Iron Piston boundary retains the DOS span phase during a glance."""
     tick = 2240
     frames = ' '.join(map(str, range(168, tick + 43, 14)))
-    run = c.run(secs=tick / 182 + 1.7, throttle=0, mech=None, mission='BLONSCN1', dos_look=True,
+    run = c.run(secs=tick / 182 + 1.7, throttle=0, mech='maddog/mdg00std', mission='BLONSCN1', dos_look=True,
                 size='640x480', shots=[((tick - 21) / 182, 'wall')],
                 keys=[(980 / 182, '5')], hold=[(2044 / 182, 2170 / 182, 'kp7')],
                 env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_RENDER': '640x480',
@@ -13102,7 +13167,7 @@ def dos_later_textured_surface_raster(c):
                      ((8, 228, (125, 36, 24)), (114, 237, (117, 32, 24)))),
     )
     for mission, samples, gl_samples in cases:
-        run = c.run('_' + mission, secs=tick / 182 + 1.7, throttle=0, mech=None, mission=mission,
+        run = c.run('_' + mission, secs=tick / 182 + 1.7, throttle=0, mech='maddog/mdg00std', mission=mission,
                     dos_look=True, size='640x480', shots=[((tick - 21) / 182, 'terrain')],
                     keys=[(980 / 182, '5')], hold=[(2044 / 182, 2170 / 182, 'kp7')],
                     env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_RENDER': '640x480',
@@ -13126,7 +13191,7 @@ def dos_outline_uses_active_palette(c):
         ('amplified', [(1.0, 'l')], 1, (0, 48, 215)),
     )
     for name, keys, vision, expected in samples:
-        run = c.run(f'_{name}', secs=3.8, throttle=0, mech=None, mission='CIN2SCN1',
+        run = c.run(f'_{name}', secs=3.8, throttle=0, mech='maddog/mdg00std', mission='CIN2SCN1',
                     dos_look=True, size='640x480', keys=keys, shots=[((tick - 21) / 182, 'floor')],
                     env={'MW2_TEST_FRAME_TICKS': frames, 'MW2_CLAN': '1',
                          'MW2_RENDER': '640x480', 'SDL_AUDIODRIVER': 'none'})
@@ -13162,7 +13227,7 @@ def dos_opening_ranked_gouraud(c):
         ('TNJ4SCN1', '1', ((0, 252, (56, 44, 32)), (0, 329, (56, 44, 32)))),
     )
     for mission, clan, samples in cases:
-        run = c.run(f'_{mission}', secs=5, throttle=0, mech=None, mission=mission, dos_look=True, size='640x480',
+        run = c.run(f'_{mission}', secs=5, throttle=0, mech='maddog/mdg00std', mission=mission, dos_look=True, size='640x480',
                     shots=[((tick - 21) / 182, 'opening')], env={'MW2_TEST_FRAME_TICKS': frames,
                         'MW2_RENDER': '640x480', 'MW2_CLAN': clan, 'SDL_AUDIODRIVER': 'none'})
         width, _, pixels = ppm(run.shots['opening'])

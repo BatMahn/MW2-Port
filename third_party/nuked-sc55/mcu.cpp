@@ -1314,9 +1314,11 @@ int nsc55_render(int16_t *out, int frames)
     return sink_n;
 }
 
+#ifndef MW2_RELEASE
 void nsc55_test_all_voices(void)
 {
     pcm.config_reg_3c = 0x40;   /* oversampling, as the SC-55mk2 firmware sets it */
     pcm.config_reg_3d = 27;     /* 28 voice slots */
     pcm.voice_mask = pcm.voice_mask_pending = 0xfffffff;
 }
+#endif

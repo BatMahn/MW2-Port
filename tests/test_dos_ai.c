@@ -1,0 +1,500 @@
+/* Exercise the AI dispatch paths without a renderer or a game archive.
+ * Keep the private helpers inside this test translation unit. */
+#include "../src/msim.c"
+#include <assert.h>
+
+static msim sim;
+static world_actor actors[4];
+static combat_unit units[4];
+static ai_mind minds[4];
+static int armed[4], engage[4], down[4], focus[4], who[4], seen[4], cmd[4], target[4], mate[4];
+
+static void setup(void)
+{
+    msim_set_dos(1);
+    memset(&sim, 0, sizeof sim);
+    memset(actors, 0, sizeof actors);
+    memset(units, 0, sizeof units);
+    sim.actors = actors; sim.actor_count = 3;
+    sim.units = units; sim.minds = minds; sim.armed = armed;
+    sim.engage = engage; sim.powered_down = down; sim.ai_focus = focus;
+    sim.ai_who = who; sim.seen_node = seen; sim.cmd = cmd;
+    sim.cmd_target = target; sim.mate_target = mate;
+    sim.dos_nav.minds = minds; sim.dos_nav.mind_count = 3; sim.dos_nav.capacity = 12;
+    sim.ai.progs[0].state_count = 1;
+    sim.ai.progs[0].states[0] = AI_TARGET;
+    sim.logic.table_count = 2;
+    sim.logic.tables[1].nodes[0].kind = MTBL_K_DESTROY1;
+    for (int i = 0; i < 4; i++) {
+        ai_init(&minds[i], -1);
+        minds[i].dos_nav = &sim.dos_nav;
+        armed[i] = engage[i] = 1;
+        down[i] = cmd[i] = 0;
+        focus[i] = who[i] = -2;
+        target[i] = mate[i] = seen[i] = -1;
+        actors[i].table = actors[i].alliance = i != 2;
+    }
+    actors[0].leader = 1;
+    sim.player[2] = 10000;
+    actors[2].mech.origin[2] = 20000;
+}
+
+static void objective_targets(void)
+{
+    /* Like FUCHARE1, this record has 17 destroy-class structures.
+     * An unrelated protect-only entry precedes the first attachment. */
+    setup();
+    mech3d_part parts[18] = {0};
+    mech3d world = {.parts = parts, .part_count = 18};
+    struct msim_building buildings[18] = {0};
+    sim.world = &world;
+    sim.bld = buildings;
+    sim.bld_count = 18;
+    mtbl_node *n = sim.logic.tables[1].nodes;
+    strcpy(n->target, "TESTAREA");
+    n->kind = MTBL_K_DESTROY2;
+    for (int i = 0; i < 18; i++) {
+        strcpy(parts[i].rec, n->target);
+        buildings[i].intact = i;
+        buildings[i].type = i == 0 ? MTBL_K_PROTECT : MTBL_K_DESTROY1;
+        buildings[i].hp = i >= 16;
+    }
+    int codes[40], ok;
+    assert(node_target_list(&sim, n, codes, 40) == 16 && codes[15] == 0x40010);
+    assert(cb_targets(&sim, 1, 0, n->kind, n->target, &ok) == 16 && ok == 15);
+    buildings[16].hp = 0;
+    assert(cb_targets(&sim, 1, 0, n->kind, n->target, &ok) == 16 && ok == 16);
+    msim_set_dos(0);
+    assert(node_target_list(&sim, n, codes, 40) == 17 && codes[16] == 0x40011);
+    assert(cb_targets(&sim, 1, 0, n->kind, n->target, &ok) == 17 && ok == 16);
+    msim_set_dos(1);
+}
+
+static void sighting(void)
+{
+    float d, x, z, y, face, height;
+    int pick;
+    setup();
+    minds[1].state = AI_ATTACK;
+    assert(c7_pick(&sim, 0, &d) == -1); /* no implicit claim */
+    minds[1].tgt = -1;
+    assert(c7_pick(&sim, 0, &d) == -2);
+    down[1] = 1;
+    assert(c7_pick(&sim, 0, &d) == -1);
+    down[1] = 0;
+    sim.logic.tables[1].nodes[0].kind = MTBL_K_PROTECT;
+    assert(c7_pick(&sim, 0, &d) == -1);
+    /* Slightly nearer by Euclidean distance, tied in DOS centimetres. */
+    actors[2].mech.origin[2] = 9999;
+    for (int i = 1; i < 142; i++) {
+        actors[2].mech.origin[0] = i;
+        if (dos_level_distance(i, 9999) == 10000) break;
+    }
+    assert(dos_level_distance(actors[2].mech.origin[0], 9999) == 10000);
+    assert(pick_enemy(&sim, 0, &x, &z, &y, &face, &height, &pick) && pick == -1);
+    msim_set_dos(0);
+    assert(pick_enemy(&sim, 0, &x, &z, &y, &face, &height, &pick) && pick == 2);
+}
+
+static void dispatch(void)
+{
+    setup();
+    units[1].weapon_count = 1;
+    units[1].weapons[0].state = -1;
+    assert(!assign_ok(&sim, 1, 0));
+    units[1].weapon_count = 0;
+    assert(assign_ok(&sim, 1, 0)); /* DOS 0x2e240 */
+    minds[1].lock_bits = 2;
+    assert(!assign_ok(&sim, 1, 0));
+    sim.logic.current[1] = 4;
+    group_assign(&sim, 1, 0, -1);
+    assert(minds[1].state == AI_TARGET && minds[1].tgt == -1);
+    setup();
+    minds[1].state = AI_PATROL;
+    actors[1].mech.origin[0] = 909;
+    focus[1] = 2;
+    group_assign(&sim, 1, 0, -1);
+    assert(dos_assignment(&sim, 1) == -1 && minds[1].dos_saved_pt == 0);
+    assert(sim.dos_nav.entry[0].point[0] == 909);
+    sim.logic.current[1] = -1;
+    assert(dos_attacker_handoff(&sim, 0, -1) && minds[1].state == AI_TARGET);
+    sim.logic.current[1] = 0;
+    units[1].ai_trigger = 1;
+    assert(dos_attacker_handoff(&sim, 0, -1) && minds[1].state == AI_IDLE);
+    assert(!units[1].ai_trigger);
+}
+
+static void capture_caption(void *user, const char *sound, const char *text)
+{
+    (void)sound;
+    snprintf(user, 96, "%s", text ? text : "");
+}
+
+static void objective_captions(void)
+{
+    setup();
+    mtbl_node *n = sim.logic.tables[0].nodes;
+    sim.logic.shown[0][0] = 1;
+    sim.on_radio = capture_caption;
+    char caption[96] = {0};
+    sim.shot_user = caption;
+    strcpy(n->text, "Destroy Solar Array                at Nav Tau");
+    cb_finished(&sim, 0, 0, 1);
+    assert(strcmp(caption, "Destroy Solar Array at Nav Tau successful.") == 0);
+    assert(strstr(n->text, "  ") != NULL);
+    sim.logic.announced[0] = 0;
+    strcpy(n->text, "Inspect Dropship Wreckage To    Download Data");
+    cb_finished(&sim, 0, 0, 1);
+    assert(strcmp(caption, "Inspect Dropship Wreckage To Download Data successf") == 0);
+}
+
+static void orders(void)
+{
+    setup();
+    units[0].destroyed = 1;
+    minds[1].state = AI_ATTACK;
+    minds[1].fled = 1;
+    minds[1].tgt = 2; focus[1] = -1; who[1] = -1;
+    sync_unit_node(&sim, 1, 0);
+    assert(minds[1].state == AI_IDLE && !minds[1].fled);
+    assert(dos_assignment(&sim, 1) == -2 && who[1] == -2);
+    setup();
+    minds[1].state = AI_PATROL;
+    ai_waypoint_add(&minds[1], 1, 0, 2);
+    sim.logic.tables[1].nodes[0].kind = 0x400;
+    sync_unit_node(&sim, 1, 0);
+    assert(down[1] && !sim.dos_nav.count);
+    setup();
+    actors[2].friendly = 1;
+    sim.dos_random[0] = 7;
+    minds[2].state = AI_ATTACK;
+    minds[2].turn = 123;
+    minds[2].lock_bits = 2;
+    focus[2] = 1;
+    assert(msim_command(&sim, 1, MSIM_CMD_ATTACK, 0));
+    assert(minds[2].dos_next_fire == 126 && minds[2].turn == 0);
+    assert(minds[2].counter && !minds[2].lock_bits && focus[2] == -2);
+    assert(msim_command(&sim, 1, MSIM_CMD_ENGAGE, -1));
+    assert(dos_assignment(&sim, 2) == 0);
+    assert(msim_command(&sim, 1, MSIM_CMD_SHUTDOWN, -1) && down[2]);
+    assert(msim_command(&sim, 1, MSIM_CMD_JOIN, -1) && !down[2]);
+}
+
+static void star_commands(void)
+{
+    setup();
+    sim.actor_count = sim.dos_nav.mind_count = 4;
+    actors[2].friendly = actors[3].friendly = 1;
+    actors[3].table = actors[3].alliance = 0;
+    actors[3].mech.origin[0] = 16000;
+    actors[2].dos_return_target = 0x10003;
+    sim.player_nav = 1;
+    mech3d_part part = {.pos = {50000, 0, 0}};
+    mech3d world = {.parts = &part, .part_count = 1};
+    struct msim_building bld = {.hp = 25};
+    sim.world = &world;
+    sim.bld = &bld;
+    sim.bld_count = 1;
+    assert(msim_command(&sim, 0, MSIM_CMD_JOIN, -1));
+    assert(!order_blocks_retaliation(&sim, 2));
+    assert(msim_command(&sim, 1, MSIM_CMD_DEFEND, 3));
+    assert(msim_command(&sim, 2, MSIM_CMD_DEFEND, MSIM_TGT_THING(0)));
+    assert(!order_blocks_retaliation(&sim, 3));
+    assert(msim_command(&sim, 2, MSIM_CMD_ENGAGE, -1));
+    assert(!cmd[3] && engage[3] && star_patrol_target(&sim, 3) == MSIM_TGT_THING(0));
+    const float *unit = ai_waypoint_first(&minds[2]);
+    const float *building = ai_waypoint_first(&minds[3]);
+    assert(unit && unit[0] == 6000 && building && building[0] == 25000);
+
+    /* Both pilots are interrupted. Only the first receives a second
+     * target, which replaces the unit patrol in its one saved slot. */
+    assert(msim_command(&sim, 0, MSIM_CMD_ATTACK, 0));
+    assert(order_blocks_retaliation(&sim, 2));
+    assert(minds[2].dos_saved.node == 0x20004 && minds[3].dos_saved.node == 0x40000);
+    assert(msim_command(&sim, 1, MSIM_CMD_ATTACK, 1));
+    assert(dos_assignment(&sim, 2) == 1 && dos_assignment(&sim, 3) == 0);
+    assert(ai_dos_pop(&minds[2], 100) && ai_dos_pop(&minds[3], 100));
+    assert(minds[2].state == AI_TARGET && minds[2].tgt == 0);
+    assert(minds[3].state == AI_PATROL && minds[3].node_tgt == 0x40000);
+    assert(!ai_dos_pop(&minds[2], 101));
+
+    /* 0x239c2 uses the star return point even when another nav is selected. */
+    assert(msim_command(&sim, 1, MSIM_CMD_DISENGAGE, -1));
+    assert(minds[2].state == AI_GODIRECT && minds[2].node_tgt == 0x10003);
+    assert(!order_blocks_retaliation(&sim, 2));
+    assert(msim_command(&sim, 1, MSIM_CMD_SHUTDOWN, -1));
+    assert(order_blocks_retaliation(&sim, 2));
+
+    /* If the restored structure dies before the next tick, the report
+     * must already refer to the structure instead of the dead unit. */
+    assert(msim_command(&sim, 2, MSIM_CMD_ATTACK, MSIM_TGT_THING(0)));
+    assert(msim_command(&sim, 2, MSIM_CMD_ATTACK, 1));
+    assert(ai_dos_pop(&minds[3], 110));
+    assert(minds[3].state == AI_TARGET && dos_star_target(&minds[3]) == MSIM_TGT_THING(0));
+
+    /* Point 2 is under attack from unit 0. A Protect node bypasses the
+     * handoff, and a scenario assignment (0x40) vetoes the response. A
+     * direct Attack order (0x11) yields and keeps just the order lock. */
+    assert(msim_command(&sim, 1, MSIM_CMD_JOIN, -1));
+    assert(msim_command(&sim, 2, MSIM_CMD_ATTACK, 0));
+    sim.logic.tables[0].nodes[0].kind = MTBL_K_PROTECT;
+    assert(dos_attacker_handoff(&sim, 2, 0) && minds[3].state == AI_TARGET);
+    sim.logic.tables[0].nodes[0].kind = MTBL_K_DESTROY1;
+    minds[3].dos_scenario_order = 1;
+    assert(!dos_attacker_handoff(&sim, 2, 0) && minds[3].state == AI_TARGET);
+    minds[3].dos_scenario_order = 0;
+    assert(dos_attacker_handoff(&sim, 2, 0) && minds[3].state == AI_IDLE);
+    assert(!cmd[3] && target[3] == -1 && mate[3] == -1 && dos_assignment(&sim, 3) == -2);
+    assert(!minds[3].counter && minds[3].lock_bits == 1 && order_blocks_retaliation(&sim, 3));
+    assert(msim_command(&sim, 2, MSIM_CMD_ENGAGE, -1));
+    assert(!order_blocks_retaliation(&sim, 3));
+}
+
+static void transitions(void)
+{
+    setup();
+    ai_mind *m = minds;
+    ai_view v = {.dos_clock = 200};
+    ai_program *p = sim.ai.progs;
+    p->states[0] = AI_ATTACK;
+    p->rule_count[0] = 1;
+    p->rules[0] = (ai_rule){.cond = 6, .action = 3};
+    m->random_context = &sim;
+    m->random_roll = ms_roll;
+    m->counter = m->target = 1;
+    m->state = AI_ATTACK;
+    m->prev_state = AI_TARGET;
+    sim.dos_random[0] = 3;
+    ai_step(&sim.ai, m, &v, 0.05f, 9);
+    assert(m->target && m->state == AI_TARGET && m->dos_next_fire == 254);
+    assert(!m->counter && sim.dos_random_index == 1);
+
+    setup();
+    v.has_enemy = 1;
+    m->state = AI_ATTACK;
+    m->target = m->counter = m->dos_scenario_order = 1;
+    m->forced_man = -2;
+    ai_step(&sim.ai, m, &v, 0.05f, 9);
+    assert(m->state == AI_FLEE && m->lock_bits == 1 && m->target);
+    assert(!m->counter && !m->dos_scenario_order);
+
+    /* 0x2e8f1 measures the enemy again after the aircraft's route update.
+     * The first waypoint is level, the enemy is above the aircraft. */
+    setup();
+    m->state = AI_ATTACK;
+    m->man = 12;
+    m->man_limit = 18200;
+    m->random_context = &sim;
+    m->random_roll = ms_roll;
+    sim.dos_random[0] = 1;
+    ai_set_class(m, 5, 80);
+    ai_waypoint_add(m, 3000, 0, 20000);
+    v.enemy_is_player = 1;
+    v.enemy_dist = 20000;
+    v.enemy_elev = 15;
+    ai_step(&sim.ai, m, &v, 0.05f, 9);
+    assert(m->dos_fire_at_waypoint && !m->wants_fire && m->dos_next_fire == 222);
+    assert(m->pitch_demand == 15);
+}
+
+static void saved_references(void)
+{
+    setup();
+    ai_mind *m = minds;
+    m->state = AI_PATROL;
+    m->node_tgt = 0x10003;
+    ai_dos_push(m, -2);
+    m->state = AI_ATTACK;
+    m->target = 1;
+    m->node_tgt = 0;
+    m->tgt = 2;
+    /* A second interruption overwrites the sole slot (0x23334). The
+     * focus is the player even though the earlier assignment was unit 2. */
+    ai_dos_push(m, -1);
+    m->tgt = 1;
+    m->state = AI_TARGET;
+    m->node_tgt = 0x40000;
+    assert(ai_dos_pop(m, 42));
+    assert(m->state == AI_ATTACK && m->tgt == -1 && m->target && !m->node_tgt);
+    assert(!ai_dos_pop(m, 42));
+
+    m->state = AI_GODIRECT;
+    m->node_tgt = 0x10003;
+    m->target = 0;
+    ai_dos_push(m, 2);
+    m->node_tgt = 0;
+    m->tgt = -1;
+    m->target = 1;
+    m->state = AI_TARGET;
+    assert(ai_dos_pop(m, 60));
+    assert(m->node_tgt == 0x10003 && !m->target && m->tgt == -2);
+}
+
+static void recon_rules(void)
+{
+    /* The DOS FRECON program replaces DEFLT's 350 m approach threshold.
+     * Its 250 m rule has the same condition and reference (0x21864). */
+    setup();
+    ai_mind *m = minds;
+    ai_program *base = &sim.ai.progs[AIP_DEFLT], *order = &sim.ai.progs[AIP_FRECON];
+    base->state_count = 2;
+    base->states[0] = AI_TARGET;
+    base->states[1] = AI_ATTACK;
+    base->rule_count[0] = 1;
+    base->rules[0] = (ai_rule){.cond = 3, .cond_ref = 0x40, .range = 350, .next_state = AI_ATTACK, .ref = 0x25};
+    *order = *base;
+    order->rules[0].range = 250;
+    m->progs[1] = AIP_FRECON;
+    m->state = AI_TARGET;
+    m->target = 1;
+    ai_view v = {.enemy_dist = 25000, .has_enemy = 1};
+    ai_step(&sim.ai, m, &v, 0.05f, 9);
+    assert(m->state == AI_TARGET);
+    v.enemy_dist--;
+    ai_step(&sim.ai, m, &v, 0.05f, 9);
+    assert(m->state == AI_ATTACK);
+
+    msim_set_dos(0);
+    m->state = AI_TARGET;
+    v.enemy_dist = 30000;
+    ai_step(&sim.ai, m, &v, 0.05f, 9);
+    assert(m->state == AI_ATTACK);
+}
+
+static void idle_reference(void)
+{
+    setup();
+    ai_mind *m = minds;
+    ai_program *p = &sim.ai.progs[AIP_LRECON];
+    p->state_count = 1;
+    p->states[0] = AI_IDLE;
+    p->rule_count[0] = 1;
+    p->rules[0] = (ai_rule){.cond = 3, .cond_ref = 0x40, .range = 0, .next_state = AI_IDLE};
+    m->progs[1] = AIP_LRECON;
+    ai_view v = {.has_enemy = 1, .enemy_dist = 9999};
+    ai_step(&sim.ai, m, &v, 0.05f, 9);
+    assert(!m->entered && !m->rule_fired);
+}
+
+static void resume_rules(void)
+{
+    /* After a pop DOS looks up the next rule in the restored state's
+     * table. The stale state's second rule would have entered attack. */
+    setup();
+    ai_mind *m = minds;
+    ai_program *p = sim.ai.progs;
+    p->state_count = 3;
+    p->states[0] = AI_ATTACK;
+    p->states[1] = AI_IDLE;
+    p->states[2] = AI_TARGET;
+    p->rule_count[0] = p->rule_count[1] = 2;
+    p->first_rule[1] = 2;
+    p->rules[0] = (ai_rule){.cond = 6, .action = 3, .cond_ref = 0x40};
+    p->rules[1] = (ai_rule){.cond = 3, .cond_ref = 0x2a, .range = 100, .next_state = AI_ATTACK};
+    p->rules[2] = p->rules[1];
+    p->rules[3] = (ai_rule){.cond = 7, .cond_ref = 0x4201, .range = 100, .ref = 0x25, .next_state = AI_TARGET};
+    ai_dos_push(m, -2);
+    m->state = AI_ATTACK;
+    m->target = 1;
+    ai_view v = {.has_goal = 1, .c7_ok = 1};
+    ai_step(&sim.ai, m, &v, 0.05f, 9);
+    assert(m->dos_popped && m->c7_fired && m->state == AI_TARGET);
+}
+
+static void approach_first_tick(void)
+{
+    for (int range = 32768; range <= 32769; range++) {
+        setup();
+        ai_mind *m = minds;
+        m->state = AI_ATTACK;
+        m->man = 2;
+        m->man_limit = 9100;
+        ai_view v = {.has_enemy = 1, .enemy_dist = range, .enemy_is_player = 1};
+        ai_step(&sim.ai, m, &v, 1.0f / 182, 1);
+        /* The signed low word of -32769 is +32767. */
+        assert(m->man == (range == 32768 ? 2 : -1));
+    }
+}
+
+static void turning_jets(void)
+{
+    setup();
+    ai_mind *m = minds;
+    ai_view v = {.has_enemy = 1, .enemy_dist = 12000, .enemy_is_player = 1,
+                 .enemy_bearing = 10, .grounded = 1, .pilot_level = 1, .can_jump = 1,
+                 .jets_installed = 1, .jet_fuel = 300};
+    m->state = AI_ATTACK;
+    m->man = 0;
+    m->man_limit = 18;
+    ai_step(&sim.ai, m, &v, 0.05f, 9);
+    assert(m->jet && m->man == 0);
+    v.enemy_bearing = 120;
+    v.twist_limit = 90;
+    ai_step(&sim.ai, m, &v, 0.05f, 9);
+    assert(!m->jet && m->man == -1);
+}
+
+static void unsupported_transition(void)
+{
+    setup();
+    ai_mind *m = minds;
+    ai_program *p = &sim.ai.progs[AIP_FDEFEND];
+    p->state_count = 1;
+    p->states[0] = -1;
+    m->progs[1] = AIP_FDEFEND;
+    assert(!ai_allows(&sim.ai, m, AI_RECON));
+    assert(ai_allows(&sim.ai, m, AI_TARGET));
+    assert(!ai_allows(&sim.ai, m, -1));
+    m->state = AI_TARGET;
+    m->counter = m->target = 1;
+    sim.ai.progs[0].rule_count[0] = 1;
+    sim.ai.progs[0].rules[0] = (ai_rule){.cond = 4, .next_state = AI_RECON};
+    ai_view v = {.has_enemy = 1};
+    ai_step(&sim.ai, m, &v, 0.05f, 9);
+    assert(m->rule_fired && !m->entered && m->counter && m->state == AI_TARGET);
+}
+
+static void sweep_resume(void)
+{
+    setup();
+    ai_mind *m = minds;
+    ai_view v = {.dos_clock = 200, .twist_limit = 90};
+    m->state = AI_FOLLOW;
+    ai_set_class(m, 1, 55);
+    ai_step(&sim.ai, m, &v, 0.05f, 9);
+    assert(m->twist_demand == -5);
+    /* Return from a period without navigation updates. */
+    v.dos_clock += 80;
+    ai_step(&sim.ai, m, &v, 0.05f, 9);
+    assert(m->twist_demand == -10);
+    m->sweep_dir = 1;
+    ai_dos_attack_exit(m, NULL);
+    v.dos_clock += 9;
+    ai_step(&sim.ai, m, &v, 0.05f, 9);
+    assert(m->twist_demand == -5);
+    v.twist_limit = 0;
+    v.dos_clock++;
+    ai_step(&sim.ai, m, &v, 0.05f, 1);
+    assert(m->twist_demand == 0);
+}
+
+int main(void)
+{
+    objective_targets();
+    sighting();
+    dispatch();
+    orders();
+    star_commands();
+    transitions();
+    saved_references();
+    recon_rules();
+    idle_reference();
+    resume_rules();
+    objective_captions();
+    approach_first_tick();
+    turning_jets();
+    sweep_resume();
+    unsupported_transition();
+    puts("DOS AI checks passed");
+    return 0;
+}

@@ -429,6 +429,7 @@ static int       g_pl_contact_hold;    /* 1/30 s moves left in contact mode with
 static float     g_jet_vx, g_jet_vz;   /* cm/s: the velocity beyond the walking one (g_pl_speed along the heading) - the
                                         * engine keeps one velocity vector (+0xf4 / +0xfc); the port splits it in two */
 static int       g_pl_free;            /* airborne or jetting with fuel: no walking servo on the velocity (0x10019310) */
+static int       g_dos_jet_held;       /* 0x27bd0 sets this even on an empty tank. */
 static int       g_pl_jet_fire;        /* the jets fire this frame with fuel left after the burn (0x1001a180): the walk keys hold */
 static int       g_pl_anim_held;       /* the walk keys held this frame (anim_player_hold; state dump "aheld") */
 static float     g_pl_free_h = 1e9f;   /* the heading at the last free frame (1e9: none) */
@@ -982,9 +983,15 @@ static int ti_tip_load(const char *mission)
     if (w != 32 || h != 32) return -1;
     while (n < sizeof img && i < len) {   /* PCX run-length: a byte >= 0xc0 repeats the next (b & 0x3f) times */
         uint8_t b = buf[i++];
-        if (b >= 0xc0) { int c = b & 0x3f; uint8_t v2 = i < len ? buf[i++] : 0; while (c-- > 0 && n < sizeof img) img[n++] = v2; }
+        if (b >= 0xc0) {
+            if (i == len) return -1;
+            int c = b & 0x3f;
+            uint8_t v2 = buf[i++];
+            while (c-- > 0 && n < sizeof img) img[n++] = v2;
+        }
         else img[n++] = b;
     }
+    if (n != sizeof img) return -1;   /* A partial particle leaves the rest of the smoke texture undefined. */
     memcpy(pal, g_scene.palette, sizeof pal);
     {   /* the mission's palette: the Titanium archive's (0x10286d40) */
         prj_record rec;
@@ -1288,7 +1295,8 @@ static void dos_player_gait_sound(void)
     player_gait_sound(player_gait_request(g_thr_srv, g_reverse, &gait), g_dos_gait_pos);
     if (g_sim.player_unit.destroyed) return;
     const int stride = g_pl_ap.key >= 0 && g_pl_ap.key < g_pl_anim.key_count && (g_pl_anim.key_flags[g_pl_ap.key] & 0x10);
-    g_dos_masc_drive = g_masc && stride && !g_pl_jet_fire;
+    /* 0x27f0e skips MASC for a held jet input even when the tank ran dry. */
+    g_dos_masc_drive = g_masc && stride && !g_dos_jet_held;
 
     /* DOS 0x27f35 uses the mission clock and the shared random table. An
      * invulnerable or powered-down player still consumes the scheduled draw. */
@@ -1301,11 +1309,7 @@ static void dos_player_gait_sound(void)
             g_dos_masc_drive = 0;
             if (g_sfx) sfx_play(g_sfx, 0xc9, 0x64, 0.0f);
             hud_message_v("MASC malfunction.", 0);
-            if (!unit->no_heat) {
-                const float add = unit->heat * 0.25f;
-                unit->heat += add;
-                unit->heat_mark += add;
-            }
+            combat_dos_masc_heat(unit);
         }
     }
     /* DOS 0x2830f requests the motor sample each controller update.
@@ -2552,7 +2556,9 @@ static void dos_jolt_seed_contact(const glr_view *view, const mech3d *model)
 /* 0x3fc00 and 0x49b80. Translation is in whole centimetres, pitch is 16.16. */
 static void dos_jolt_step(int32_t now, float off[4])
 {
-    static const int duration[3] = {36, 90, 36};
+    /* 0x3ff40 stores half a second as 91 ticks. 0x3fd90 converts
+     * back to seconds before servo setup, which truncates to 90. */
+    static const int duration[3] = {36, 91, 36}, tau[3] = {36, 90, 36};
     if (g_dos_jolt.phase == 3) g_dos_jolt.active = 0;
     if (!g_dos_jolt.active) {
         memset(off, 0, 4 * sizeof *off);
@@ -2571,10 +2577,10 @@ static void dos_jolt_step(int32_t now, float off[4])
             step = 0;
         }
     }
-    if (step > duration[phase]) step = duration[phase];
+    if (step > tau[phase]) step = tau[phase];
     for (int axis = 0; axis < 4; axis++) {
         int32_t change = g_dos_jolt.key[phase][axis] - g_dos_jolt.value[axis];
-        g_dos_jolt.value[axis] += change * step / duration[phase];
+        g_dos_jolt.value[axis] += change * step / tau[phase];
         off[axis] = (float)g_dos_jolt.value[axis];
     }
     off[3] /= 65536.0f;
@@ -8121,7 +8127,7 @@ static int load(glr *r, SDL_Window *win, prj_archive *ma, prj_archive *ta, int a
             g_dos_nearest_inspect = -1;
             g_dos_autopilot_request = 0;
             g_dos_heading_request = g_dos_override_request = g_last_override = 0;
-            g_throttle = 0; g_reverse = 0; g_pl_speed = 0; g_jet_vx = g_jet_vz = 0; g_pl_free = 0; g_pl_jet_fire = 0; g_pl_anim_held = 0; g_pl_free_h = 1e9f; g_pl_frac[0] = g_pl_frac[1] = 0; g_pl_wall_normal[0] = g_pl_wall_normal[1] = 0; g_pl_across = 0; g_pl_contact = -2; g_pl_contact_acc = 0; g_pl_contact_hold = 0; g_thr_srv = 0; g_spd_srv = 0; g_pl_reset_legs = 1; g_drive_slow = 0; g_pl_t = 0; g_pl_ap_ok = 0; g_pitch = 0; g_pl.twist = 0; g_masc = 0; g_dos_masc_drive = 0; g_twist_dem = g_pitch_dem = 0; g_tgt_any = 0;
+            g_throttle = 0; g_reverse = 0; g_pl_speed = 0; g_jet_vx = g_jet_vz = 0; g_pl_free = 0; g_pl_jet_fire = g_dos_jet_held = 0; g_pl_anim_held = 0; g_pl_free_h = 1e9f; g_pl_frac[0] = g_pl_frac[1] = 0; g_pl_wall_normal[0] = g_pl_wall_normal[1] = 0; g_pl_across = 0; g_pl_contact = -2; g_pl_contact_acc = 0; g_pl_contact_hold = 0; g_thr_srv = 0; g_spd_srv = 0; g_pl_reset_legs = 1; g_drive_slow = 0; g_pl_t = 0; g_pl_ap_ok = 0; g_pitch = 0; g_pl.twist = 0; g_masc = 0; g_dos_masc_drive = 0; g_twist_dem = g_pitch_dem = 0; g_tgt_any = 0;
             g_dos_masc_request = g_dos_masc_display = g_dos_group_fire_request = 0;
             g_dos_jettison_request = 0;
             g_dos_jettison_slot = -1;
@@ -8623,6 +8629,7 @@ static int switch_look(glr *r, glr_view *v, prj_archive *ma, prj_archive **ta, i
     return 0;
 }
 
+#ifndef MW2_RELEASE
 /* ---- TEST ONLY (tools/sweep_walk.py): MW2_WALK_TRACE - why the player's step was refused, and what it stands on ---- */
 static float (*g_wt_box)[6];   /* per world part: world AABB min x,y,z, max x,y,z */
 static void wt_boxes(void)
@@ -8691,6 +8698,7 @@ static void wt_on(float x, float z, float y)   /* the type 0 box tops / type 5 p
     }
 }
 /* ---- end TEST ONLY ---- */
+#endif
 
 /* the player's vertical move this frame in the move test (engine 0x10019310 -> 0x1000b5e0: one 3D segment, as the AI's in
  * msim.c): the frame's (v + a t / 2) t (combat_jets_dy, set before pl_locomote), the part used by the moves so far, and
@@ -8745,7 +8753,9 @@ static int pl_move(float dt, float top)
     const float throttle = fabsf(g_dos_shutdown_pending_move ? g_dos_shutdown_throttle : g_throttle_eff);
     msim_drive_step(&g_thr_srv, &g_spd_srv, &g_pl_speed, throttle, g_pl_ap.cur == 2 ? -0.5f : 1.0f, top,
                     !(g_sim_ok && ((g_sim.player_unit.shutdown && !g_dos_shutdown_pending_move) ||
-                                   g_sim.player_unit.immobile || g_sim.player_unit.intact_out)),
+                                   /* 0x27b54 adds turn throttle even after leg loss zeroes gain.
+                                    * Only power-down at 0x280a1 clears drive outright. */
+                                   (!msim_dos_int && g_sim.player_unit.immobile) || g_sim.player_unit.intact_out)),
                     g_drive_slow, g_dos_masc_drive,
                     msim_dos_int ? (float)g_pl_motion_ticks : dt * 182.0f);
     if (msim_dos_int && g_sim.player_unit.intact_out) g_thr_srv = 0;
@@ -8933,7 +8943,9 @@ static int pl_move(float dt, float top)
                                             : sqrtf(g_pl_speed * g_pl_speed + across * across) / 182.0f;   /* |the attempted velocity|, cm/tick */
             float x0 = (float)g_pl.origin[0] + (touched ? g_pl_frac[0] : fx), z0 = (float)g_pl.origin[2] + (touched ? g_pl_frac[1] : fz), bx = nx, bz = nz;
             int imp;
+#ifndef MW2_RELEASE
             if (mw2_development_env("MW2_WALK_TRACE")) { static int32_t wtl = -1000; if (g_sim.now - wtl >= 500) { wtl = g_sim.now; wt_block((float)g_pl.origin[0], (float)g_pl.origin[2], nx, nz); } }   /* TEST ONLY */
+#endif
             {
                 /* the attempted velocity is the frame's END velocity: 0x10019310 adds the acceleration before the move
                  * (param_1[0x40..0x42] = v + a t), whose |v| and reflection the impact takes - vy + a t = 2 dy / t - vy */
@@ -9557,6 +9569,7 @@ static const bool *test_ks(void)
     }
     return ks;
 }
+#ifndef MW2_RELEASE
 /* "t:a:b:c,..." entries whose time has come, once each (up to 32 per variable): calls fn with the numbers after t */
 static void test_timed(const char *var, int *done, void (*fn)(const char *rest))
 {
@@ -9946,6 +9959,7 @@ static void test_frame(int w, int h)
         }
     }
 }
+#endif
 /* ---- end TEST ONLY ---- */
 
 /* port (not an original behaviour - the DOS game had the whole keyboard): the system's keyboard shortcuts while a
@@ -10366,8 +10380,10 @@ static void classic_flight_cleanup(void)
 #endif
     memset(g_drop_texs, 0, sizeof g_drop_texs);
     memset(g_lr_fbo, 0, sizeof g_lr_fbo);
+#ifndef MW2_RELEASE
     free(g_wt_box);
     g_wt_box = NULL;
+#endif
     g_pit_for = -1;
     g_pit_n = 0;
 }
@@ -10584,6 +10600,9 @@ int main(int argc, char **argv)
     SDL_StopTextInput(win);
     if (mw2_development_env("MW2_STATE_DUMP")) printf("TEXTINPUT active=%d\n", (int)SDL_TextInputActive(win));   /* TEST hook */
     SDL_GetWindowSizeInPixels(win, &g_win_cols, &g_win_lines);
+    /* The first camera and collision pass precedes the draw loop's size query. */
+    w = g_win_cols;
+    h = g_win_lines;
     glr_default_view(&v);
     g_view = &v;
     if (rec[0] == '@') { g_world = 1; rec = MECHS[0]; SDL_SetWindowRelativeMouseMode(win, true); }
@@ -10822,7 +10841,9 @@ int main(int argc, char **argv)
             }
             drop_screen_free();
         }
+#ifndef MW2_RELEASE
         sfx_log_time = g_sim_ok && g_world ? g_sim.now / 1000.0 : -1;   /* TEST ONLY (MW2_SFX_LOG) */
+#endif
         if (!msim_dos_int) vq_drain();   /* the 3D voice queue (0x100313d0) */
         if (g_sim_ok && g_world && g_sfx) {   /* missile lock tones: MECBYHLX as a guided weapon starts acquiring (0x40),
                                                * MECXLOCK when it locks (0x80) - by their names */
@@ -10992,7 +11013,8 @@ int main(int argc, char **argv)
                     else if (act < 0 && g_cc_page == 1) { if (msim_set_formation(&g_sim, -act - 1) == 0) g_cc_page = 0; }
                     else if (act < 0) {
                         const int order = CC_ORDER[-act - 1];
-                        const int target = order == MSIM_CMD_ATTACK && g_tgt_thing >= 0 ? MSIM_TGT_THING(g_tgt_thing) : g_tgt_sel;
+                        const int accepts_thing = order == MSIM_CMD_ATTACK || (msim_dos_int && order == MSIM_CMD_DEFEND);
+                        const int target = accepts_thing && g_tgt_thing >= 0 ? MSIM_TGT_THING(g_tgt_thing) : g_tgt_sel;
                         msim_command(&g_sim, g_cc_page - 2, order, target);
                         g_cc_page = g_cc_from_root ? 0 : -1;
                     }
@@ -11779,7 +11801,9 @@ int main(int argc, char **argv)
                     g_sim.player_unit.y - g_sim.player_unit.ground > g_sim.player_centre_h;
                 int dos_nav_stop = msim_dos_int && dos_ticks > 0 && g_dos_nav_stop;
                 if (dos_nav_stop) g_dos_nav_stop = 0;
-                int dos_steer_jets = 0;
+                /* DOS 0x27be8 subtracts whole simulation ticks before the turn,
+                 * gait and MASC checks. The movement pass uses the old tank. */
+                int dos_steer_jets = 0, jet_after_burn = 0;
                 float dos_turn_command = 0.0f;
                 kmh = fabsf(g_spd_srv) * 0.036f;   /* c[0xb] x 6.516 (0x1001a180) */
                 /* engine turn = input/1024 (0x10247438) x 90 (0x10247428) x cos(min(80, km/h)) (0x1001a180); input = the legs_pan_delta
@@ -11789,9 +11813,16 @@ int main(int argc, char **argv)
                                    * x 2 (0x102473d4) with no speed term while the tank holds fuel after this frame's burn,
                                    * else 0 - an empty tank with the jets held does not turn (0x1001a180: bVar3 -> local_2c) */
                     const combat_unit *pu = &g_sim.player_unit;
-                    if (jet && pu->jets > 0 && !pu->no_jump && !pu->destroyed && pu->jet_fuel >= 0) {
+                    if (msim_dos_int) {
+                        const int state = combat_dos_jet_state(pu, jet, dos_ticks);
+                        dos_steer_jets = state != JETS_OFF;
+                        jet_after_burn = state == JETS_FIRING;
+                    } else if (jet && !pu->destroyed && pu->jets > 0 && !pu->no_jump && pu->jet_fuel >= 0) {
                         dos_steer_jets = 1;
-                        turn = combat_jets_firing(pu, jet, dt) ? 180.0f : 0.0f;
+                        jet_after_burn = combat_jets_firing(pu, jet, dt);
+                    }
+                    if (dos_steer_jets) {
+                        turn = jet_after_burn ? 180.0f : 0.0f;
                     } else if (pu->immobile) turn = 0.0f;   /* a leg gone: the legs no longer turn, only the torso twists
                                                           * (user report against the original: a one-legged mech could
                                                           * not come about, so you circle behind it; msim the same) */
@@ -11940,7 +11971,7 @@ int main(int argc, char **argv)
                     }
                     if (legs_keys.val != 0.0f) g_pl_legs_turn = 1;
                 }
-                if (g_feet_to_torso && g_sim_ok && g_sim.player_unit.immobile) g_feet_to_torso = 0;   /* (a leg gone: as the turn above) */
+                if (!msim_dos_int && g_feet_to_torso && g_sim_ok && g_sim.player_unit.immobile) g_feet_to_torso = 0;   /* (a leg gone: as the turn above) */
                 if (g_feet_to_torso && !msim_dos_int) {
                     float step = 55.0f * dt, d = g_pl.twist;
                     if (fabsf(d) <= step) { g_pl.heading += d; g_pl.twist = 0; g_feet_to_torso = 0; }
@@ -11949,8 +11980,8 @@ int main(int argc, char **argv)
                 /* speed follows the throttle (reverse at half speed) */
                 {   /* engine 0x1001a180: no throttle but turning -> 12.5% of full (the legs step round) */
                     int turning = legs_key_held;
-                    /* DOS 0x27b45 reads the turn input, including autopilot. */
-                    if (msim_dos_int && (dos_turn_command != 0.0f || (live_legs && legs_axis != 0.0f))) turning = 1;
+                    /* 0x27b45 and 0x27b4b also apply creep during feet-to-torso alignment. */
+                    if (msim_dos_int && (g_feet_to_torso || dos_turn_command != 0.0f || (live_legs && legs_axis != 0.0f))) turning = 1;
                     g_throttle_eff = g_throttle;
                     if (msim_dos_int) {
                         /* 0x27b1c scales the pilot input by actuator condition.
@@ -11982,28 +12013,31 @@ int main(int argc, char **argv)
                     g_pl.heading = heading_before;
                     const int leg_updates = live_legs ? input_ticks : 1;
                     const int leg_ticks = live_legs ? 1 : dos_ticks;
-                    dos_turn_input = live_legs && previous_demand != 0.0f;
+                    if (g_pl_reset_legs) g_feet_to_torso = 0;
+                    /* 0x26d92 reads raw leg input, before servo demand, damage
+                     * and the feet-to-torso override at 0x27e7e. */
+                    dos_turn_input = (live_legs ? legs_keys.val : dos_turn_command) != 0.0f;
                     for (int update = 0; update < leg_updates; update++) {
                         float command = dos_turn_command;
                         if (live_legs) command = legs_keys.val * 1024.0f;
-                        float dem = 0.0f;
-                        if (!g_sim_ok || !g_sim.player_unit.immobile) {
-                            if (dos_steer_jets) dem = (int32_t)(command * 64.0f) * turn / 65536.0f;
-                            else dem = msim_leg_demand(command, g_spd_srv, 1, gain,
-                                                       dos_steer_airborne, g_autopilot, previous_demand);
-                        }
+                        /* Leg loss clears gain (0x2583f). Only a stationary turn tests
+                         * gain at 0x27cfe. Jet turns, coasting and alignment still work. */
+                        float dem;
+                        if (dos_steer_jets) dem = (int32_t)(command * 64.0f) * turn / 65536.0f;
+                        else dem = msim_leg_demand(command, g_spd_srv, 1, gain,
+                                                   dos_steer_airborne, g_autopilot, previous_demand);
                         /* 0x24e14 releases the last nav after movement. The
                          * already queued steering and turn throttle apply once. */
                         if (dos_nav_stop && command == 0.0f && !g_sim.player_unit.immobile) dem = previous_demand;
-                        if (g_feet_to_torso && !offline) {
-                            if (fabsf(g_pl.twist) >= 1.0f) dem = g_pl.twist > 0 ? 55.0f : -55.0f;
-                            else { dem = 0; leg_srv = 0; g_pl.twist = 0; g_feet_to_torso = 0; }
+                        if (g_feet_to_torso && !offline && !g_pl_reset_legs) {
+                            g_feet_to_torso = msim_dos_align_feet(&g_pl.heading, &g_pl.twist, &leg_srv, &previous_demand, leg_ticks);
+                            g_twist_srv = g_twist_dem = g_pl.twist;
+                            continue;   /* live_legs is false during alignment. */
                         }
                         if (offline || g_pl_reset_legs) { dem = 0; if (g_pl_reset_legs) leg_srv = 0; g_pl_reset_legs = 0; }
                         previous_demand = dem;
-                        dos_turn_input |= dem != 0.0f;
-                        float step = msim_dos_leg_step(&leg_srv, dem, &g_pl.heading, leg_ticks);
-                        if (g_feet_to_torso && !offline) g_pl.twist -= step;
+                        dos_turn_input |= command != 0.0f;
+                        msim_dos_leg_step(&leg_srv, dem, &g_pl.heading, leg_ticks);
                         if (live_legs) {
                             float sampled = legs_axis;
                             if (!legs_key_held && g_im_ok && g_im_dev.joy && update + 1 < leg_updates)
@@ -12043,7 +12077,8 @@ int main(int argc, char **argv)
                     /* engine 0x10019310 (DOS 0x26990): the velocity approaches heading x c[0xb] only on the ground with the
                      * jets not firing (input +0x1d and fuel c[0x30] > 0); airborne or jetting it is left alone - momentum,
                      * whatever the throttle - except for the directional jets' thrust and drag (the jets block below) */
-                    g_pl_jet_fire = g_sim_ok && combat_jets_firing(&g_sim.player_unit, jet, dt);
+                    g_dos_jet_held = dos_steer_jets;
+                    g_pl_jet_fire = jet_after_burn;
                     float ground_gap = g_sim.player_unit.y - g_sim.player_unit.ground;
                     int airborne = ground_gap > (msim_dos_int ? 0.0f : 1.0f);
                     const int against_wall = g_pl_wall_normal[0] != 0.0f || g_pl_wall_normal[1] != 0.0f;
@@ -12366,17 +12401,23 @@ int main(int argc, char **argv)
                      * at the mech (0x10032bf0, positional), and for the player the camera jolt 0x1001c120(0, -vy, 0); a
                      * destroyed mech lands as a wreck (0x1000c4d0) without either. The port had sounded 0xf0 (that is the
                      * object-landing branch, 0x10019c1d) */
-                    if (g_sim.player_unit.landed_vy < -5.384f && player_moves) {
+                    const int landing_sound = combat_landing_sound(g_sim.player_unit.landed_vy);
+                    if (landing_sound && player_moves) {
                         /* the call passes DAT_1024e678 (set in camera mode 0, 0x1002e673) as 0x10032ad0's halving flag: half
                          * volume in the cockpit view; at the feet (+0xcc below the origin) ~10 m from the eye -> 0x10032f60
                          * 100. DOSBox WHITSCN1 / PLUMSCN1 drops: MECMTNHD 0.49 / 0.50x the start's MECTURX2 (which passes
                          * the flag inverted: full in the cockpit) */
-                        if (g_sfx || msim_dos_int) { float p3[3]; snd_player_pos(p3); snd_at(g_sim.player_unit.landed_vy >= -16.154f ? 0xe6 : 0xe5, p3, 0, snd_cockpit()); }   /* 0x1001c115: the mech minus the camera */
                         if (msim_dos_int) {
+                            /* 0x28c21 still sees the old object centre, saved before pl_locomote. */
+                            const float feet[3] = {g_dos_gait_pos[0], g_dos_gait_pos[1] - g_sim.player_centre_h, g_dos_gait_pos[2]};
+                            snd_at(landing_sound, feet, 0, snd_cockpit());
                             const int32_t direction[3] = {0, 65536, 0};
                             /* Movement starts the jolt before DOS counts the landing frame. */
                             dos_jolt_start(direction, g_sim.now + frame_ms, dos_ticks);
-                        } else jolt_start(0.0f, -g_sim.player_unit.landed_vy, 0.0f, g_sim.now);
+                        } else {
+                            if (g_sfx) { float p3[3]; snd_player_pos(p3); snd_at(landing_sound, p3, 0, snd_cockpit()); }
+                            jolt_start(0.0f, -g_sim.player_unit.landed_vy, 0.0f, g_sim.now);
+                        }
                     }
                     {   /* the nav's visited flag 0x20 (RRNP on the radar, the autopilot skips it, the objectives' "visited"
                          * test 0x10009ab0) is set in three places only, each with MECNAVPT 0xe7 when new: the autopilot's
@@ -12409,6 +12450,7 @@ int main(int argc, char **argv)
                 }
                 g_pl.origin[1] = (int32_t)g_sim.player_unit.y;
                 if (mw2_development_env("MW2_TEST_PASSIVE")) { g_sim.player_unit.invulnerable = 1; g_sim.player_unit.no_heat = 1; }   /* TEST ONLY: no damage, no heat */
+#ifndef MW2_RELEASE
                 if (mw2_development_env("MW2_WALK_TRACE")) {   /* TEST ONLY (tools/sweep_walk.py): navs once, then the walk every 0.5 s */
                     static int32_t wtl = -1000; static int hdr;
                     if (!hdr++) { int q; fprintf(stderr, "walkstart %.0f %.0f %.0f heading %.1f\n", (float)g_pl.origin[0], g_sim.player_unit.y, (float)g_pl.origin[2], g_pl.heading);
@@ -12425,6 +12467,7 @@ int main(int argc, char **argv)
                         fputc('\n', stderr);
                     }
                 }
+#endif
                 g_sim.player[0] = (float)g_pl.origin[0]; g_sim.player[1] = 0; g_sim.player[2] = (float)g_pl.origin[2];
                 g_sim.player_facing = g_pl.heading;
                 g_pl_target = msim_aim_target(&g_sim, g_pl.heading + g_pl.twist, 15.0f, &d);
@@ -12557,7 +12600,8 @@ int main(int argc, char **argv)
                     g_pl_t = g_pl_ap.t;
                     g_pl.pitch = g_sim.pl_mech.pitch;
                     player_anim_trace();
-                    if (g_sim.dos_player_anim_event & ANIM_EV_SLOW) g_drive_slow = 1;
+                    /* 0x27f0e tests the held input before the current walk key. */
+                    if (!g_dos_jet_held && g_pl_ap.dos_drive_slow) g_drive_slow = 1;
                 }
                 if (dos_pose_updated || g_camode == 1) {
                     /* Render the mech and its orbit anchor from the same
@@ -12714,10 +12758,14 @@ int main(int argc, char **argv)
                                (int32_t)lrintf(g_snd_yaw * 65536.0f));
                 if (!controls_paused && frame_ms > 0) {
                     /* 0x15dcb reserves new speech after the current audio feed. */
+#ifndef MW2_RELEASE
                     const double previous_log_time = sfx_log_time;
                     sfx_log_time = g_sim.now / 1000.0;
+#endif
                     vq_drain();
+#ifndef MW2_RELEASE
                     sfx_log_time = previous_log_time;
+#endif
                 }
             }
             if (msim_dos_int && g_pl_ok && g_pilot && VIEW_IN_COCKPIT && !g_satmap &&
@@ -13361,7 +13409,9 @@ int main(int argc, char **argv)
             }
         }
         if (g_sim_ok && g_world && g_sim.over && exit_fade_level() >= 1.0f) {
+#ifndef MW2_RELEASE
             test_dump("over");   /* TEST hook */
+#endif
             write_results();
             running = 0;
             if (g_mm_flee) exit_code = 42;   /* Flee, after its self-destruct: the shell leaves too */
@@ -13812,6 +13862,7 @@ int main(int argc, char **argv)
                 g_actors[g_tgt_sel].mech.origin[0], g_actors[g_tgt_sel].mech.origin[2], g_actors[g_tgt_sel].mech.heading, tu->loc_gone[7], tu->immobile, tu->destroyed); }
         }
         if (mw2_development_env("MW2_TEST_MSG")) { static int sent; if (!sent++) hud_message_v(mw2_development_env("MW2_TEST_MSG"), 0); }   /* tests */
+#ifndef MW2_RELEASE
         if (mw2_development_env("MW2_TEST_AMMO") && g_sim_ok && g_sim.now >= (int32_t)(atof(mw2_development_env("MW2_TEST_AMMO")) * 1000.0)) {
             /* tests: "secs" an ammunition bin of the player explodes; "secs:ai" one of the nearest armed enemy with ammo */
             static int done;
@@ -13833,6 +13884,7 @@ int main(int argc, char **argv)
                        tu ? tu->ammo_blown : -1, tu ? tu->destroyed : -1, tu ? tu->ejected : -1, tu ? tu->intact_out : -1);
             }
         }
+#endif
         v.wire = g_world && HUD_VIEW && g_vision == 2;
         v.notex_world = g_notex_world; v.notex_actors = g_notex_actors;
         v.far_cull = g_world ? scene_far_clip() : 0.0f;
@@ -15373,6 +15425,7 @@ int main(int argc, char **argv)
                 rb_target(0);
             }
         }
+#ifndef MW2_RELEASE
         test_frame(w, h);   /* TEST hook (tests/sequences) */
         if (g_auto_on && (g_world || mw2_development_env("MW2_TEST_VIEWER")) && (g_auto_elapsed += g_auto_dt) >= g_auto_secs) {
             test_dump("final");   /* TEST hook */
@@ -15397,6 +15450,7 @@ int main(int argc, char **argv)
                    combat_health(&g_sim.player_unit), g_sim.player_unit.destroyed ? "destroyed" : "alive");
             running = 0;
         }
+#endif
         perf_mark(2);
         rb_present();
         g_frame_no++;

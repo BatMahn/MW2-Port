@@ -5310,7 +5310,7 @@ static void pointer_now(SDL_Renderer *rd, int *x, int *y)
  * stay, -3 to quit. Port: the grey arrows move too (in DOS they read as 0xe0 and do nothing). */
 static int global_menu(SDL_Renderer *rd, SDL_Texture *tx, int headless, int px, int py)
 {
-    static const char *ITEM[6] = {"NEW ALLEGIANCE", "COMBAT VARIABLES", "COCKPIT CONTROLS", "HALL OF HONOR", "THE KESHIK", "FLEE TO " PORTCFG_OS_UPPER};   /* the DOS shell's FLEE TO DOS: the system it runs on */
+    static const char *ITEM[6] = {"NEW ALLEGIANCE", "COMBAT VARIABLES", "COCKPIT CONTROLS", "HALL OF HONOR", "THE KESHIK", ("FLEE TO " PORTCFG_OS_UPPER)};   /* the DOS shell's FLEE TO DOS: the system it runs on */
     static uint8_t saved[W * H * 3];
     static text_item tsaved[256];
     const char *script = headless ? mw2_development_env("MW2_SHELL_MENU_EVENTS") : NULL;
@@ -6278,8 +6278,11 @@ static int run_debrief(SDL_Renderer *rd, SDL_Texture *tx, int headless, int fram
         static const char *DN[3] = {"EASY", "MEDIUM", "HARD"};
         static const double DM[3] = {0.8, 1.0, 1.3};
         int d = dif[5] <= 2 ? dif[5] : 1;
-        /* DOS 0x22691 adds the difficulty adjustment after truncating it toward zero. */
-        final = total + (int)(total * DM[d] - total);
+        /* 0x22691 rounds the product at 53 bits (0x59d11), then 0x4a992
+         * truncates the adjustment toward zero. A fused multiply-subtract
+         * on ARM can turn Easy's -1025 into -1024 for a score of 5125. */
+        const int adjustment = d == 0 ? -(total / 5) : d == 2 ? (int)((int64_t)total * 3 / 10) : 0;
+        final = total + adjustment;
         LINE("Mission Honor:", "%d", total);
         LINE("Difficulty Multiplier:", "(%s = %.1f) %d", DN[d], DM[d], final);
     }

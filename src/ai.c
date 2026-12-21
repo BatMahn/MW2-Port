@@ -78,6 +78,7 @@ void ai_init(ai_mind *m, int order_prog)
     m->man = m->prev_man = m->forced_man = -1;
     m->flank_slot = -1;
     m->dos_saved_pt = -1;
+    m->dos_saved.unit = -2;
     m->tgt = m->event_who = m->post_who = -2;
     m->dos_warning_unit = -2;
 }
@@ -158,6 +159,9 @@ static int ref_get(const ai_mind *m, const ai_view *v, int ref, float *d, float 
         *d = v->leader_dist;
         return 1;
     case 0x40:
+        /* Idle entry clears the target (0x23c34). 0x23100 excludes
+         * reference zero even when an enemy is close to a recon leader. */
+        if (ai_dos_int && m->state == AI_IDLE && !m->target) return 0;
         /* DOS 0x2164f reads the current target. An attacker can interrupt
          * a nav order while its waypoint is still saved for the return. */
         if (m->to_navref && (!ai_dos_int || m->state == AI_GODIRECT)) {
@@ -184,17 +188,18 @@ static int ref_get(const ai_mind *m, const ai_view *v, int ref, float *d, float 
 static int condition(const ai_mind *m, const ai_rule *r, const ai_view *v)
 {
     float d = 0, rad = 10000.0f, R;
+    const float unlimited = ai_dos_int ? 100000000.0f : 1e12f;   /* 0x21fb4 */
     int en = 0, ok = 1;
     if (r->cond >= 1 && r->cond <= 3) ok = ref_get(m, v, r->cond_ref, &d, &rad, &en);
     switch (r->cond) {
     case 1:   /* nearest within R (0x10012b40): -3 unlimited, else metres (a negative code never passes) */
-        R = r->range == -3 ? 1e12f : (float)r->range * 100.0f;
+        R = r->range == -3 ? unlimited : (float)r->range * 100.0f;
         return ok && ((en && v->provoked) || d < R);
     case 2:   /* farthest beyond R (0x10012bf0): -4 / -2 stored ranges, 0 the reference's radius, -3 = 0 */
         R = r->range == -4 ? v->range_c : r->range == -2 ? v->range_b : r->range == 0 ? rad : r->range == -3 ? 0.0f : (float)r->range * 100.0f;
         return ok && d > R;
     case 3:   /* within (0x10012a80): range 0 = the reference's radius, else as condition 1 */
-        R = r->range == 0 ? rad : r->range == -3 ? 1e12f : (float)r->range * 100.0f;
+        R = r->range == 0 ? rad : r->range == -3 ? unlimited : (float)r->range * 100.0f;
         if (ai_dos_int && r->range == 0) {
             /* 0x21e29 converts the radius to signed 16-bit metres before 0x21f90. */
             const int metres = (int16_t)((int)rad / 100);
@@ -207,35 +212,70 @@ static int condition(const ai_mind *m, const ai_rule *r, const ai_view *v)
     case 7:   /* 0x10012fd0: none while commanded (+0x152 & 3); -2 / -1 stored ranges, 0 the radius; the pick
                * (0x10012de0, msim.c) counts only if the nearest enemy is in range (0x10012b40) */
         if (v->commanded || m->fled) return 0;
-        R = r->range == -2 ? v->range_b : r->range == -1 ? v->range_a : r->range == 0 ? 10000.0f : r->range == -3 ? 1e12f : (float)r->range * 100.0f;
+        R = r->range == -2 ? v->range_b : r->range == -1 ? v->range_a : r->range == 0 ? 10000.0f : r->range == -3 ? unlimited : (float)r->range * 100.0f;
         if (ai_dos_int && (r->range == -1 || r->range == -2)) {
             /* 0x22420 converts the GPS range to metres and 0x2242f
              * sign-extends its low word. For example, 0xffff becomes -1 m. */
-            int metres = (int)R / 100;
-            if (metres >= 0x8000) metres -= 0x10000;
-            R = metres == -3 ? 1e12f : (float)metres * 100.0f;
+            const int metres = (int16_t)((int)R / 100);
+            R = metres == -3 ? unlimited : (float)metres * 100.0f;
         }
         return v->c7_ok && (v->provoked || v->c7_nearest < R);
     default: return 0;
     }
 }
 
+/* Both 0x22723 and 0x23334 replace the slot on nested interruption.
+ * Resolve a unit before the caller installs the new retaliation focus. */
+void ai_dos_push(ai_mind *m, int assigned)
+{
+    m->prev_state = m->state;
+    m->counter = 1;
+    m->dos_saved.unit = m->target && assigned >= -1 ? assigned : -2;
+    m->dos_saved.target = m->target;
+    m->dos_saved.node = m->node_tgt;
+    m->dos_saved.to_navref = m->to_navref;
+    m->dos_saved.waypoint = m->goal_pt;
+}
+
+/* 0x2277e restores via 0x232c0, including the entry delay at 0x22c56. */
+int ai_dos_pop(ai_mind *m, int clock)
+{
+    if (!m->counter) return 0;
+    m->counter = 0;
+    m->entered = m->dos_popped = 1;
+    m->entered_from = m->state;
+    m->state = m->prev_state;
+    m->target = m->state == AI_TARGET || m->state == AI_ATTACK ||
+                ((m->state == AI_GODIRECT || m->state == AI_FLEE) && m->dos_saved.target);
+    m->tgt = m->dos_saved.unit;
+    m->node_tgt = m->dos_saved.node;
+    m->to_navref = m->dos_saved.to_navref;
+    if (m->to_navref) m->goal_pt = m->dos_saved.waypoint;
+    if (m->state == AI_TARGET) m->dos_next_fire = clock + (int)ai_rand(m, 10) * 18;
+    if (m->state == AI_IDLE) m->throttle = 0;
+    m->rule_fired = 0;
+    return 1;
+}
+
 /* actions (engine table 0x1024bc90): non-zero = commit */
-static int action(ai_mind *m, const ai_rule *r)
+static int action(ai_mind *m, const ai_rule *r, int clock)
 {
     switch (r->action) {
     case 0: return 1;
     case 1: m->counter = 0; return 1;
-    case 2: m->prev_state = m->state; m->counter = 1; return 1;   /* 0x100132c0: push (state, target); depth 1 */
+    case 2:
+        if (ai_dos_int) ai_dos_push(m, m->tgt);
+        else { m->prev_state = m->state; m->counter = 1; }
+        return 1;
     case 3:   /* 0x10013320: pop - with nothing pushed the rule commits; else back to the pushed state, no commit */
+        /* 0x22783 returns zero after the pop so movement can resume. */
+        if (ai_dos_int) return !ai_dos_pop(m, clock);
         if (m->counter == 0) return 1;
         m->counter = 0;
         m->entered = 1; m->entered_from = m->state;   /* 0x10013320 -> 0x10013e00(pushed state, pushed target) */
         m->state = m->prev_state;
         m->target = m->state == AI_TARGET || m->state == AI_ATTACK;
-        /* DOS 0x22783 returns zero after the pop. The restored state can
-         * write movement inputs in the same controller visit at 0x215c4. */
-        m->rule_fired = !ai_dos_int;
+        m->rule_fired = 1;
         return 0;
     case 4: m->post_cond = r->cond; return 0;   /* 0x100141e0: post (cond, +0xdc) to the leader - itself if it leads; no state change */
     default: return 0;
@@ -400,7 +440,7 @@ static void patrol_sweep_dos(ai_mind *m, float thr, float ticks, float limit)
 {
     /* 0x28034 and 0x2805a clamp the input that the next sweep increments.
      * A 15-degree torso stays at its stop instead of reversing at 50 degrees. */
-    if (limit > 0.0f && limit < 360.0f) m->torso = fmaxf(-limit, fminf(limit, m->torso));
+    if (limit >= 0.0f && limit < 360.0f) m->torso = fmaxf(-limit, fminf(limit, m->torso));
     float iv = thr != 0.0f ? 32.0f : 64.0f;
     m->sweep_ticks -= ticks;
     if (m->sweep_ticks > iv) m->sweep_ticks = iv;
@@ -661,6 +701,11 @@ void ai_dos_attack_exit(ai_mind *m, int *flank_slots)
 {
     if (m->man >= 0) end_manoeuvre(m, flank_slots);
     else m->prev_man = -1;   /* 0x2cfbe copies the current slot even after a manoeuvre ends. */
+    /* 0x2cfca and 0x2cfeb clear the deadline and direction fields
+     * shared by attack manoeuvres and 0x24710 patrol sweeps. */
+    m->sweep_ticks = 0;
+    m->dos_sweep_clock = 0;
+    m->sweep_dir = -1;
     /* DOS 0x22b0d clears the steering and both aiming inputs on attack exit. */
     m->turn = 0;
     m->twist_demand = m->pitch_demand = 0;
@@ -690,6 +735,11 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R,
              * target to the flee state. 0x2262d steers away from that target. */
             if (ai_dos_int) ai_dos_attack_exit(m, v->flank_slots);
             else m->target = 0;
+            if (ai_dos_int) {
+                m->counter = 0;
+                m->lock_bits = 1;
+                m->dos_scenario_order = 0;
+            }
             m->fled = 1; m->state = AI_FLEE; m->man = -1;
             *R = 1e9f;
             return !ai_dos_int;
@@ -783,8 +833,10 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R,
         float speed = closing(m, d, ticks);
         *R = 5500.0f;
         if (ai_dos_int) {
-            /* 0x2d42f truncates the 16.16 closing factor before comparing against 80 m. */
-            int64_t factor = (int64_t)speed * 4294967296LL / 500000;
+            /* 0x2d434 shifts before sign extension. The low word can
+             * wrap on the first one-tick approach sample from >327.68 m.
+             * Jet thrust at 0x2d889 still compares the full speed. */
+            int64_t factor = (int64_t)(int16_t)(int32_t)speed * 4294967296LL / 500000;
             if (factor < 65536) factor = 65536;
             done = (int64_t)(int)d * 65536 <= factor * 8000;
         } else {
@@ -949,11 +1001,15 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R,
 static int program_allows(const ai_library *lib, const ai_mind *m, int state)
 {
     int s, i;
+    if (ai_dos_int && state == -1) return 0;   /* 0x232c0 */
     for (s = 0; s < 3; s++) {
         const ai_program *g;
         if (m->progs[s] < 0) continue;
         g = &lib->progs[m->progs[s]];
-        for (i = 0; i < g->state_count; i++) if (g->states[i] == state || g->states[i] == -1) return 1;
+        /* 0x2328a compares literal words. The FDEFEND/FDESTROY -1
+         * placeholder does not authorize every transition in DOS. */
+        for (i = 0; i < g->state_count; i++)
+            if (g->states[i] == state || (!ai_dos_int && g->states[i] == -1)) return 1;
     }
     return 0;
 }
@@ -1006,79 +1062,116 @@ void ai_missile_warning(ai_mind *m, const ai_view *v, int shooter_level, int in_
     if (m->forced_man == -1 && v->pilot_level < 4) m->forced_man = 4;
 }
 
+/* 0x21770 collects the current state's rules in program order. 0x21864
+ * compares only condition and reference. An order program can therefore
+ * replace a default range even when its own condition fails this update. */
+enum { AI_RULES_PER_PROGRAM = sizeof ((ai_program *)0)->rules / sizeof (ai_rule) };
+static int collect_rules(const ai_library *lib, const ai_mind *m, const ai_rule **rules)
+{
+    int count = 0;
+    for (int slot = 2; slot >= 0; slot--) {
+        if (m->progs[slot] < 0) continue;
+        const ai_program *g = &lib->progs[m->progs[slot]];
+        for (int i = 0; i < g->state_count; i++) {
+            if (g->states[i] != m->state) continue;
+            for (int k = 0; k < g->rule_count[i]; k++) {
+                int index = g->first_rule[i] + k;
+                if (index < 0 || index >= AI_RULES_PER_PROGRAM) break;
+                const ai_rule *r = &g->rules[index];
+                if (ai_dos_int) {
+                    if (!r->cond) break;
+                    int j;
+                    for (j = 0; j < count; j++)
+                        if (rules[j]->cond == r->cond && rules[j]->cond_ref == r->cond_ref) break;
+                    if (j != count) continue;
+                }
+                if (count == 3 * AI_RULES_PER_PROGRAM) return count;
+                if (r->cond) rules[count++] = r;
+            }
+            if (ai_dos_int) break;
+        }
+    }
+    return count;
+}
+
 void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int dos_ticks)
 {
-    int s, i, k, fired = 0;
+    int fired = 0;
     int was_attacking = m->state == AI_ATTACK;
     float ticks = ai_dos_int ? (float)dos_ticks : dt * 182.0f;
     int return_pt = -1;
+    m->dos_popped = 0;
     m->c7_fired = 0;
     m->entered = 0;
-    /* rules for the current state, order program first (engine collects slot 2, 1, 0); the first rule whose action
-     * commits ends the pass (0x10011d20 returns 1 -> no movement this tick, 0x10011c50) */
-    for (s = 2; s >= 0 && !fired; s--) {
-        const ai_program *g;
-        if (m->progs[s] < 0) continue;
-        g = &lib->progs[m->progs[s]];
-        for (i = 0; i < g->state_count && !fired; i++) {
-            if (g->states[i] != m->state) continue;
-            for (k = 0; k < g->rule_count[i] && !fired; k++) {
-                const ai_rule *r = &g->rules[g->first_rule[i] + k];
-                if (r->cond == 0) continue;
-                if (m->event_cond == r->cond) m->event_cond = 0;           /* posted event: bypass the condition */
-                else if (!condition(m, r, v)) continue;
-                m->rule_fired = 0;
-                if (!action(m, r)) { if (m->rule_fired) fired = 1; continue; }   /* a pop changed the state */
-                fired = 1;
-                m->entered = 1; m->entered_from = m->state;                 /* 0x10013e00: exit + entry, even into the same state */
-                /* The DOS arrival rule keeps a valid saved patrol reference
-                 * (0x21e56). The next attack still uses its return range. */
-                if (!ai_dos_int && r->cond == 3 && m->to_navref) m->nav_ok = 0;
-                if (r->cond == 7) m->c7_fired = 1;                          /* ref2 0x25: the condition's pick */
-                int allowed = program_allows(lib, m, r->next_state);
-                int next = r->next_state;
-                /* DOS 0x2334f: following your own group's leader means idle if you lead it. */
-                if (ai_dos_int && next == AI_FOLLOW && r->ref == 0x2201 && v->is_leader) next = AI_IDLE;
-                if (ai_dos_int && allowed) m->counter = 0;   /* DOS 0x21750 -> 0x232c0: clear the saved slot */
-                if (next != m->state && allowed) {
-                    int from = m->state;
-                    m->state = next;
-                    if (m->state == AI_TARGET || m->state == AI_ATTACK) m->target = 1;
-                    else if (m->state != AI_GODIRECT) m->target = 0;
-                    /* 0x21d80 resolves 0x2100 to the scenario's navigation point. */
-                    if (ai_dos_int && m->state == AI_GODIRECT && r->ref == 0x2100) {
-                        m->target = 0;
-                        m->to_navref = 0;
-                        m->node_tgt = v->dos_return_target;
-                    }
-                    if (m->state == AI_GODIRECT && r->cond_ref == 0x2101 && r->ref == 0x25) {
-                        m->to_navref = 1;
-                        m->target = 0;
-                        if (m->dos_nav) {
-                            /* 0x21750 resolves the reference before the exit
-                             * compacts the table. Entry installs that old slot. */
-                            return_pt = m->dos_saved_pt;
-                            m->dos_return_dist = v->enemy_dist;
-                            m->dos_return_bearing = v->enemy_bearing;
-                        }
-                    }
-                    if (from == AI_TARGET && m->state == AI_GODIRECT) m->target = m->to_navref ? 0 : m->target;
-                    if (m->state == AI_TARGET) {   /* entry 0x10013790 case 2: next fire decision rand(10) x 22 ticks on; leaving
-                                                    * patrol (7) with no nav assigned, a 30 m nav point here (0x1001cab0) */
-                        const unsigned delay = ai_rand(m, 10);
-                        if (ai_dos_int) m->dos_next_fire = v->dos_clock + (int)delay * 18;   /* DOS 0x22c56 */
-                        else m->next_fire = (float)(delay * 22u);
-                        if (!m->dos_nav && from == AI_PATROL && v->unit_led && !m->nav_ok) { m->nav_ok = 1; m->nav_x = v->self_x; m->nav_z = v->self_z; }
-                    }
+    const ai_rule *rules[3 * AI_RULES_PER_PROGRAM];
+    int count = collect_rules(lib, m, rules);
+    for (int i = 0; i < count && !fired; i++) {
+        const ai_rule *r = rules[i];
+        if (m->event_cond == r->cond) m->event_cond = 0;           /* posted event: bypass the condition */
+        else if (!condition(m, r, v)) continue;
+        m->rule_fired = 0;
+        if (!action(m, r, v->dos_clock)) {
+            if (m->rule_fired) fired = 1;
+            /* 0x23396 rebuilds the list. 0x2160c resumes at the
+             * next index even if the restored state is different. */
+            else if (ai_dos_int && r->action == 3) count = collect_rules(lib, m, rules);
+            continue;
+        }
+        fired = 1;
+        int allowed = program_allows(lib, m, r->next_state);
+        /* 0x232c0 checks support before any exit, entry or stack change.
+         * The caller still skips movement after a committed action. */
+        if (ai_dos_int && !allowed) continue;
+        m->entered = 1; m->entered_from = m->state;                 /* 0x10013e00: exit + entry, even into the same state */
+        /* The DOS arrival rule keeps a valid saved patrol reference
+         * (0x21e56). The next attack still uses its return range. */
+        if (!ai_dos_int && r->cond == 3 && m->to_navref) m->nav_ok = 0;
+        if (r->cond == 7) m->c7_fired = 1;                          /* ref2 0x25: the condition's pick */
+        int next = r->next_state;
+        /* DOS 0x2334f: following your own group's leader means idle if you lead it. */
+        if (ai_dos_int && next == AI_FOLLOW && r->ref == 0x2201 && v->is_leader) next = AI_IDLE;
+        if (ai_dos_int && allowed) m->counter = 0;   /* DOS 0x21750 -> 0x232c0: clear the saved slot */
+        if (allowed && (ai_dos_int || next != m->state)) {
+            int from = m->state;
+            m->state = next;
+            if (ai_dos_int && m->state == AI_IDLE && !r->ref) {
+                m->tgt = -2;
+                m->node_tgt = 0;
+            }
+            if (m->state == AI_TARGET || m->state == AI_ATTACK) m->target = 1;
+            else if (m->state != AI_GODIRECT) m->target = 0;
+            /* 0x21d80 resolves 0x2100 to the scenario's navigation point. */
+            if (ai_dos_int && m->state == AI_GODIRECT && r->ref == 0x2100) {
+                m->target = 0;
+                m->to_navref = 0;
+                m->node_tgt = v->dos_return_target;
+            }
+            if (m->state == AI_GODIRECT && r->cond_ref == 0x2101 && r->ref == 0x25) {
+                m->to_navref = 1;
+                m->target = 0;
+                if (m->dos_nav) {
+                    /* 0x21750 resolves the reference before the exit
+                     * compacts the table. Entry installs that old slot. */
+                    return_pt = m->dos_saved_pt;
+                    m->dos_return_dist = v->enemy_dist;
+                    m->dos_return_bearing = v->enemy_bearing;
                 }
+            }
+            if (from == AI_TARGET && m->state == AI_GODIRECT) m->target = m->to_navref ? 0 : m->target;
+            if (m->state == AI_TARGET) {   /* entry 0x10013790 case 2: next fire decision rand(10) x 22 ticks on; leaving
+                                            * patrol (7) with no nav assigned, a 30 m nav point here (0x1001cab0) */
+                const unsigned delay = ai_rand(m, 10);
+                if (ai_dos_int) m->dos_next_fire = v->dos_clock + (int)delay * 18;   /* DOS 0x22c56 */
+                else m->next_fire = (float)(delay * 22u);
+                if (!m->dos_nav && from == AI_PATROL && v->unit_led && !m->nav_ok) { m->nav_ok = 1; m->nav_x = v->self_x; m->nav_z = v->self_z; }
             }
         }
     }
     m->rule_fired = fired;
     if (m->state != AI_GODIRECT) m->to_navref = 0;
-    if (!v->has_enemy && (m->state == AI_TARGET || m->state == AI_ATTACK) && !fired) { m->entered = 1; m->entered_from = m->state; m->state = m->prev_state; m->target = 0; }
+    if (!v->has_enemy && (m->state == AI_TARGET || m->state == AI_ATTACK) && !fired && !(ai_dos_int && m->entered)) { m->entered = 1; m->entered_from = m->state; m->state = m->prev_state; m->target = 0; }
     if (ai_dos_int && m->entered && m->state == AI_IDLE) m->throttle = 0;   /* DOS 0x22d44 clears the input on entry. */
-    if (ai_dos_int && was_attacking && m->state != AI_ATTACK) ai_dos_attack_exit(m, v->flank_slots);
+    if (ai_dos_int && was_attacking && (m->entered || m->state != AI_ATTACK)) ai_dos_attack_exit(m, v->flank_slots);
     if (m->state != AI_ATTACK && m->man >= 0) {
         if (ai_dos_int) end_manoeuvre(m, v->flank_slots);
         else { m->prev_man = m->man; m->man = -1; m->reverse = 0; m->jet_side = 0; }
@@ -1181,7 +1274,12 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
             if (m->state >= AI_FOLLOW && m->state <= AI_GODIRECT && m->cls == 1) {
                 /* The sweep and weapon aim write the same torso input in DOS. */
                 m->torso = m->twist_demand;
-                patrol_sweep_dos(m, m->throttle, ticks, v->twist_limit);
+                /* 0x24740 uses the mission clock. Updates spent on rules
+                 * and targeting still count toward the next sweep. */
+                float elapsed = m->dos_sweep_clock > 0 && v->dos_clock >= m->dos_sweep_clock ?
+                                (float)(v->dos_clock - m->dos_sweep_clock) : ticks;
+                m->dos_sweep_clock = v->dos_clock;
+                patrol_sweep_dos(m, m->throttle, elapsed, v->twist_limit);
             } else m->torso = 0;
         }
         if (engaged) {
@@ -1208,7 +1306,12 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
                 else m->next_fire = (float)(r * 22u);
                 /* 0x2e8c2 compares only the target index, excluding the kind bits. */
                 int skip_gate = v->enemy_is_player || (ai_dos_int && v->dos_first_thing);
-                if (fabsf(aim - m->twist) < 10.0f && (skip_gate || ai_rand(m, 3) == 0) && r == 0) m->wants_fire = 1;
+                if (fabsf(aim - m->twist) < 10.0f && (skip_gate || ai_rand(m, 3) == 0)) {
+                    /* 0x2e8f1 reloads the target before testing r. 0x229a0
+                     * uses the refreshed elevation even on a delayed shot. */
+                    if (ai_dos_int && m->dos_fire_at_waypoint) m->pitch_demand = dos_pitch_q(v->enemy_elev);
+                    if (r == 0) m->wants_fire = 1;
+                }
             }
         } else {
             m->twist_demand = (m->state >= AI_FOLLOW && m->state <= AI_GODIRECT) ? m->torso : 0;
@@ -1298,13 +1401,15 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
         }
         /* 0x2e300 reads the current movement reference, including the flank
          * waypoint while the legs turn toward the enemy. The facing phase
-         * skips the jet check once it can aim within five degrees (0x2d350). */
+         * skips the jet check once it can aim within five degrees (0x2d350).
+         * 0x2cf9c clears jets after the check on a manoeuvre's final step.
+         * The port may already have run that cleanup above. */
         if (ai_dos_int && m->state == AI_ATTACK && v->pilot_level < 4 && v->grounded &&
-            active_man >= 0 && active_man != 4 && active_man != 5 && active_man != 9 &&
+            m->man >= 0 && active_man != 4 && active_man != 5 && active_man != 9 &&
             active_man != 10 && active_man != 11 && (!v->dos_avoid_side || !*v->dos_avoid_side) &&
             !(face_target && fabsf(err) <= 5.0f)) {
-            float limit = v->twist_limit > 0 ? v->twist_limit : 90.0f;
-            if (fabsf(wrap180(turn_jet_bearing - v->heading)) >= limit) {
+            /* 0x2e353 uses the installed limit even for a fixed torso. */
+            if (fabsf(wrap180(turn_jet_bearing - v->heading)) >= v->twist_limit) {
                 if (jets_ok(v, 20.0f)) m->jet = 1;
             } else if (!m->jump_man) m->jet = 0;
         }

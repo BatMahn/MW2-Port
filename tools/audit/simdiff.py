@@ -574,6 +574,73 @@ def missile_lock_range(rep, rnd, n):
                       (y, z, flags, timer, expected, (port, port_timer.value)))
 
 @test
+def dos_ai_fire_arc(rep, rnd, n):
+    """0x2bf20 with a clear path, including the two edges and signed wrap."""
+    e = emu()
+    actor = e.alloc(0x200)
+    e.w32(actor + 0xd0, 30000)
+    e.stub(0x1c3f0, ret=0)
+    check = lib('msim').shim_fire_arc
+    degree = 65536
+    limit = 180 * degree
+    cases = [(-170 * degree, -150 * degree, 170 * degree)]
+    for h in (-170, -90, 0, 90, 170):
+        for t in (-160, -90, 0, 90, 160):
+            for edge in (-90, 90):
+                for offset in (-1, 0, 1):
+                    bearing = ((h + t - edge + 180) * degree + offset) % (2 * limit) - limit
+                    cases.append((h * degree, t * degree, bearing))
+    cases += [tuple(rnd.randint(-limit, limit) for _ in range(3)) for _ in range(n * 20)]
+    for heading, twist, bearing in cases:
+        e.w32(actor + 0x60, heading)
+        e.w32(actor + 0x6c, twist)
+        e.w32(actor + 0xd4, bearing)
+        dos = e.call(0x2bf20, eax=actor, edx=1)
+        port = check(heading, twist, bearing)
+        rep.check(dos == port, f'heading {heading} twist {twist} bearing {bearing}: DOS {dos} port {port}')
+
+
+@test
+def dos_lock_centres(rep, rnd, n):
+    """Resolve a live target with 0x2a210, then run 0x52ea0 at unequal centre heights."""
+    e = emu()
+    shooter, target, unit, weapon = e.alloc(0x200), e.alloc(0x200), e.alloc(0x170), e.alloc(0x68)
+    e.w32(0x961c8, 2)
+    e.w32(0xf8a40, shooter)
+    e.w32(0xf8a44, target)
+    e.w32(target + 4, 1)
+    e.w16(target + 0x14, 0x1000)  # visible to the player
+    e.w32(target + 0x40, target)
+    e.stub(0x1df00, ret=1)
+    e.w32(shooter + 0xdc, 0x201)
+    e.w32(unit, shooter)
+    e.w32(unit + 0x54, weapon)
+    shim = lib('msim').shim_lock_centres
+    cases = [(550, 50, 0, 7500), (50, 550, 0, 100100), (300, 950, 2500, 10000),
+             (1000, 100, 3200, 10000), (50, 50, 0, 9000)]
+    cases += [(rnd.randrange(1200), rnd.randrange(1200), rnd.randrange(-3500, 3501),
+               rnd.randrange(7000, 12500)) for _ in range(n)]
+    for ai in (0, 1):
+        e.w32(PLAYER, ai)
+        for own_h, target_h, y, z in cases:
+            e.w32(shooter + 0x54, own_h)
+            e.w32(target + 0x54, y + target_h)
+            e.w32(target + 0x58, z)
+            result = e.call(0x2a210, eax=0, edx=1, ebx=0)
+            if result != 1:
+                raise ValueError('target resolution returned %s' % result)
+            for flags, timer in ((0, 0), (0x8040, 5), (0x80c0, 0), (0x40, 360)):
+                e.w16(unit + 0x10c, flags)
+                e.w32(unit + 0x8c, timer)
+                e.w32(TICKS, 7)
+                e.call(0x52ea0, eax=unit)
+                port_timer = ctypes.c_int(timer)
+                got = shim(ai, own_h, target_h, y, z, flags, ctypes.byref(port_timer), 7)
+                expected = (e.r16(unit + 0x10c), e.rs32(unit + 0x8c))
+                rep.check((got, port_timer.value) == expected,
+                          f'ai={ai} centres={own_h}/{target_h} delta={y},{z} DOS {expected} port {(got, port_timer.value)}')
+
+@test
 def dos_lock_window(rep, rnd, n):
     """Compare range and azimuth/elevation boundaries of DOS 0x52ea0."""
     e = emu()
@@ -2201,6 +2268,48 @@ def dos_debris_random_and_motion(rep, rnd, n):
 
 
 @test
+def dos_breach_sequence(rep, rnd, n):
+    """Destroy one torso, hit its remaining armor and lost arm, then breach the other side."""
+    e = mw2emu.Emu()
+    e.call(0x49fe0, eax=0)
+    obj, unit, locations, options = [e.alloc(size) for size in (512, 512, 320, 32)]
+    e.w32(unit, obj)
+    e.w32(unit + 0x58, locations)
+    e.w32(obj + 4, 1)
+    e.w32(PLAYER, 1)
+    e.w32(0x9586c, options)
+    e.w32(0x982dc, 0)
+    e.w32(0x961d8, 1)
+    e.w32(0x9ee48, -1)
+    sounds = []
+    e.stub(0x1e850)
+    e.stub(0x1e7e0)
+    e.stub(0x40c50, lambda em: sounds.append(em.reg('eax')), pops=4)
+    for side in (2, 4):
+        arm = 5 if side == 2 else 6
+        for rear in (0, 1):
+            for offline in (0, 1):
+                e.write(locations, bytes(320))
+                for i in range(8):
+                    for j, value in enumerate((4, 6, 3)):
+                        e.w32(locations + 40*i + j*4, value * 65536)
+                snapshots = (ctypes.c_int * (25*7))()
+                lib('msim').shim_dos_breach(side, rear, offline, snapshots)
+                for k, (loc, damage) in enumerate(zip((side, side, side, arm, arm, arm, 6-side),
+                                                       (18, 2, 18, 2, 18, 2, 18))):
+                    sounds.clear()
+                    e.w32(unit + 0xa0, 1 if offline and not k else 2)
+                    back = rear if not k else 1-rear
+                    e.call(0x26270, eax=unit, edx=damage * 65536, ebx=loc | (back << 15))
+                    # DOS can keep negative internal health on a detached limb.
+                    want = [max(0, e.rs32(locations + i*40 + j*4) // 65536)
+                            for i in range(8) for j in range(3)] + [sounds.count(236)]
+                    got = snapshots[k*25:(k+1)*25]
+                    rep.check(want == got, 'side %d rear %d offline %d hit %d: DOS %s port %s' %
+                              (side, rear, offline, k, want, got))
+
+
+@test
 def dos_damage_random_order(rep, rnd, n):
     """Hits on intact armor and penetrations consume the executable's shared draws in order."""
     e = mw2emu.Emu()
@@ -3395,7 +3504,7 @@ def turret_twist(rep, rnd, n):
             dv = s32(e.r32(c + 0xc)) / 65536.0
             pc = L.msim_twist_round(pc, dem / 65536.0, 145, t)
             d = (dv - pc + 180.0) % 360.0 - 180.0
-            rep.check(abs(d) < 0.02, 'case %d frame %d demand %.2f: dos %.3f port %.3f' % (case, f, dem / 65536.0, dv, pc))
+            rep.check(d == 0, 'case %d frame %d demand %.6f: dos %.6f port %.6f' % (case, f, dem / 65536.0, dv, pc))
         if case % 20 == 19: e.reset_data()
 
 def collision_fixture():

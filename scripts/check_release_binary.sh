@@ -9,6 +9,13 @@ dev_switches=$(grep -hEo 'mw2_development_env\("MW2_[A-Z0-9_]+"' \
 test -n "$dev_switches"
 
 for binary do
+    # Some targets keep a symbol table even after debug data is stripped.
+    # Detect test helpers there even if their switch strings were optimized away.
+    if symbols=$(nm "$binary" 2>/dev/null) &&
+       matches=$(printf '%s\n' "$symbols" | grep -E '[[:space:]]_?(combat_(crit_ammo|damage_src|test_wheat)|msim_test_[[:alnum:]_]+|msim_block_what|glr_billboard_count|g12_(trace|nofog)|nsc55_test_all_voices|sfx_log_time)$'); then
+        printf '%s contains test helpers:\n%s\n' "$binary" "$matches" >&2
+        exit 1
+    fi
     contents=$(strings -a "$binary")
     if matches=$(printf '%s\n' "$contents" | grep -Fx "$dev_switches"); then
         printf '%s contains development switches:\n%s\n' "$binary" "$matches" >&2

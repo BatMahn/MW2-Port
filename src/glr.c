@@ -316,7 +316,9 @@ void glr_flush_textures(glr *r)
              memset(r->tex_asrc, 0, sizeof r->tex_asrc); memset(r->has_a, 0, sizeof r->has_a); }
 }
 
+#ifndef MW2_RELEASE
 static int g_billboards;   /* TEST ONLY: colour type 3 billboards in the last static (world) layer */
+#endif
 
 static void upload_texture(glr *r, int slot, const texture *t);
 static void upload_alpha_reading(glr *r, int slot, const texture *t);
@@ -1540,10 +1542,12 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
         if (L->batch_count[GLR_TI + b] > 0) upload_texture(r, 2 * GLR_SLOTS + b, r->ti_slots ? r->ti_slots[b] : NULL);
     for (b = 0; b < GLR_SLOTS; b++)
         if (L->batch_count[GLR_TB + b] > 0) upload_texture(r, 3 * GLR_SLOTS + b, r->ti_bank0 ? r->ti_bank0[b] : NULL);
+#ifndef MW2_RELEASE
     if (li == 0) {   /* tests: the static layer's billboards */
         g_billboards = 0;
         for (b = 0; b < GLR_SLOTS; b++) g_billboards += (int)L->batch_count[GLR_B0 + b] / 6;
     }
+#endif
     free(buf); free(sph); free(count); free(pos); free(tic); free(tipn); free(tip); free(fp);
     return 0;
 }
@@ -1922,7 +1926,9 @@ void glr_set_skydome(glr *r, const wtb_object *o, texture *const slots[GLR_SLOTS
     for (i = 0; i < o->poly_count; i++)   /* (a polygon without a texture or with under 3 corners: none) */
         if (o->polys[i].n < 3 || !slots[o->polys[i].color & 0xff]) r->dome_pcount[i] = 0;
 }
+#ifndef MW2_RELEASE
 int glr_billboard_count(void) { return g_billboards; }
+#endif
 
 void glr_set_particles(glr *r, const glr_particle *p, int n, float alpha)
 {

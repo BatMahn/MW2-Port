@@ -82,7 +82,9 @@ typedef struct {
     int   prox;                  /* +0x38 bit 0x8000: guidance found it within 1 m of the target's position (0x10045910);
                                   * the next tick it hits the target there (0x10044f60) */
     unsigned id;                 /* serial number, 1.. (shots are not kept in order: the camera follows one by id) */
+#ifndef MW2_RELEASE
     float aim_o[3], aim_d[3];    /* TEST ONLY: the player's aim line when it was fired (the eye, the reticle's direction) */
+#endif
     int   first;                 /* drawing only: the first projectile of its weapon's volley (combat volley_start) - the
                                   * Titanium engine gives that one a light (mercsw 0x1006c470 / 0x1006cd6c) */
 } msim_shot;
@@ -333,7 +335,9 @@ typedef struct {
     unsigned char *col_repr;       /* per actor: the representation 0-3 in the collision list */
     mech3d     (*col_lod)[3];      /* actors, then player: representations 1-3, loaded when first needed */
     unsigned char (*col_lod_ok)[3];
+#ifndef MW2_RELEASE
     int          no_col_lod;       /* TEST ONLY (MW2_NO_COL_LOD): representation 0 for every unit, as before */
+#endif
     float        player_twist;     /* the player's torso twist, degrees (the front end; poses the collision models) */
     mech3d       pl_shown;        /* the player's mech as drawn (posed with animation and twist): its mounts */
     int          pl_shown_ok;      /* per actor: inspected by the player's side */
@@ -423,9 +427,6 @@ void msim_free(msim *s);
 /* obstacles for avoidance (engine 0x100201c0): rays are tested against the world's faces;
  * `world` must stay alive while the sim runs */
 void msim_set_world(msim *s, const mech3d *world);
-void msim_test_power(msim *s, int actor, int up);   /* TEST ONLY: power an actor down (0) / wake it (1) */
-/* TEST ONLY: one AI avoidance probe (0x100204e0 -> 0x100103e0) from p0 to p1 for no unit: 0 nothing, 1 a world entry, 2 a
- * unit's piece; (ox, oz) the centre of what it hit */
 /* The player's autopilot obstacle avoidance (DOS 0x2db80 from the autopilot 0x24ca0; 3Dfx 0x100201c0 from 0x10015c00) with
  * the DOS probe's broad phase (0x3a745, see probe_engine): heading (deg), the velocity (cm/s along / across the heading),
  * the throttle input (fraction of full), reverse (input +0x2f), immobile (physics +0x88 == 0), the bearing error to the
@@ -434,11 +435,16 @@ void msim_test_power(msim *s, int actor, int up);   /* TEST ONLY: power an actor
  * fraction of full); between its checks (every 10 ticks) the inputs are held. */
 int  msim_player_avoid(msim *s, float heading, float along, float across, float throttle, int reverse, int immobile,
                        float goal_err, float saved_thr, int *wrote, float *turn, float *thr);
+#ifndef MW2_RELEASE
+void msim_test_power(msim *s, int actor, int up);   /* TEST ONLY: power an actor down (0) / wake it (1) */
+/* TEST ONLY: one AI avoidance probe (0x100204e0 -> 0x100103e0) from p0 to p1 for no unit: 0 nothing, 1 a world entry, 2 a
+ * unit's piece; (ox, oz) the centre of what it hit */
 int  msim_test_probe(const msim *s, const float p0[3], const float p1[3], float *ox, float *oz);
 /* TEST ONLY: the units a shot step o..o+dv strikes (the shots' own test): 1 with the unit (-1 the player), the piece's
  * location (0 none) and the step fraction, 0 for none */
 int  msim_test_shot(msim *s, const float o[3], const float dv[3], int *unit, int *group, float *t);
 int  msim_test_fire_line(msim *s, int k);   /* TEST ONLY: actor k's line of fire to the player - 1 clear, 0 a unit first, -1 the world */
+#endif
 /* index of the nearest living armed enemy actor within the player's weapon range, -1 if none */
 int  msim_nearest_enemy(const msim *s, float *distance);
 /* Terrain height under (x, z) for something at height y (engine 0x10010080): over the world's type 5
@@ -519,7 +525,11 @@ const mech3d *msim_unit_hull(const msim *s, int k);
  * second move was refused). n is unused (the hit's own normal is taken). Returns bit 0 when it stayed, bit 1 when the
  * impact is harmless (a climbable face with the feet in the ground window: no damage, no sound, no contact). */
 void msim_block_normal(float n[3]);   /* the normal of the surface that refused the last msim_can_step_hr move */
+#ifndef MW2_RELEASE
 const char *msim_block_what(void);   /* TEST ONLY: the model name of what refused it */
+#else
+static inline const char *msim_block_what(void) { return 0; }
+#endif
 int  msim_world_impact(const msim *s, float x0, float z0, float *x, float *z, float y, float H, float R, const float n[3],
                        float heading_deg, float *speed, float *across);
 /* the same for a 3D move (msim_can_move): *dy the move's vertical part in, the vertical move made out; *vy the vertical
@@ -560,6 +570,7 @@ void msim_dos_project_velocity(const combat_unit *u, float heading, float *along
 /* DOS 0x49b80: the angle servo uses 16.16 degrees and whole clock ticks. */
 float msim_dos_aim_servo(float cur, float demand, int tau, int ticks);
 float msim_dos_leg_step(float *servo, float demand, float *heading, int ticks);
+int msim_dos_align_feet(float *heading, float *twist, float *servo, float *demand, int ticks);
 float msim_twist_round(float cur, float demand, int tau, int ticks);   /* DOS 0x2edd1: a turret's whole-turn twist */
 void msim_drive_step(float *thr, float *spd, float *vel, float thr_target, float rev, float top, int drive, int slow, int masc, float ticks);
 /* a mech's full-throttle speed c[0x22] / 64 (cm/s) on a planet of gravity_g, in DOS MW2.EXE's integer steps */

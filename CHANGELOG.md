@@ -1,5 +1,25 @@
 # Changelog
 
+## v2.78 (2026-12-20)
+
+- Restore the DOS recon approach distance, rule priority and timing when pilots change orders, enter combat or resume a patrol.
+- Keep a pilot's interrupted target or waypoint through a counterattack. A second interruption replaces the saved order as it does in DOS.
+- Let starmates defend selected structures, retain patrols when engagement changes and return to the star's home point on Disengage. Correct which pilot responds when a hostile attacks a teammate.
+- Use object centres for player and AI missile locks. Match DOS turret rotation across 180 degrees and the firing arc at the wrap point.
+- Correct weapon mount assignment on the BattleMaster and DropShip turret, empty-ammo checks, interrupted volleys, and the difference between offline mechs and powered turrets.
+- Use the prior heat reading for AI fire decisions and MASC penalties. Keep cockpit heat alerts local to the player and correct breach and critical damage handling.
+- Restore feet-to-torso alignment, coasting after leg loss and jump-jet steering on the final ticks of fuel. Distinguish absent jet equipment from disabled equipment.
+- Read the DOS default slope threshold on maps without a positive override, including Burning Chrome. Match the timing of stride changes, landing damage, positional sound and cockpit recoil.
+- Initialize the first frame's model and collision detail from the drawable window size. Pin camera-dependent screenshot tests to the Mad Dog used for the reference frames.
+- Refresh the full-detail mech pose when the target display or camera switches models. This fixes a one-frame position error after landings.
+- Match DOS armor loss on a stripped side torso and its detached arm. Record a breach while powered down so it stays silent after startup.
+- Keep launched missiles in flight after a launcher critical. Track launcher damage separately from ammo exhaustion and preserve the DOS risk of a bin explosion after dumping ammo.
+- Limit DOS objective and AI target lists to 16 eligible objects. Remove padding from radio captions and apply the original 51-character limit.
+- Correct a one-point Easy difficulty honor error on Apple silicon that could affect promotion.
+- Add standalone AI, combat and movement tests and two Burning Chrome replays covering the Kit Fox ambush and solar panel damage.
+- Fix compilation of the legacy OpenGL renderer on macOS with both SDL2 and SDL3.
+- Exclude simulation probes, the scripted replay runner, weapon and audio test helpers, and trace data from release builds. Check for leftover test symbols in binaries that retain a symbol table.
+
 ## v2.77 (2026-12-20)
 
 This release includes 30 DOS compatibility fixes covering cockpit controls, targeting, HUD guidance, menus and simulation timing.

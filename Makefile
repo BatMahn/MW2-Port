@@ -267,7 +267,21 @@ build/test_sfx_boundary: tests/test_sfx_boundary.c src/sfx.c src/sfx.h src/prj.c
 
 # make check MUSIC=/path/to/rip MW2=/path/to/install [ISO=/path/to/mw2cd.iso] [TITANIUM=/path/to/MW2-game/titanium]
 TITANIUM ?= $(MW2)/../MW2-game/titanium
-check: all mw2 test_inputmap test_cockpitcfg test_sc55 build/test-sfx-dos build/test_sfx_boundary
+DOS_SIM_TEST_SRC = src/msim.c src/fx.c src/ai.c src/combat.c src/mtbl.c src/anim.c src/mek.c src/mech3d.c src/wtb.c src/bwd.c src/prj.c src/datapath.c
+
+build/test-dos-movement: tests/test_dos_movement.c $(DOS_SIM_TEST_SRC) $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -UNDEBUG -Wno-conversion -Isrc $(filter %.c,$^) -o $@ -lm
+
+build/test-dos-ai: tests/test_dos_ai.c $(DOS_SIM_TEST_SRC) $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -UNDEBUG -Wno-conversion -Isrc $(filter-out src/msim.c,$(filter %.c,$^)) -o $@ -lm
+
+build/test-dos-combat: tests/test_dos_combat.c src/combat.c src/mek.c src/prj.c src/datapath.c $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -UNDEBUG -Wno-conversion -Isrc $(filter %.c,$^) -o $@ -lm
+
+check: build/test-dos-movement build/test-dos-ai build/test-dos-combat all mw2 test_inputmap test_cockpitcfg test_sc55 build/test-sfx-dos build/test_sfx_boundary
 	./prjtool verify "$(MW2)/MW2.PRJ"
 	./mektool "$(MW2)/MW2.PRJ" list
 	./bwdtool "$(MW2)/MW2.PRJ" verify
@@ -279,6 +293,9 @@ check: all mw2 test_inputmap test_cockpitcfg test_sc55 build/test-sfx-dos build/
 	./test_inputmap "$(MW2)"
 	./test_cockpitcfg "$(MW2)"
 	./test_sc55 "$(MW2)"
+	./build/test-dos-movement
+	./build/test-dos-ai
+	./build/test-dos-combat "$(MW2)/MW2.PRJ"
 	./build/test-sfx-dos
 	./build/test_sfx_boundary
 	MW2_LAB_MASSES=1 MW2_CONFIG=/tmp/mw2check.cfg ./mw2 "$(MW2)"
