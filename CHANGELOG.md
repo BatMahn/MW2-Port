@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.79 (2026-12-20)
+
+- Preserve DOS 32-bit distance arithmetic for extreme inputs found in three Jenner IIC mission sweeps.
+- Match DOS angle wrap when large animation rotations cross the signed 32-bit boundary. A synthetic replay exposed the difference.
+- Add a [DOS parity scorecard](DOS_PARITY.md) and expand the audit checks for enemy fire, sighting, manoeuvre startup, weapon data and angle wrap.
+
 ## v2.78 (2026-12-20)
 
 - Restore the DOS recon approach distance, rule priority and timing when pilots change orders, enter combat or resume a patrol.

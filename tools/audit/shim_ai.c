@@ -384,3 +384,51 @@ int shim_warn(unsigned seed, int shooter_level, int in_view, float rel, int can_
 }
 float shim_twist_q(float d) { return dos_twist_q(d); }
 float shim_pitch_q(float d) { return dos_pitch_q(d); }
+
+/* Script two independent draws and keep the actual bounds, including the
+ * count if a regression consumes a third draw. */
+struct decision_rolls { unsigned value[2], bound[2], count; };
+
+static unsigned decision_roll(void *user, unsigned limit)
+{
+    struct decision_rolls *r = user;
+    unsigned i = r->count++;
+    if (i >= 2) return 0;
+    r->bound[i] = limit;
+    return limit ? r->value[i] % limit : 0;
+}
+
+void shim_fire_decision(int now, int deadline, int target, int skill, int aim, int twist,
+                        unsigned first, unsigned second, int out[5])
+{
+    struct decision_rolls rolls = {{first, second}, {0, 0}, 0};
+    ai_mind m = {.progs = {-1, -1, -1}, .state = AI_TARGET, .man = -1, .dos_next_fire = deadline,
+                 .twist = twist / 65536.0f, .random_roll = decision_roll, .random_context = &rolls};
+    const ai_view view = {.has_enemy = 1, .enemy_is_player = target == 0x200,
+                          .dos_first_thing = target == 0x400, .enemy_dist = 14000,
+                          .enemy_bearing = aim / 65536.0f, .dos_clock = now, .skill = skill};
+    ai_step(NULL, &m, &view, 6.0f / 182.0f, 6);
+    out[0] = m.dos_next_fire;
+    out[1] = m.wants_fire;
+    out[2] = rolls.count;
+    out[3] = rolls.bound[0];
+    out[4] = rolls.bound[1];
+}
+
+void shim_start_decision(int man, int queued, unsigned first, int out[5])
+{
+    struct decision_rolls rolls = {{first, 0}, {0, 0}, 0};
+    ai_mind m;
+    ai_view v = {.enemy_dist = 10000.0f};
+    ai_init(&m, 0);
+    m.prev_man = 0;
+    m.queue5 = queued;
+    m.random_roll = decision_roll;
+    m.random_context = &rolls;
+    start_manoeuvre(&m, &v, man);
+    out[0] = (int)m.man_limit;
+    out[1] = m.queue5;
+    out[2] = m.jump_man;
+    out[3] = rolls.count;
+    out[4] = rolls.bound[0];
+}

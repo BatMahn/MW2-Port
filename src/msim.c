@@ -9022,10 +9022,13 @@ static int unit_sphere(const msim *s, int k, float q[3], float *r2, float ov[3])
 }
 static int32_t approx_len3_dos(int32_t a, int32_t b, int32_t c)
 {
-    int32_t x = a < 0 ? -a : a, y = b < 0 ? -b : b, z = c < 0 ? -c : c, t;
+    /* DOS 0x5183d wraps NEG, SHL and both ADDs in 32 bits before SAR. */
+    int32_t x = a < 0 ? (int32_t)(0u - (uint32_t)a) : a;
+    int32_t y = b < 0 ? (int32_t)(0u - (uint32_t)b) : b;
+    int32_t z = c < 0 ? (int32_t)(0u - (uint32_t)c) : c, t;
     if (x < y) { t = x; x = y; y = t; }
     if (x < z) { t = x; x = z; z = t; }
-    return (x * 4 + y + z) >> 2;
+    return (int32_t)((uint32_t)x * 4u + (uint32_t)y + (uint32_t)z) >> 2;
 }
 
 /* 0x200d0 measures contact in whole centimetres with the octagonal

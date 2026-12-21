@@ -38,7 +38,7 @@ development switches, scripted test input and routine diagnostic logging.
 **Verified on Linux.** All 319 scripted OpenGL sequences and five focused software Vulkan checks passed. The
 automated objective sweeps completed all 59 DOS missions under sanitizers and all 54 scenes listed by the original
 Titanium single-player shells. Apache and Cali also completed offline NetMech checks with local AI.
-[DOS audit](docs/AUDIT_DOS.md)
+[DOS parity scorecard](DOS_PARITY.md) · [Detailed DOS audit](docs/AUDIT_DOS.md)
 
 **Still open.** Live NetMech sessions and side-by-side combat in the original Windows game need verification.
 DOS replay comparisons still have gaps around later aircraft routes, AI target handoffs and the ordering of sound

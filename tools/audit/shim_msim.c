@@ -1,6 +1,7 @@
 /* shim_msim.c - the port's msim.c with its statics reachable, for tools/audit/simdiff.py */
 #include "../../src/msim.c"
 #include "dos_raster.h"
+int32_t shim_dos_cos(int32_t angle) { return dos_cos(angle); }
 void shim_set_dos(int on) { msim_set_dos(on); }
 float shim_dos_jet_turn(float command, int firing) { return dos_jet_turn(command, firing); }
 

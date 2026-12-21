@@ -53,7 +53,11 @@ static inline int32_t dos_sin(int32_t a)
     }
     return (u3 & 0x2000000u) ? -v : v;
 }
-static inline int32_t dos_cos(int32_t a) { return dos_sin(a + 0x5a0000); }
+static inline int32_t dos_cos(int32_t a)
+{
+    /* 0x3a8ab adds a quarter turn in EAX. Large animation deltas can wrap. */
+    return dos_sin((int32_t)((uint32_t)a + 0x5a0000u));
+}
 
 /* 0x40d10 pans a stored 16.16 sound bearing relative to the camera. */
 static inline int dos_sound_pan(int32_t bearing, int32_t listener)

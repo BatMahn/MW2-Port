@@ -1,5 +1,6 @@
 /* DOS controller and movement boundaries, independent of the renderer and game archive. */
 #include "msim.h"
+#include "dos_trig.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -138,6 +139,10 @@ static void restore_full_detail(void)
 
 int main(void)
 {
+    /* DOS animation replay, seed 20261221, track index 1089, step 94. */
+    assert(dos_cos(2143029738) == 130232725);
+    assert(dos_cos(INT32_MAX - 0x5a0000) == dos_sin(INT32_MAX));
+    assert(dos_cos(INT32_MAX - 0x5a0000 + 1) == dos_sin(INT32_MIN));
     msim_set_dos(1);
     landing();
     jets();

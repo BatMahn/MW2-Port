@@ -225,9 +225,14 @@ def dos_sighting_range(rep, rnd, n):
             e.w16(wingman + 0x14a, (0x200 | claimed) if claimed >= 0 else 0)
             e.w16(0xa5750 + 0x2e8a + 0x3c, 4 if defending else 1)
             e.call(0x221c0, eax=observer, edx=0x4201, ebx=metres, ecx=chosen, stack=(nearest,))
-            target = e.r16(chosen)
-            expected = target & 0xff if target else -1
-            actual = compare((vec * 5)(*(vec(*p) for p in positions)), metres * 100, claimed, defending)
+            # The second output is the nearest contact before wingman claims.
+            # In this fixture both candidates are units (reference type 0x200).
+            expected = e.r16(chosen), e.r16(nearest)
+            points = (vec * 5)(*(vec(*p) for p in positions))
+            picked = compare(points, metres * 100, claimed, defending)
+            if claimed == -1:
+                closest = picked
+            actual = tuple(0 if i == -1 else 0x200 | i for i in (picked, closest))
             rep.check(actual == expected, f'{first}, {second}, {metres} m, claimed {claimed}, defend {defending}: '
                                           f'DOS {expected}, port {actual}')
 
@@ -430,13 +435,21 @@ def weapon_parameters(rep, rnd, n):
     """Check the live DOS weapon table and the AI's random bound for every weapon."""
     L = lib('combat')
     e = emu()
-    result = (ctypes.c_int * 7)()
+    fields = ((0x00, 'kind'), (0x04, 'visual'), (0x10, 'repeat'), (0x14, 'has_object'),
+              (0x1c, 'per_volley'), (0x20, 'ammo_per_ton'), (0x24, 'sound'), (0x28, 'drop'),
+              (0x2c, 'speed'), (0x30, 'damage'), (0x34, 'heat'), (0x38, 'target_heat'),
+              (0x3c, 'min_range'), (0x40, 'range'), (0x44, 'refire'), (0x48, 'interval'),
+              (0x4c, 'life'))
+    result = (ctypes.c_int * (len(fields) + 1))()
     for w in range(31):
         row = 0x9ee58 + w * 0x58
-        offsets = (0x44, 0x48, 0x4c, 0x30, 0x34, 0x20)
-        expected = tuple(e.rs32(row + off) for off in offsets) + (e.rs32(row + 0x44) // 91 + 1,)
         L.shim_weapon_parameters(w, result)
-        rep.check(tuple(result) == expected, 'weapon %d: DOS %s port %s' % (w, expected, tuple(result)))
+        for i, (off, name) in enumerate(fields):
+            expected = e.rs32(row + off)
+            rep.check(result[i] == expected, 'weapon %d %s +0x%02x: DOS %d port %d' %
+                      (w, name, off, expected, result[i]))
+        bound = e.rs32(row + 0x44) // 91 + 1
+        rep.check(result[-1] == bound, 'weapon %d AI bound: expected %d port %d' % (w, bound, result[-1]))
 
 @test
 def dos_ai_fire_deadline(rep, rnd, n):
@@ -957,6 +970,21 @@ def dos_collision_lods(rep, rnd, n):
             native = tuple(out[4 * j:4 * j + 4])
             rep.check(original == native, 'camera %s scale %d mode %d unit %s: DOS %s port %s' %
                       (eye, scale, mode, values[5 * j:5 * j + 5], original, native))
+
+
+@test
+def dos_cosine_wrap(rep, rnd, n):
+    """The 90-degree addition at 0x3a8ab wraps before sine interpolation."""
+    e = emu()
+    cosine = lib('msim').shim_dos_cos
+    cosine.argtypes = [ctypes.c_int32]
+    cosine.restype = ctypes.c_int32
+    boundary = 0x80000000 - 0x5a0000
+    for angle in (-0x80000000, -0x5a0000, 0, 0x5a0000, boundary - 1,
+                  boundary, boundary + 1, 2143029738, 0x7fffffff):
+        expected = e.call(0x3a8a8, eax=angle)
+        actual = cosine(angle)
+        rep.check(actual == expected, f'angle {angle}: DOS {expected}, port {actual}')
 
 
 @test
@@ -4547,6 +4575,83 @@ def seg_poly(rep, rnd, n):
         rep.check(length == dos_length and (not dh or list(out) == dos_point),
                   f'edge case {label}: DOS {dos_length} {dos_point}, port {length} {list(out)}')
 
+
+
+@test
+def dos_ai_fire_decision(rep, rnd, n):
+    """0x2e860 with an available weapon and clear shot. Compare permission, deadline and both RNG bounds."""
+    L = lib('ai')
+    L.shim_fire_decision.restype = None
+    out = (ctypes.c_int * 5)()
+    e = emu()
+    actor, ib = e.alloc(0x200), e.alloc(0x80)
+    e.w32(actor + 0x4c, ib)
+    e.w32(PLAYER, 0)
+    e.stub(0x22850)
+    e.stub(0x22970)
+    e.stub(0x229a0)
+    e.stub(0x2e980, ret=1)  # weapon selection has its own differential
+    twist = 3 << 16
+    e.w32(actor + 0x6c, twist)
+    deadline = 291
+    edge = 10 << 16
+    # Exercise the strict signed boundary to one fixed-point unit, with a nonzero prior twist.
+    cases = [(290, 0, 0, 0), (291, 0, 0, 0), (297, 0, 0, 1), (297, 0, 0, 2),
+             (297, 0, 1, 0), (297, 0, 1, 1)]
+    cases.extend((291, sign * (edge + offset), 0, 0) for sign in (-1, 1) for offset in (-1, 0, 1))
+    for skill in (0, 1, 2, 4):
+        # 0x2e887 loads the already initialized chance bound, not the raw skill.
+        e.w8(actor + 0x154, max(1, skill) + 1)
+        for target in (0x200, 0x201, 0x400, 0x401):
+            for now, delta, first, second in cases + [(297, 0, skill, 2)]:
+                aim = twist + delta
+                bounds = []
+                def roll(cpu):
+                    bound = cpu.reg('eax')
+                    bounds.append(bound)
+                    return (first if len(bounds) == 1 else second) % bound
+                e.stub(RAND, roll)
+                e.w32(NOW, now)
+                e.w16(actor + 0x14a, target)
+                e.w32(actor + 0x156, deadline)
+                e.w8(ib + 0x25, 0)
+                e.call(0x2e860, eax=actor, edx=aim)
+                dos = [e.rs32(actor + 0x156), e.r8(ib + 0x25), len(bounds)] + (bounds + [0, 0])[:2]
+                L.shim_fire_decision(now, deadline, target, skill, aim, twist, first, second, out)
+                rep.check(dos == list(out), f'tick {now} skill {skill} target {target:#x} delta {delta} '
+                          f'rolls {first},{second}: DOS {dos}, port {list(out)}')
+
+
+@test
+def dos_ai_start_decision(rep, rnd, n):
+    """Compare limit, queued successor, jump state and RNG consumption from the same 0x2cbf0 invocation."""
+    L = lib('ai')
+    L.shim_start_decision.restype = None
+    out = (ctypes.c_int * 5)()
+    for man in (0, 1, 4, 8, 10, 11, 12):
+        for queued in (0, 1):
+            for first in range({0: 5, 8: 11}.get(man, 1)):
+                e = emu()
+                u = e.alloc(0x200)
+                e.w32(u + 0x4c, e.alloc(0x60))
+                e.w32(u + 0x20, e.alloc(0x200))
+                e.w32(u + 0x7c, -1)
+                e.w8(u + 0x16c, man)
+                e.w32(u + 0x17e, queued)
+                e.w32(NOW, 1000)
+                e.w32(TICKS, 6)
+                bounds = []
+                def roll(cpu):
+                    bounds.append(cpu.reg('eax'))
+                    return first % bounds[-1] if len(bounds) == 1 else 0
+                e.stub(RAND, roll)
+                e.stub(0x23420)
+                e.call(0x2cbf0, eax=u)
+                # Manoeuvre 1 uses -1 in the same slot. Only 1 queues manoeuvre 5.
+                dos = [e.rs32(u + 0x172) - 1000, int(e.rs32(u + 0x17e) == 1), e.rs32(u + 0x190),
+                       len(bounds), bounds[0] if bounds else 0]
+                L.shim_start_decision(man, queued, first, out)
+                rep.check(dos == list(out), f'man {man} queue {queued} roll {first}: DOS {dos}, port {list(out)}')
 
 
 def run_test(name, n, seed):

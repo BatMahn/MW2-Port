@@ -480,6 +480,11 @@ static void sweep_resume(void)
 
 int main(void)
 {
+    /* DOS 0x5183d wraps before arithmetic right shift, including NEG of INT_MIN. */
+    assert(approx_len3_dos(536870911, 3, 0) == 536870911);
+    assert(approx_len3_dos(536870911, 3, 1) == -536870912);
+    assert(approx_len3_dos(0, -536870912, 0) == -536870912);
+    assert(approx_len3_dos(INT32_MIN, 0, 0) == -536870912);
     objective_targets();
     sighting();
     dispatch();

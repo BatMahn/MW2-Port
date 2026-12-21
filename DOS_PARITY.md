@@ -1,0 +1,126 @@
+# DOS parity scorecard
+
+**Baseline v2.78 · 94c5826 · 20 December 2026**
+
+The strongest evidence is for isolated simulation decisions, short replayed routes and the opening cockpit. The largest unanswered question is whether an entire battle unfolds the same way with the same inputs. There is no defensible overall game percentage yet. A pixel, a random draw and a mission outcome measure different things.
+
+The opening views, pilot sweep and initial simulation runs use the tagged game. A follow-up run tests the local rotation fix below. The additional tests live in `tools/audit`. The reference is DOS MW2 1.1, MW2.EXE MD5 `51634b60fef53f49dc90d94f560d73c5`. Results exclude Titanium, enhanced graphics and multiplayer.
+
+## Two local fixes after v2.78
+
+With seed 20261221 at scale 3,000, the original code passed 107 of 108 groups. The 146 mismatches among 720,000 synthetic animation steps came from **one** roll track (zero-based index 1089). At step 94, the angle was 2,143,029,738. Adding 5,898,240 for the cosine phase overflowed signed C arithmetic. The DOS instruction at 0x3a8ab wraps to −2,146,039,318 and the cosine returns 130,232,725. Motion timing and pending deltas still agreed. The incorrect matrix persisted through step 239.
+
+[dos_cos](src/dos_trig.h) now adds in unsigned 32-bit arithmetic before converting back. A standalone sanitizer run detected the overflow before the fix and was clean afterward. [Movement regressions](tests/test_dos_movement.c) cover the failing value and the wrap boundary. The expanded suite also checks nine angles directly against DOS.
+
+The corrected port matched **200,160/200,160** steps across three schedules using all 38 ANIM records from the local archive. Each schedule exercised 278 isolated tracks for 240 updates. This includes the first track for records without moving deltas. It does not establish that a stock mission ever reached the synthetic overflow.
+
+A subsequent signed-overflow sweep found six reports in the [distance estimate](src/msim.c#L9023) across GOATSCN1, PROVSCN1 and RUSTSCN1 with JNR00STD. The second fix preserves the signed comparisons and makes the wrap before the arithmetic shift explicit, following DOS 0x5183d. All three affected scenes finished without overflow reports and with unchanged result times. Native AI and movement tests passed, including new distance boundaries. The full differential and Mac suites below were run after the rotation fix and before this second change.
+
+## Where the evidence is strongest
+
+| Comparison | Result | Scope |
+|---|---:|---|
+| Stock weapon data | 527/527 exact | 31 weapons × 17 mapped fields at native precision. Five other offsets remain outside the comparison |
+| Enemy fire decision | 208/208 | Trigger, timer and random call bounds on either side of decision thresholds with a usable weapon and clear path |
+| Manoeuvre start | 42/42 | Joint state including queue, timer, jump and random consumption from one invocation |
+| Sighting | 132,024/132,024 | Corrected run. Full selected reference and nearest reference in a five-object fixture. Nearest inferred by removing the wingman's claim on the port side |
+| Aircraft horizontal position | 947/947 exact | Two Bronze Anvil aircraft and two Umber Wall aircraft, including takeoff and attack. Recorded DOS ticks, centimetre X/Z pairs, parked player |
+| Raw damage state | 20/24 exact | Four differences on detached arms. Armor, centre torso totals and breach cues agreed in all 24 |
+| Opening cockpit | 3,756,903/3,776,000 exact RGB pixels (99.494%) | One idle view per scene. 15 of 59 frames fully identical |
+
+The aircraft check uses the tracked `bron_dos_flight.txt`, `umber_dos_flight.txt` and `umber_dos_attack.txt` fixtures. A negative control omitted the landing sound's random draw. Umber takeoff fell from 364 to 84 exact pairs, with the first divergence at tick 1594 and a peak error of 24.41 m. The game already makes that draw. Vertical movement and later routes remain open.
+
+Earlier [DOS audit records](docs/AUDIT_DOS.md#L552) report 34,630 matching random draws across 26 driven captures, with exact player X/Z in 25 captures and a 2 cm maximum deviation in BLONSCN1. Those results are historical. This pass did not recapture those drives.
+
+## Mission coverage and opening frames
+
+| Set | Scenes sampled | Scripted wins / distinct pairs | Nodes reaching a result | Exact RGB pixels |
+|---|---:|---:|---:|---:|
+| Wolf | 16/16 | 217/220 | 245/394 | 99.547% |
+| Jade Falcon | 16/16 | 215/220 | 224/348 | 99.623% |
+| Training | 12/12 | 12/12 | 215/283 | 98.652% |
+| Instant Action | 10/10 | 179/180 | 60/72 | 99.980% |
+| Additional archive variants | 5/5 | 90/90 | 10/10 | 99.962% |
+| All | 59/59 | 713/722 (98.75%) | 754/1,107 (68.11%) | 99.494% |
+
+**Mission columns measure port coverage only.** Each of 18 requested stock loadouts ran against every scene for 1,062 runs, with 1,053 wins, six losses and three timeouts. Forced player loadouts reduce this to 722 unique scene and spawned-loadout pairs. The pilot teleports, takes no damage, has unlimited ammo and ignores heat. Direct damage fallbacks were disabled. All 18 sweep logs were identical after the rotation fix, excluding the temporary directory header. These runs establish reachability under those rules. They say little about human difficulty or enemy aim.
+
+A node counts once per scene and table-0 index if its final status was ever OK or FAILED. Only six nodes showed both outcomes. Another 353 only showed ACTIVE or waiting. Some nodes are intentionally persistent. Other tables, intermediate transitions, career progression and failure branches need separate coverage.
+
+**Sensitivity to the pilot.** All nine exceptions cleared in separate scratch runs using the same game code. With the initial firing distance changed from 120 m to 40 m, the Jenner IIC cleared BRON, CHED, FUCH and MARO, and the Elemental cleared BRON and CYAN. The Jenner cleared WHIT at 80 m and PUCE at 30 m. SABL needed a different initial bearing in the sampled runs, succeeding at 40 m and 270° instead of 180°. These are search parameters for `clear_bearing`, which can reposition the pilot. Keep the original exceptions in the baseline to avoid selecting only successful runs.
+
+Five warnings in the Timber Wolf sweep warrant script checks. BRON references an unresolved convoy target and an indestructible structure, GOLD has a group without a destroy-class structure, and PUCE and YELL each have an unresolved destroy target. Confirm the DOS result before changing mission interpretation.
+
+### How the visual sample was taken
+
+The [per-scene counts](tools/audit/idle_v278.csv) use the first usable DOS run at 16 wall seconds after launch and a port frame at 10 simulation seconds. DOSBox used the normal core at 22,000 fixed cycles. Both pilots were idle. The Mac port rendered at 320×200 in a 640×480 window. Nearest-neighbour downsampling had to reproduce the original window byte for byte when enlarged again. Each comparison uses all 64,000 RGB pixels without tolerance, alignment or cropping of the HUD.
+
+- Twelve of 118 reference frames were black. Six scenes needed the second run. All 47 scenes with two valid samples had identical DOS frames across runs.
+- In those 47 scenes, 2,931,678 pixels stayed constant within each engine across DOS 14/16/18 seconds in both runs and port 8/10/12 seconds. Of those, 2,931,289 matched across engines. This filter removes moving pixels and can hide animation errors.
+- Burning Chrome (GREYSCN1) matched 63,999/64,000 pixels. Bronze Anvil was the lowest at 60,654/64,000. Only one of its 53,974 stable pixels differed. AMY, IREN and KIM account for 356 of the 389 stable differences across the sample.
+- These frames are not tick-synchronised. A high score can come from a shared cockpit and empty sky. Inspect moving contacts, reticles and projectiles separately.
+
+### Burning Chrome after input
+
+Three additional original-game runs used an explicitly focused virtual display and 60 ms keypresses. The DOS and port captures both show the turret selected after E and a hidden HUD after F11. Repeated F11 taps restored and hid the DOS HUD again. Earlier 250 ms holds left the HUD visible in some captures. Timing and repeat behavior need a controlled check.
+
+The late frames also illustrate the risk of using whole-frame scores. At DOS wall second 24 vs port simulation second 23 the HUD was hidden in both, yet only 7,028 pixels matched the first DOS run exactly. Mean absolute channel error was 7.83 on a 0–255 scale and the largest was 20. Time-of-day palette changes depend on frame timing ([prior trace](docs/AUDIT_DOS.md#L1057)). Verify tick and palette phase before attributing color differences to rendering.
+
+### Timing sensitivity on Instant Action
+
+A separate focused-display pass obtained 49 usable scene pairs after E. The other ten DOS windows could not be focused. GOUDSCN1 showed a contact on DOS and a blank display on the port. Varying only the port input time across 12 fresh runs gave no selection at 10, 11 or 12 seconds, then actor 0 at 13 seconds (1,748.43 m) and 14 seconds. Actor 2 was selected for all seven later samples through 24 seconds. The [ordinary range limit](tools/glview.c#L2176) is 1,750 m. A synchronised replay is needed to establish a target-selection difference. None of the post-input frames contribute to the idle percentage.
+
+## Simulation test inventory
+
+The seed 278 pass at sample scale 500 passed 108/108 groups. The expanded sighting assertion was then checked separately at the same scale. Group assignments in [parity.py](tools/audit/parity.py) count each group once. Counts mix direct DOS calls, derived invariants and checks with stubs or tolerances. They do not estimate branch coverage or overall accuracy.
+
+The corrected build passed **109/109 groups and 7,223,504 checks** at scale 3,000 with seed 20261221. Independent seed 279 at scale 1,000 also passed 109/109 groups and 2,408,278 checks, including 240,000 synthetic animation steps. The animation group passed all 720,000 steps, including the previously divergent suffix. The extra nine checks belong to the new cosine group. The alternate floating-point intersection path differed in 45 tilted cases at this scale. The DOS path passed.
+
+| Area | v2.78 groups | Seed 278 checks | Corrected groups | Seed 20261221 checks |
+|---|---:|---:|---:|---:|
+| Enemy AI | 26 | 215,802 | 26 | 1,290,802 |
+| Weapons, damage and heat | 33 | 331,570 | 33 | 1,982,211 |
+| Movement and collision | 25 | 357,319 | 25 | 2,143,625 |
+| Objectives and orders | 7 | 8,367 | 7 | 48,367 |
+| Rendering and pose | 9 | 175,689 | 9 | 1,053,189 |
+| Sound events | 3 | 20,022 | 3 | 120,022 |
+| Control inputs | 2 | 75,000 | 2 | 450,000 |
+| Shared math and random stream | 3 | 22,779 | 4 | 135,288 |
+| Total | 108 | 1,206,548 | 109 | 7,223,504 |
+
+Separately, the Mac regression suite passed 656 of 656 attempted sequences (99.85% of 657 available). Six workers used hidden Cocoa windows and three audio cases used the music fixture. The external structure case passed after building its missing prjtool dependency. The corrected client also passed 656/656 attempted sequences with eight main workers. A scratch script shadowed Python’s numbers module. After renaming it, 128 affected cases passed in fresh processes. The focused OS keyboard test was omitted in both runs. These checks include shell behavior but do not supply a DOS menu agreement score.
+
+## Priorities for the next comparison
+
+1. **Burning Chrome combat.** Record both Kit Fox activations from spawn with identical player inputs and frame ticks. Compare the first tick that differs for each actor's rule, saved target, current target, manoeuvre, weapon, first shot and damage. Several [AI shims](tools/audit/shim_ai.c) use a null or empty rule library. Visibility and star membership in the sighting fixture are supplied. The second reference is checked, while the DOS routine's return pointer remains untested. Current evidence cannot settle whether the enemies fire too early or hit too often.
+2. **Damage after detachment.** DOS stored −8 structure where the [port](src/combat.c#L834) clamps to zero after a ten-point hit with two armor left. The native test expects zero. Check subsequent health, criticals, detachment and ejection before changing the clamp. Preserve the four raw differences as open until the gameplay impact is known.
+3. **Mission outcomes.** Replay the nine pilot-sensitive cases and both sides of protect and failure conditions against DOS. Compare internal tables and objective timing. Start with the Mad Dog encounter in Sable Flame.
+4. **Visual and control behavior.** Match simulation ticks, isolate the three trial scenes with persistent pixel differences and compare target cycling during combat. Check the fixed 950 cm aim height in [msim.c](src/msim.c#L6434) on short and tall chassis. The alternate floating-point intersection path differed on five tilted cases in the scale-500 run. The DOS fixed-point path passed.
+5. **Sound and shell.** Compare actual playback, mixing, timing, menus, briefing transitions and save round trips. Sound event order and random draws do not establish audible parity. Keep live networking and other editions separate.
+
+## Repeating the measurement
+
+Use a private copy of the original DOS executable and assets. Keep the audit libraries separate from shipping builds. The reference runs here used an isolated Linux VM with Unicorn. See the [audit tools](tools/audit/) for the local LE-to-ELF conversion.
+
+```sh
+set -e
+sh tools/audit/build.sh
+MW2_ELF=/path/to/mw2dos.elf python3 tools/audit/simdiff.py -j 3 -n 500 -s 278 >simdiff.log
+python3 tools/audit/parity.py simdiff.log
+```
+
+To reproduce the larger run, use `-j 4 -n 3000 -s 20261221`. For stock animation data, extract ANIM records with `prjtool extract MW2.PRJ ANIM <name> <output>` into a private directory. Set `MW2_ANIM_RECORD_DIR` to that directory and run only `dos_animation_frames` at `-n 0` for seeds 278, 20261221 and 20261222.
+
+To include the [scripted pilot](tools/sweep_objectives.c), build the sweep utility and supply an installation with the matching archive. Each scene result is checked separately because the pilot can fail missions.
+
+```sh
+mkdir -p sweeps
+for code in FRM KTF JNR NVA STM MDG HLB RFL SMN TBR GRG WHM MRD WHK DRW ELE TAR BTM
+do
+    loadout="${code}00STD"
+    ./sweep_objectives "$MW2_INSTALL_DIR/MW2.PRJ" -dos -no-fallback -player "$loadout" >"sweeps/$loadout.log" 2>&1 || echo "Inspect $loadout"
+done
+python3 tools/audit/parity.py simdiff.log --sweeps sweeps --frames tools/audit/idle_v278.csv
+```
+
+The example uses the archived v2.78 pixel counts alongside the new simulation results. Use a fresh CSV for a new visual baseline. For privately captured frames, run `python3 tools/audit/parity_frames.py CAPTURE_DIR >idle.csv` with Pillow and NumPy. Supply a whitespace-separated `scene-list`, two DOS runs under `dosframes/<scene><run>/` (runs 1 and 2, files 14.png, 16.png, 18.png) and port captures under `fullframes/<scene>/` (8.png, 10.png, 12.png). Empty fields mean missing evidence. The CSV records counts of matching pixels for each run, DOS repeat agreement, stable pixels and matches among them. Preserve the fixed sample times and record version, seed, failures and exclusions when adding a baseline.

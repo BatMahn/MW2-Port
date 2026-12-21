@@ -98,7 +98,7 @@ static unsigned record_weapon_roll(void *ctx, unsigned bound)
     return 0;
 }
 
-void shim_weapon_parameters(int w, int out[7])
+void shim_weapon_parameters(int w, int out[18])
 {
     const sim_weapon sw = weapon_spec(w);
     combat_unit u = {0};
@@ -110,13 +110,25 @@ void shim_weapon_parameters(int w, int out[7])
     u.weapons[0].location = MEK_CT;
     u.internal[MEK_CT] = 1.0f;
     combat_ai_select(&u, 10000.0f, record_weapon_roll, &bound);
-    out[0] = sw.refire;
-    out[1] = sw.interval;
-    out[2] = combat_weapon_life(w);
-    out[3] = (int)combat_weapon_damage(w);
-    out[4] = (int)lroundf(sw.heat * 65536.0f);
+    /* DOS table order, with both heat values in 16.16 units. */
+    out[0] = combat_weapon_kind(w);
+    out[1] = combat_weapon_visual(w);
+    out[2] = sw.repeat;
+    out[3] = combat_weapon_has_object(w);
+    out[4] = sw.per_volley;
     out[5] = sw.ammo_per_ton;
-    out[6] = (int)bound;
+    out[6] = combat_weapon_sound(w);
+    out[7] = combat_weapon_drop(w);
+    out[8] = (int)combat_weapon_speed(w);
+    out[9] = (int)combat_weapon_damage(w);
+    out[10] = (int)lroundf(sw.heat * 65536.0f);
+    out[11] = (int)lroundf(sw.target_heat * 65536.0f);
+    out[12] = combat_weapon_min_range(w);
+    out[13] = (int)combat_weapon_range(w);
+    out[14] = sw.refire;
+    out[15] = sw.interval;
+    out[16] = combat_weapon_life(w);
+    out[17] = (int)bound;
 }
 
 struct weapon_rolls { const unsigned *values; unsigned *bounds; int used; };
