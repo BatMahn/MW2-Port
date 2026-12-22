@@ -4271,10 +4271,11 @@ def dos_player_side_torso_outline(c):
     from PIL import Image
 
     for loc, lost in ((2, 0x12), (4, 0x28)):
-        run = c.run('_' + str(loc), secs=15, mission='YELLSCN1', dos_look=True,
+        run = c.run('_' + str(loc), secs=16, mission='YELLSCN1', dos_look=True,
                     mech='timbrwlf/tbr00std', throttle=0, twist=0, size='640x480',
                     env={'MW2_RENDER': '640x480', 'MW2_TEST_PHIT': f'10:{loc}:11:120',
-                         'SDL_AUDIODRIVER': 'none'}, shots=[(9, 'whole'), (14, 'damaged')])
+                         'SDL_AUDIODRIVER': 'none'}, keys=[(14.25, 'f6')],
+                    shots=[(9, 'whole'), (14, 'damaged'), (15.5, 'htal')])
         state = run.at(14)
         c((state['gone'] & lost) == lost and not state['dead'], f'location {loc} and its arm destroyed')
         with Image.open(run.shots['whole']) as whole, Image.open(run.shots['damaged']) as damaged:
@@ -4284,6 +4285,13 @@ def dos_player_side_torso_outline(c):
                       if whole.getpixel((x, y)) == (0, 0, 199)]
         red, black = damage.count((255, 24, 24)), damage.count((0, 0, 0))
         c(red > 0 and black > 0, f'location {loc} stays red and the detached arm turns black', str((red, black)))
+        # F6 uses the same detachment bit on both faces (0x2f8b3 and 0x2f999).
+        # Sample the bright band of each bar in YELL_DA, indices 11, 15 and 243.
+        columns = (564, 568, 587) if loc == 2 else (544, 548, 577)
+        with Image.open(run.shots['htal']) as htal:
+            bars = [htal.getpixel((x, 377)) for x in columns]
+        c(bars == [(255, 24, 24), (0, 255, 85), (52, 52, 52)],
+          f'HTAL location {loc} has a red front, intact green rear and grey arm', str(bars))
 
 
 @sequence

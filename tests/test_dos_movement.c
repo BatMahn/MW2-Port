@@ -4,6 +4,64 @@
 #include <assert.h>
 #include <stdio.h>
 
+static void collision_speed(void)
+{
+    /* 0x20a9b: 18133387 >> 2 = 4533346, just below ten scenery HP. */
+    float speed = msim_dos_len(4000000 / 65536.0f, 0, -2133387 / 65536.0f);
+    assert(speed * 65536 == 4533346);
+    assert((combat_dos_collision_damage((int32_t)(speed * 65536)) >> 16) == 9);
+}
+
+static int shatter_sounds;
+static float shatter_centre[3];
+
+static void wreck_sound(void *user, int sound, const float pos[3])
+{
+    (void)user;
+    if (sound != 181) return;
+    shatter_sounds++;
+    for (int k = 0; k < 3; k++) shatter_centre[k] = pos[k];
+}
+
+static void falling_wreck(void)
+{
+    static msim s;
+    s.on_sound = wreck_sound;
+    s.player_centre_h = 550;
+    combat_unit *u = &s.player_unit;
+    /* Zero gravity isolates the two strict tests at 0x273d5 and 0x273de.
+     * A six-centimetre drop can reach or cross the floor. */
+    for (int height = 5; height <= 6; height++) {
+        for (int fast = 0; fast <= 1; fast++) {
+            int32_t origin[3] = {100, height, 200};
+            *u = (combat_unit){.destroyed = 1, .y = (float)height,
+                               .vy = -(0x56276 + fast) / 65536.0f, .dos_vel = {3 << 16, 0}};
+            shatter_sounds = 0;
+            msim_wreck_step(&s, -1, origin, 0, 0, 1.0f / 182, 1);
+            int shatter = height == 5 && fast;
+            assert(u->wreck_stopped && u->dos_wreck_shattered == shatter);
+            assert(origin[0] == (shatter ? 100 : 103) && u->y == (shatter ? 5 : 0));
+            assert(shatter_sounds == shatter);
+            if (shatter) assert(shatter_centre[0] == 100 && shatter_centre[1] == 555 && shatter_centre[2] == 200);
+        }
+    }
+
+    /* 0x2717c: even a slow falling NPC wreck shatters against a live unit. */
+    static world_actor actor;
+    combat_unit wreck = {.destroyed = 1, .y = 100, .vy = -1};
+    s.player_unit = (combat_unit){.y = 100};
+    s.player_radius = 450;
+    s.actor_count = 1;
+    s.actors = &actor;
+    s.units = &wreck;
+    shatter_sounds = 0;
+    msim_wreck_step(&s, 0, actor.mech.origin, 0, 0, 1.0f / 182, 1);
+    assert(wreck.wreck_stopped && wreck.dos_wreck_shattered && wreck.y == 100);
+    assert(shatter_sounds == 1 && shatter_centre[1] == 650);
+    msim_wreck_step(&s, 0, actor.mech.origin, 0, 0, 1.0f / 182, 1);
+    assert(shatter_sounds == 1);
+}
+
 static void landing(void)
 {
     /* 0x273de and 0x28c08 use strict thresholds. Damage truncates the
@@ -57,6 +115,26 @@ static void jets(void)
     assert(combat_dos_jet_state(&u, 1, 6) == JETS_FIRING);
     assert(combat_dos_jets(&u, 1, 6) && u.jet_fuel == 1814);
     assert(u.jets == 3 && u.jet_ddy * 65536 == 5238);
+}
+
+static void lift_wrap(void)
+{
+    /* 0x26fb9: -0x80000000 + (-1940 * 6 >> 1) wraps before IMUL. */
+    combat_unit u = {.vy = -32768.0f};
+    combat_planet planet = {.gravity_g = 1.0f};
+    combat_motion fall = msim_dos_lift(&u, &planet, 0, 6, 0);
+    assert(fall.dy == 196607.0f && fall.vy == 2147472008 / 65536.0f);
+}
+
+static void jet_speed_wrap(void)
+{
+    /* At 0x26bc9 the estimate wraps to -0x20000000, so 0x26bf0
+     * skips drag but forward thrust still applies. */
+    combat_unit u = {.dos_vel = {0x20000000, 0}, .jet_ddy = 5820 / 65536.0f};
+    int32_t move[2];
+    msim_dos_walk(&u, 0, 0, 585 * 182.0f / 64, 1, 3, 6, move);
+    assert(u.dos_vel[0] == 0x20000000 && u.dos_vel[1] == 34920);
+    assert(move[0] == 49152 && move[1] == 1);
 }
 
 static void legs(void)
@@ -145,7 +223,11 @@ int main(void)
     assert(dos_cos(INT32_MAX - 0x5a0000 + 1) == dos_sin(INT32_MIN));
     msim_set_dos(1);
     landing();
+    falling_wreck();
+    collision_speed();
+    lift_wrap();
     jets();
+    jet_speed_wrap();
     legs();
     stride();
     restore_full_detail();

@@ -562,7 +562,7 @@ void msim_wreck_step(msim *s, int actor, int32_t origin[3], float vx, float vz, 
 /* DOS ground approach, directional thrust, and whole-centimetre movement. */
 combat_motion msim_dos_lift(const combat_unit *u, const combat_planet *planet, int jet, int ticks, int first_move);
 /* A movement floor query applies the DOS slope correction to the settled drive servo. */
-float msim_dos_drive_ground(msim *s, float x, float z, float centre_y, float feet_y,
+float msim_dos_drive_ground(msim *s, float x, float z, float centre_y, float feet_y, int landed,
                            float heading, int ticks, float *drive);
 void msim_dos_walk(combat_unit *u, float heading, float drive, float top, int freev, int jet_dir,
                    int ticks, int32_t move[2]);

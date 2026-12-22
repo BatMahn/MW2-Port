@@ -207,10 +207,15 @@ static void side_torso_hits(void)
             combat_hit(&u, 0, arm + 1, first, &seed);
             assert(u.armor[arm] == 2 && !u.breach_sound);
             combat_hit(&u, 11, arm + 1, first, &seed);
-            assert(!u.armor[arm] && !u.internal[arm] && u.breach_sound);
+            assert(!u.armor[arm] && u.internal[arm] == -16 && u.breach_sound);
+            int health = combat_health(&u);
+            assert(combat_structure_left(&u, arm) == 0);
             u.breach_sound = 0;
             combat_hit(&u, 0, arm + 1, first, &seed);
             assert(!u.breach_sound && u.armor[2] == 4);
+            assert(u.internal[arm] == -18 && combat_health(&u) == health);
+            combat_damage_at(&u, 0.25f, arm + 1, &seed);
+            assert(u.internal[arm] == -18.25f && combat_health(&u) == health);
             assert(!u.destroyed && !u.crit_said_n && seed == 1);
         }
     }

@@ -1545,6 +1545,14 @@ static int pick_enemy(const msim *s, int i, float *ex, float *ez, float *ey, flo
     return found;
 }
 
+/* A heat shutdown also sets the unit's 0x10 flag (0x2508c, 0x28261).
+ * Both the claim scan (0x222d7) and node roster (0x23f66) exclude it. */
+static int assignment_down(const msim *s, int i)
+{
+    return (s->powered_down && s->powered_down[i]) ||
+           (msim_dos_int && !s->units[i].dos_turret && s->units[i].shutdown);
+}
+
 /* condition 7's pick (engine 0x10012fd0 -> 0x10012de0): the enemies in iterator order (the player, then the units),
  * keeping each one nearer than all before it; a mech already attacked by a groupmate (state 2 / 3 with it as target)
  * is passed over unless the group's node kind is 4. *nearest = the nearest enemy's distance (the in-range test
@@ -1585,7 +1593,7 @@ static int c7_pick(const msim *s, int i, float *nearest)
             if (q == i || s->actors[q].table != ac->table || !s->armed[q] || s->units[q].destroyed) continue;
             if (mq->state != AI_TARGET && mq->state != AI_ATTACK) continue;
             if (msim_dos_int) {
-                if (s->powered_down && s->powered_down[q]) continue;
+                if (assignment_down(s, q)) continue;
                 wq = dos_assignment(s, q);
             } else if (!pick_enemy(s, q, &a1, &a2, &a3, &a4, &a5, &wq)) continue;
             if (wq == k) { claimed = 1; break; }
@@ -1677,7 +1685,7 @@ static int dos_attacker_handoff(msim *s, int victim, int attacker)
     for (int i = 0; i < s->actor_count; i++) {
         ai_mind *mate = &s->minds[i];
         if (i == victim || s->actors[i].table != table || !s->armed[i] ||
-            s->units[i].destroyed || (s->powered_down && s->powered_down[i])) continue;
+            s->units[i].destroyed || assignment_down(s, i)) continue;
         const int target = dos_assignment(s, i);
         if (target != attacker || (mate->state != AI_TARGET && mate->state != AI_ATTACK)) continue;
         if (mate->dos_scenario_order) return 0;
@@ -1959,10 +1967,15 @@ static int node_state(uint32_t kind, int st)   /* the kind's state test in the c
     default: return 0;
     }
 }
-static int on_target(const msim *s, int q, int code)   /* +0x14e == the target */
+static int on_target(const msim *s, int q, int code)
 {
     const ai_mind *m = &s->minds[q];
-    if ((code >> 16) == 2) return (m->state == AI_TARGET || m->state == AI_ATTACK) ? m->tgt == (code & 0xffff) - 1 : m->node_tgt == code;
+    /* DOS 0x2437c compares the single active reference at +0x14a.
+     * Retaliation can leave an interrupted structure in node_tgt. */
+    if (m->state == AI_TARGET || m->state == AI_ATTACK) {
+        if ((code >> 16) == 2) return m->tgt == (code & 0xffff) - 1;
+        if (msim_dos_int && m->tgt >= -1) return 0;
+    }
     return m->node_tgt == code;
 }
 
@@ -2023,14 +2036,14 @@ static void node_assign(msim *s, int table, int leader)
     kind = n->kind;
     if (kind == 0 || (kind & 0xe10)) return;
     for (q = 0; q < s->actor_count; q++)
-        if (s->actors[q].table == table && s->armed[q] && !s->units[q].destroyed && !(s->powered_down && s->powered_down[q])) members++;
+        if (s->actors[q].table == table && s->armed[q] && !s->units[q].destroyed && !assignment_down(s, q)) members++;
     if (!members) return;
     nt = node_target_list(s, n, code, 40);
     for (k = 0; k < nt; k++) {
         int left = n->need ? n->need : members;
         if (node_target_done(s, table, kind, code[k])) continue;
         for (q = 0; q < s->actor_count && left; q++) {
-            if (s->actors[q].table != table || !s->armed[q] || s->units[q].destroyed || (s->powered_down && s->powered_down[q])) continue;
+            if (s->actors[q].table != table || !s->armed[q] || s->units[q].destroyed || assignment_down(s, q)) continue;
             if (on_target(s, q, code[k]) && node_state(kind, s->minds[q].state)) left--;
         }
         if (!left) continue;
@@ -2058,7 +2071,7 @@ static void node_assign(msim *s, int table, int leader)
     if (!tcode) return;
     for (q = 0; q < s->actor_count && pick < 0; q++) {
         const ai_mind *m = &s->minds[q];
-        if (q == leader || s->actors[q].table != table || !s->armed[q] || s->units[q].destroyed || (s->powered_down && s->powered_down[q])) continue;
+        if (q == leader || s->actors[q].table != table || !s->armed[q] || s->units[q].destroyed || assignment_down(s, q)) continue;
         /* DOS 0x244ac passes the follower's AI record to the weapon
          * check. Only the leader check at 0x24505 uses its combat record. */
         if (m->state == AI_IDLE || (m->state == AI_FOLLOW && (msim_dos_int || !combat_out_of_weapons(&s->units[q])))) pick = q;
@@ -2132,14 +2145,12 @@ static int can_move(const msim *s, float x0, float z0, float x, float z, float y
                     int npc, int debris_contact);
 static int world_impact3(const msim *s, msim *movement, float x0, float z0, float *x, float *z, float y, float *dy, float h, float r,
                          float heading, float *speed, float *across, float *vy, int32_t dos_vel[2], int actor, int debris_contact);
-/* MW2.EXE's vector length (the normalise 0x40500, the collisions 0x20890 / 0x20a50): the octagonal estimate (4 max + mid +
- * min) / 4 of the axis offsets (DOS integers >> 2; here as floats) */
+/* 0x20890 / 0x20a50 measure the attempted velocity in 16.16. Summing
+ * in float can round the estimate up before the final arithmetic shift. */
 static float oct_len(float x, float y, float z)
 {
-    float a = fabsf(x), b = fabsf(y), c = fabsf(z), t;
-    if (a < b) { t = a; a = b; b = t; }
-    if (a < c) { t = a; a = c; c = t; }
-    return (a * 4.0f + b + c) * 0.25f;
+    return approx_len3_dos((int32_t)llrintf(x * 65536.0f), (int32_t)llrintf(y * 65536.0f),
+                           (int32_t)llrintf(z * 65536.0f)) / 65536.0f;
 }
 float msim_dos_len(float x, float y, float z) { return oct_len(x, y, z); }
 static int avoid_obstacles(msim *s, int i, ai_mind *m, float goal_bearing, float ticks);
@@ -3667,7 +3678,8 @@ static void actor_move(msim *s, int i, float dt, int dos_ticks, int starting, in
                         nx = (float)ac->mech.origin[0]; nz = (float)ac->mech.origin[2];
                     } else if (s->bump_with) s->bump_with[i] = 0;
                 }
-                float dy_sub = imp3 ? vy3 * sdt * 182.0f : dt > 0.0f ? dy_frame * sdt / dt : 0.0f;   /* this move's share */
+                /* 0x26fc5 already gave a whole-centimetre DOS move. Only 3D splits it into substeps. */
+                float dy_sub = msim_dos_int ? dy_frame : imp3 ? vy3 * sdt * 182.0f : dt > 0.0f ? dy_frame * sdt / dt : 0.0f;
                 const int clear = !collide || can_move(s, (float)ac->mech.origin[0], (float)ac->mech.origin[2], nx, nz,
                                                       s->units[i].y + dy_done, dy_sub, s->centre_h[i], s->radius[i],
                                                       1, debris_contact);
@@ -3684,9 +3696,10 @@ static void actor_move(msim *s, int i, float dt, int dos_ticks, int starting, in
                 } else if (clear) {
                     /* airborne too, in 3D (0x10019310: every move) */
                     dy_done += dy_sub;
-                    /* the contact count (controller +0xa4, 0x1000b5e0) clears on a free move; a unit that does not move
-                     * keeps it (and counts on) */
-                    if ((int32_t)lrintf(nx) != ac->mech.origin[0] || (int32_t)lrintf(nz) != ac->mech.origin[2]) s->units[i].blocked = 0;
+                    /* DOS 0x200aa clears +0xa4 even for a purely vertical
+                     * move. The zero-step case above retains contact. */
+                    if (msim_dos_int || (int32_t)lrintf(nx) != ac->mech.origin[0] ||
+                        (int32_t)lrintf(nz) != ac->mech.origin[2]) s->units[i].blocked = 0;
                     ac->mech.origin[0] = (int32_t)lrintf(nx);
                     ac->mech.origin[2] = (int32_t)lrintf(nz);
                 } else {   /* walked into the world (engine 0x10019310 -> 0x1000b5e0): the move cut back to the touching
@@ -3775,7 +3788,7 @@ static void actor_move(msim *s, int i, float dt, int dos_ticks, int starting, in
             float probe_y = (msim_dos_int ? y3 : s->units[i].y) - high_flight_lift(s, i);
             float x = (float)ac->mech.origin[0], z = (float)ac->mech.origin[2];
             s->units[i].ground = msim_dos_int
-                ? msim_dos_drive_ground(s, x, z, probe_y + probe_h, y3, dos_heading_before, dos_ticks, &m->spd_servo)
+                ? msim_dos_drive_ground(s, x, z, probe_y + probe_h, y3, imp3 && land3, dos_heading_before, dos_ticks, &m->spd_servo)
                 : msim_ground(s, x, z, probe_y + probe_h);
             /* The 3D controller keeps its drop-braking behavior. DOS sets the held input in ai_step. */
             if (!msim_dos_int && !s->units[i].destroyed && !s->units[i].shutdown &&
@@ -3783,8 +3796,17 @@ static void actor_move(msim *s, int i, float dt, int dos_ticks, int starting, in
             /* DOS 0x271f1 forces a landing on a walkable face. The sound
              * threshold at 0x273db uses the vertical speed after the collision. */
             combat_motion impact = {dy_done, vy3, dos_ticks, land3};
-            if (msim_dos_int) combat_apply_dos_motion(&s->units[i], &s->rng, imp3 ? &impact : &lift);
-            else combat_jets_motion(&s->units[i], m->jet, dt, &s->rng, NULL);
+            if (msim_dos_int) {
+                const combat_motion *motion = imp3 ? &impact : &lift;
+                /* 0x28c55 draws the sound pitch before 0x27443 rolls leg criticals.
+                 * The old feet position is still current at 0x28c35. */
+                const int sound = combat_motion_landing_sound(&s->units[i], motion);
+                if (sound && !s->units[i].destroyed && s->on_sound) {
+                    const float feet[3] = {(float)start_x, start_y, (float)start_z};
+                    s->on_sound(s->shot_user, sound, feet);
+                }
+                combat_apply_dos_motion(&s->units[i], &s->rng, motion);
+            } else combat_jets_motion(&s->units[i], m->jet, dt, &s->rng, NULL);
             if (!msim_dos_int && imp3 && land3)   /* a harmless impact (a ground-like face, the feet in the window) lands it: 0x10019c4e sets
                                   * the feet's height over the ground to -1, so 0x10019e41 stands it on the ground with the
                                   * touch-down's sound and fall damage at the impact's vertical speed, vy 0 */
@@ -3793,16 +3815,10 @@ static void actor_move(msim *s, int i, float dt, int dos_ticks, int starting, in
                 s->units[i].y = y3; s->units[i].vy = vy3; s->units[i].landed_vy = 0;
                 if (s->units[i].y <= s->units[i].ground) combat_land(&s->units[i], vy3, &s->rng);
             }
-            const int landing_sound = combat_landing_sound(s->units[i].landed_vy);
+            const int landing_sound = msim_dos_int ? 0 : combat_landing_sound(s->units[i].landed_vy);
             if (landing_sound && !s->units[i].destroyed && s->on_sound) {   /* the touch-down (0x10019e28 ->
                                                                                                 * 0x1001c0a0): MECMTNSF 0xe6 up to 16.154 cm/tick, MECMTNHD 0xe5 faster, at the mech */
                 float p3[3] = {(float)ac->mech.origin[0], s->units[i].y, (float)ac->mech.origin[2]};
-                if (msim_dos_int) {
-                    /* 0x28be0 reads the old object position before the move is committed. */
-                    p3[0] = (float)start_x;
-                    p3[1] = start_y;
-                    p3[2] = (float)start_z;
-                }
                 s->on_sound(s->shot_user, landing_sound, p3);
             }
         }
@@ -8094,6 +8110,15 @@ static int clist_seg(const msim *s, const float p0[3], const float p1[3], clist_
             best = (float)dos_shot_sphere_contact(segment, sph, (int32_t)e, point, n);
             hit = cand[k];
             memcpy(tt->dos_query_normal, n, sizeof nn);
+            /* 0x1fe8c..0x1fee1: an exact centre start gives no radial
+             * normal. Recover it from the clipped endpoint for movement
+             * without replacing the shape query scratch normal. */
+            if (n[0] == 0 && n[1] == 0 && n[2] == 0) {
+                int32_t radial[3];
+                for (int i = 0; i < 3; i++) radial[i] = (int32_t)point[i] - (int32_t)lrintf(sph[i]);
+                msim_dos_normalize(radial);
+                for (int i = 0; i < 3; i++) n[i] = radial[i] / 65536.0f;
+            }
             memcpy(clipped_dir, segment->dir, sizeof segment->dir);
             continue;
         }
@@ -8713,10 +8738,12 @@ void msim_jet_drag(float thrust, float top_cm_s, float *k, float *B)
  * to centimetres. The horizontal dead zone is applied after the move. */
 static int32_t dos_motion_axis(int32_t *velocity, int32_t accel, int ticks)
 {
-    int64_t dv = (int64_t)accel * ticks;
-    int32_t move = (int32_t)(((int64_t)*velocity + (dv >> 1)) * ticks >> 16);
-    *velocity += (int32_t)dv;
-    return move;
+    /* 0x26f98: only EAX survives the first IMUL and the midpoint ADD.
+     * The displacement IMUL keeps both halves for SHRD. */
+    const int32_t dv = (int32_t)((uint32_t)accel * (uint32_t)ticks);
+    const int32_t mid = (int32_t)((uint32_t)*velocity + (uint32_t)(dv >> 1));
+    *velocity = (int32_t)((uint32_t)*velocity + (uint32_t)dv);
+    return (int32_t)(((int64_t)mid * ticks) >> 16);
 }
 
 /* 0x26d01 .. 0x26f8a: a vertical jet damps upward motion only. A turn
@@ -8755,8 +8782,9 @@ static void dos_motion_plane(int32_t velocity[2], int32_t drive, int32_t sa, int
         accel[0] = (dos_projectile_mul(drive, sa) - velocity[0]) / divide;
         accel[1] = (dos_projectile_mul(drive, ca) - velocity[1]) / divide;
     } else if (jet_dir) {
-        int32_t k, b, x = abs(velocity[0]), z = abs(velocity[1]);
-        int32_t speed = x > z ? x + (z >> 2) : z + (x >> 2);
+        int32_t k, b;
+        /* 0x26ba2 uses the wrapping three-axis estimate with zero Y. */
+        int32_t speed = approx_len3_dos(velocity[0], 0, velocity[1]);
         dos_jet_drag_q16(thrust, top, &k, &b);
         int32_t tx = dos_projectile_mul(thrust, sa), tz = dos_projectile_mul(thrust, ca);
         accel[0] = jet_dir == 1 ? -tz : jet_dir == 2 ? tz : jet_dir == 3 ? tx : -tx;
@@ -8783,6 +8811,8 @@ void msim_dos_walk(combat_unit *u, float heading, float drive, float top, int fr
                      freev, jet_dir, ticks, move);
 }
 
+static void dos_shatter_wreck(msim *s, int unit, const float centre[3]);
+
 /* DOS 0x269ca and 0x2717c, 3D 0x10019ae1: a wreck stops at the last
  * position if either a wall or a unit refuses the proposed airborne move. */
 void msim_wreck_step(msim *s, int actor, int32_t origin[3], float vx, float vz, float dt, int dos_ticks)
@@ -8790,6 +8820,7 @@ void msim_wreck_step(msim *s, int actor, int32_t origin[3], float vx, float vz, 
     combat_unit *u = actor < 0 ? &s->player_unit : &s->units[actor];
     if (dt <= 0.0f || (msim_dos_int && !dos_ticks)) return;
     u->jet_on = 0;
+    if (msim_dos_int && u->dos_wreck_shattered) u->wreck_stopped = 1;
     if (u->wreck_stopped) return;
     if (u->y <= u->ground) {
         u->wreck_stopped = 1;
@@ -8815,14 +8846,21 @@ void msim_wreck_step(msim *s, int actor, int32_t origin[3], float vx, float vz, 
     float after[3] = {x, u->y + h + lift.dy, z}, normal[3], centre[3], velocity[3], radius;
     const int hit_unit = msim_move_unit_contact(s, actor, before, after, normal, centre, &radius, velocity) != -2;
     const int debris_contact = msim_dos_int && !hit_unit && msim_dos_kick_debris(s, actor, before, after, prior_velocity);
-    if (hit_unit || !msim_can_move(s, before[0], before[2], x, z, u->y, lift.dy, h, r, debris_contact)) {
+    const int blocked = hit_unit || !msim_can_move(s, before[0], before[2], x, z, u->y, lift.dy, h, r, debris_contact);
+    if (!blocked) u->ground = msim_ground(s, x, z, u->y + lift.dy + h);
+    /* 0x2717c shatters on a refused move. With no obstruction, 0x273d5
+     * requires penetration and 0x273de a descent faster than the sound
+     * threshold. Both paths detach at the last committed centre. */
+    const int shatter = msim_dos_int && u->destroyed && !u->intact_out &&
+                        (blocked || (u->y + lift.dy < u->ground && combat_landing_sound(lift.vy)));
+    if (blocked || shatter) {
+        if (shatter) dos_shatter_wreck(s, actor, before);
         u->wreck_stopped = 1;
         u->vy = 0;
         return;
     }
     origin[0] = (int32_t)lrintf(x);
     origin[2] = (int32_t)lrintf(z);
-    u->ground = msim_ground(s, x, z, u->y + lift.dy + h);
     combat_jets_motion(u, 0, dt, &s->rng, msim_dos_int ? &lift : NULL);
     u->wreck_stopped = u->y <= u->ground;
 }
@@ -9199,7 +9237,12 @@ int msim_dos_unit_impact(msim *s, int self, const float start[3], float height, 
     if (retry != -2 || world_hit || stopped)
         for (int k = 0; k < 3; k++) bounce[k] *= 2.0f;
     const float clearance = end[1] - height - msim_ground(s, end[0], end[2], end[1]);
-    return normal[1] > COMBAT_DOS_WALKABLE_NORMAL_Y / 65536.0f && clearance < 1000.0f && clearance > -10000.0f;
+    /* 0x27171 restores the contact count even with collision damage off.
+     * A walkable landing at 0x271f6 clears it. */
+    const int landed = normal[1] > COMBAT_DOS_WALKABLE_NORMAL_Y / 65536.0f &&
+                       clearance < 1000.0f && clearance > -10000.0f;
+    mover->blocked = !landed;
+    return landed;
 }
 
 int msim_contact_retest(const float p0[3], const float p1[3], const float q[3], float rr)
@@ -9381,6 +9424,10 @@ static int world_impact3(const msim *s, msim *movement, float x0, float z0, floa
     /* DOS 0x271d9 compares the same fixed-point threshold as the damage test. */
     const float walkable_y = msim_dos_int ? COMBAT_DOS_WALKABLE_NORMAL_Y / 65536.0f : 0.70710677f;
     if (g_block_n[1] > walkable_y && g < 1000.0f && g > -10000.0f) ret |= 2;
+    if (msim_dos_int && movement) {
+        combat_unit *mover = npc ? &movement->units[actor] : &movement->player_unit;
+        mover->blocked = !(ret & 2);
+    }
     return ret;
 }
 
@@ -9589,12 +9636,13 @@ int32_t msim_dos_camera_min_y(const msim *s, float x, float z)
     return ground + (ground > 0 ? 500 : 200);
 }
 
-float msim_dos_drive_ground(msim *s, float x, float z, float centre_y, float feet_y,
+float msim_dos_drive_ground(msim *s, float x, float z, float centre_y, float feet_y, int landed,
                            float heading, int ticks, float *drive)
 {
     float normal[3];
     const float ground = terrain_ground(s, x, z, centre_y, normal, GROUND_DOS_NEAR);
-    if (feet_y > ground || (normal[0] == 0.0f && normal[2] == 0.0f)) return ground;
+    /* 0x271f1 forces a walkable contact to land before the 0x274a1 ground test. */
+    if ((!landed && feet_y > ground) || (normal[0] == 0.0f && normal[2] == 0.0f)) return ground;
     /* 0x274a7 reads the pre-turn leg axes and adds the rounded correction
      * after displacement. Even a one-bit negative servo changes the HUD. */
     const int32_t yaw = (int32_t)lrintf(heading * 65536.0f);

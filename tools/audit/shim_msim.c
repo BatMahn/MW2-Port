@@ -88,7 +88,7 @@ int shim_loaded_nav_radius(unsigned metres)
     return radius;
 }
 
-int shim_dos_sighting_target(const int32_t position[5][3], int range, int claimed, int defending)
+int shim_dos_sighting_target(const int32_t position[5][3], int range, int claimed, int defending, int shutdown, int *owner)
 {
     msim *s = calloc(1, sizeof *s);
     if (!s) return -3;
@@ -117,9 +117,14 @@ int shim_dos_sighting_target(const int32_t position[5][3], int range, int claime
     if (claimed >= 0) {
         minds[2].state = AI_ATTACK;
         minds[2].tgt = claimed - 1;
+        minds[2].dos_scenario_order = 1;
+        units[2].shutdown = shutdown;
     }
     float distance;
     const int target = c7_pick(s, 0, &distance);
+    /* The player is visited first, even if another candidate is closer.
+     * A scenario assignment prevents handoff to the observer (0x21bdd). */
+    *owner = dos_attacker_handoff(s, 0, -1) ? 0 : 3;
     free(s);
     return distance < (float)range ? target + 1 : -1;
 }
@@ -1653,7 +1658,7 @@ unsigned shim_dos_damage_rolls(unsigned index, int location, int damage, int arm
 }
 
 /* Replay the same weapon impacts as the original damage routine. The
- * returned snapshots contain the surviving armor, structure and cue. */
+ * returned snapshots contain signed 16.16 armor and structure, then the cue. */
 void shim_dos_breach(int side, int rear, int offline, int *out)
 {
     combat_unit u = {.human = 1};
@@ -1672,9 +1677,9 @@ void shim_dos_breach(int side, int rear, int offline, int *out)
         u.offline = offline && i == 0;
         combat_hit(&u, weapon[i], locations[i], (i == 0 ? rear : !rear) ? 0 : 180, &seed);
         for (int j = 0; j < 8; ++j) {
-            *out++ = (int)u.armor[j];
-            *out++ = (int)u.rear[j];
-            *out++ = (int)u.internal[j];
+            *out++ = (int)(u.armor[j] * 65536.0f);
+            *out++ = (int)(u.rear[j] * 65536.0f);
+            *out++ = (int)(u.internal[j] * 65536.0f);
         }
         *out++ = u.breach_sound;
     }

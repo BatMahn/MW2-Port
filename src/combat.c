@@ -786,7 +786,7 @@ int combat_dos_damage_level(const combat_unit *u, int loc, int rear, int divisor
     const int64_t scale = u->dos_shade_scale[rear][loc];
     if (!scale || divisor <= 0) return 0;
     int64_t armor = (int64_t)((rear ? u->rear[loc] : u->armor[loc]) * 65536.0f) / divisor;
-    int64_t structure = (int64_t)(u->internal[loc] * 65536.0f);
+    int64_t structure = (int64_t)(combat_structure_left(u, loc) * 65536.0f);
     int level = 15 - (int)(3 * (armor + structure) / (scale * 65536));
     return level > 0 && level < 16 ? level : 0;
 }
@@ -832,7 +832,10 @@ static int damage_location(combat_unit *t, float dmg, int rear, int loc, unsigne
      * not yet destroyed (state 4): the red flash (DAT_1024cce0) */
     if (t->human && (loc == 1 || loc == 3) && !t->destroyed && dmg > 2.0f) t->red_flash = 1;
     if (t->internal[i] < 1e-7f) {
-        t->internal[i] = 0;   /* 0x2578e also resets an already stripped side torso */
+        /* 0x2577f returns before zeroing the structure of a detached
+         * part. Later hits can drive its raw counter negative. A stripped
+         * side torso stays attached (0x257f4 / 0x2580f), so it resets again. */
+        if (loc == 2 || loc == 4) t->internal[i] = 0;
         destroy_location(t, loc);
         return t->destroyed;
     }
@@ -910,7 +913,7 @@ int combat_health(const combat_unit *u)
 {
     int l;
     float h = 0;
-    for (l = 0; l < MEK_LOC_COUNT; l++) h += u->armor[l] + u->rear[l] + u->internal[l];
+    for (l = 0; l < MEK_LOC_COUNT; l++) h += u->armor[l] + u->rear[l] + combat_structure_left(u, l);
     return (int)h;
 }
 

@@ -203,7 +203,8 @@ def dos_sighting_range(rep, rnd, n):
     e.stub(0x1df00, ret=1)
     vec = ctypes.c_int32 * 3
     compare = lib('msim').shim_dos_sighting_target
-    compare.argtypes = [ctypes.POINTER(vec), ctypes.c_int, ctypes.c_int, ctypes.c_int]
+    owner = ctypes.c_int()
+    compare.argtypes = [ctypes.POINTER(vec)] + [ctypes.c_int] * 4 + [ctypes.POINTER(ctypes.c_int)]
     cases = [((9000, 6500, 0), (10000, 0, 0), 105), ((9900, 6000, 0), (12000, 0, 0), 100),
              ((9000, 0, 0), (10000, 6500, 0), 105), ((10000, 0, 0), (10000, 0, 0), 101),
              ((0, 12000, 100), (10000, 0, 0), 110), ((10000, 0, 0), (10000, 0, 0), 100)]
@@ -222,20 +223,26 @@ def dos_sighting_range(rep, rnd, n):
         for unit, point in zip(objects, positions):
             for axis, value in enumerate(point):
                 e.w32(unit + 0x50 + axis * 4, value)
-        for claimed, defending in ((-1, 0), (0, 0), (2, 0), (2, 1)):
+        for claimed, defending, shutdown in ((-1, 0, 0), (0, 0, 0), (2, 0, 0), (2, 1, 0),
+                                             (0, 1, 0), (0, 0, 1), (2, 0, 1)):
+            e.w16(wingman + 0x14, 0x10 if shutdown else 0)
             e.w16(wingman + 0x146, 3 if claimed >= 0 else 0)
             e.w16(wingman + 0x14a, (0x200 | claimed) if claimed >= 0 else 0)
             e.w16(0xa5750 + 0x2e8a + 0x3c, 4 if defending else 1)
-            e.call(0x221c0, eax=observer, edx=0x4201, ebx=metres, ecx=chosen, stack=(nearest,))
+            claimant = e.call(0x221c0, eax=observer, edx=0x4201, ebx=metres, ecx=chosen, stack=(nearest,))
             # The second output is the nearest contact before wingman claims.
             # In this fixture both candidates are units (reference type 0x200).
             expected = e.r16(chosen), e.r16(nearest)
             points = (vec * 5)(*(vec(*p) for p in positions))
-            picked = compare(points, metres * 100, claimed, defending)
+            picked = compare(points, metres * 100, claimed, defending, shutdown, ctypes.byref(owner))
+            if claimed == 0:
+                # 0x22334 saves the claiming pilot even outside the sighting radius.
+                rep.check(claimant == (objects[owner.value] if owner.value else 0),
+                          f'player claim, defend {defending}, shutdown {shutdown}: DOS {claimant:#x}, port {owner.value}')
             if claimed == -1:
                 closest = picked
             actual = tuple(0 if i == -1 else 0x200 | i for i in (picked, closest))
-            rep.check(actual == expected, f'{first}, {second}, {metres} m, claimed {claimed}, defend {defending}: '
+            rep.check(actual == expected, f'{first}, {second}, {metres} m, claimed {claimed}, defend {defending}, shutdown {shutdown}: '
                                           f'DOS {expected}, port {actual}')
 
 @test
@@ -2332,7 +2339,7 @@ def dos_breach_sequence(rep, rnd, n):
                     back = rear if not k else 1-rear
                     e.call(0x26270, eax=unit, edx=damage * 65536, ebx=loc | (back << 15))
                     # DOS can keep negative internal health on a detached limb.
-                    want = [max(0, e.rs32(locations + i*40 + j*4) // 65536)
+                    want = [e.rs32(locations + i*40 + j*4)
                             for i in range(8) for j in range(3)] + [sounds.count(236)]
                     got = snapshots[k*25:(k+1)*25]
                     rep.check(want == got, 'side %d rear %d offline %d hit %d: DOS %s port %s' %

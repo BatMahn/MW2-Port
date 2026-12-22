@@ -70,6 +70,64 @@ static void objective_targets(void)
     msim_set_dos(1);
 }
 
+static void interrupted_coverage(void)
+{
+    setup();
+    mech3d_part part = {0};
+    mech3d world = {.parts = &part, .part_count = 1};
+    struct msim_building building = {.hp = 25, .type = MTBL_K_DESTROY1};
+    sim.world = &world;
+    sim.bld = &building;
+    sim.bld_count = 1;
+    mtbl_node *n = sim.logic.tables[1].nodes;
+    strcpy(part.rec, "TESTAREA");
+    strcpy(n->target, part.rec);
+    n->need = 1;
+    node_assign(&sim, 1, 0);
+    assert(minds[1].state == AI_TARGET && minds[1].node_tgt == 0x40000);
+    node_assign(&sim, 1, 0);
+    assert(minds[0].state == AI_IDLE);
+    /* Retaliation (0x21c0c) shifts the current reference to a unit.
+     * The saved building no longer fulfils the node's one-pilot quota. */
+    ai_dos_push(&minds[1], -2);
+    minds[1].tgt = focus[1] = -1;
+    assert(on_target(&sim, 1, 0x20000));
+    assert(!on_target(&sim, 1, 0x40000));
+    node_assign(&sim, 1, 0);
+    assert(minds[0].state == AI_TARGET && minds[0].node_tgt == 0x40000);
+    focus[1] = -2;
+    assert(ai_dos_pop(&minds[1], 120));
+    assert(on_target(&sim, 1, 0x40000));
+
+    /* A heat-disabled pilot can neither cover the task nor take it. */
+    minds[0].state = AI_IDLE;
+    units[1].shutdown = 1;
+    node_assign(&sim, 1, 0);
+    assert(minds[0].state == AI_TARGET);
+    minds[0].state = minds[1].state = AI_IDLE;
+    node_assign(&sim, 1, 0);
+    assert(minds[0].state == AI_TARGET && minds[1].state == AI_IDLE);
+}
+
+static void heat_shutdown_claims(void)
+{
+    setup();
+    float distance;
+    minds[1].state = AI_ATTACK;
+    minds[1].tgt = -1;
+    minds[1].dos_scenario_order = 1;
+    units[1].heat = units[1].heat_mark = 85;
+    units[1].shutdown_pending = 1;
+    units[1].seq_ticks = 1091;
+    combat_tick_heat(&units[1], 1.0f / 182, 1);
+    assert(!units[1].shutdown && c7_pick(&sim, 0, &distance) == -2);
+    assert(!dos_attacker_handoff(&sim, 0, -1));
+    combat_tick_heat(&units[1], 1.0f / 182, 1);
+    assert(units[1].shutdown && !down[1]);
+    assert(c7_pick(&sim, 0, &distance) == -1);
+    assert(dos_attacker_handoff(&sim, 0, -1));
+}
+
 static void sighting(void)
 {
     float d, x, z, y, face, height;
@@ -478,6 +536,157 @@ static void sweep_resume(void)
     assert(m->twist_demand == 0);
 }
 
+static void landing_slope(void)
+{
+    /* A ramp ascending toward +X. The attempted feet finish 1 cm above
+     * the surface, inside the forced landing window at 0x271d9. */
+    cpoly_t face = {.n = 4, .dos_nrm = {-(1 << 28), 1 << 29, 0},
+                    .v = {{0, 0, 0}, {0, 0, 2000}, {2000, 1000, 2000}, {2000, 1000, 0}}};
+    qnode_t leaf = {.r = {0, 2000, 0, 1000, 0, 2000}, .np = 1};
+    cobj_t tile = {.type = 5};
+    int index = 0, stamp = 0;
+    cell_t cell = {.idx = &index, .n = 1};
+    terrain_t terrain = {.co = &tile, .nco = 1, .ccell = &cell, .stamp = &stamp, .qn = &leaf,
+                         .cp = &face, .qidx = &index, .gw = 1, .gh = 1, .cs = 5000.0f};
+    setup();
+    sim.terrain = &terrain;
+    sim.planet.gravity_g = 1.0f;
+    sim.dos_slope_limit = 0x2000;
+    float drive = 0;
+    assert(msim_dos_drive_ground(&sim, 1000, 1000, 1051, 501, 0, 90, 36, &drive) == 500);
+    assert(drive == 0);
+    assert(msim_dos_drive_ground(&sim, 1000, 1000, 1051, 501, 1, 90, 36, &drive) == 500);
+    assert(drive == -182.0f / 65536.0f);
+
+    /* 198 ms yields 36 DOS ticks. Rescaling a 52 cm drop by float dt
+     * leaves the feet slightly above zero and misses the slope update. */
+    for (int i = 0; i < 4; i++) face.v[i][1] -= 500;
+    leaf.r[2] -= 500;
+    leaf.r[3] -= 500;
+    float height = 550, radius = 100;
+    sim.actor_count = 1;
+    sim.centre_h = &height;
+    sim.radius = &radius;
+    actors[0].unit_class = 1;
+    actors[0].mech.origin[0] = actors[0].mech.origin[2] = 1000;
+    actors[0].mech.heading = 90;
+    units[0].y = 52;
+    units[0].vy = -0.9f;
+    actor_move(&sim, 0, 198 / 1000.0f, 36, 0, 0, 0);
+    assert(units[0].y == 0 && minds[0].spd_servo == -182.0f / 65536.0f);
+    sim.centre_h = sim.radius = NULL;
+    sim.terrain = NULL;
+}
+
+static void sphere_centre_rebound(void)
+{
+    setup();
+    int index = 0, stamp = 0;
+    cell_t cell = {.idx = &index, .n = 1};
+    cobj_t object = {.type = 3, .sph = {500, 550, 500, 200}};
+    terrain_t terrain = {.co = &object, .nco = 1, .ccell = &cell, .stamp = &stamp,
+                         .gw = 1, .gh = 1, .cs = 2000};
+    mech3d_part part = {0};
+    mech3d world = {.part_count = 1, .parts = &part};
+    sim.world = &world;
+    sim.terrain = &terrain;
+    /* 0x1c737 uses the start for an inside hit, then 0x1fea9
+     * recovers the missing normal from the ten-centimetre clip. */
+    assert(!msim_can_move(&sim, 500, 500, 485, 500, 0, 0, 550, 100, 0));
+    assert(g_block_n[0] == -1 && g_block_n[1] == 0 && g_block_n[2] == 0);
+    assert(terrain.dos_query_normal[0] == 0);
+    assert(!msim_can_move(&sim, 501, 500, 485, 500, 0, 0, 550, 100, 0));
+    assert(g_block_n[0] == 1 && terrain.dos_query_normal[0] == 1);
+    sim.world = NULL;
+    sim.terrain = NULL;
+}
+
+static void movement_contacts(void)
+{
+    setup();
+    float height = 550, radius = 100;
+    sim.actor_count = 1;
+    sim.centre_h = &height;
+    sim.radius = &radius;
+    sim.player_centre_h = height;
+    sim.player_radius = radius;
+    sim.player[2] = 150;
+    actors[0].unit_class = 1;
+    /* The unit is projected away from the player. Damage is disabled. */
+    actor_move(&sim, 0, 1.0f / 182, 1, 0, 0, 0);
+    assert(units[0].blocked && actors[0].mech.origin[2] == -50);
+    /* Landing on the other unit clears the previous contact. */
+    actors[0].mech.origin[2] = 150;
+    units[0].blocked = 1;
+    units[0].y = 100;
+    units[0].dos_vel[1] = 0;
+    actor_move(&sim, 0, 1.0f / 182, 1, 0, 0, 0);
+    assert(!units[0].blocked && units[0].y == 0);
+    /* Moving straight up into free space clears a previous wall hit. */
+    sim.player[2] = 10000;
+    units[0].blocked = 1;
+    units[0].vy = 3;
+    actor_move(&sim, 0, 1.0f / 182, 1, 0, 0, 0);
+    assert(!units[0].blocked && units[0].y == 3);
+    /* The player's wall rebound counts even with damage disabled. */
+    int index = 0, stamp = 0;
+    cell_t cell = {.idx = &index, .n = 1};
+    cobj_t wall = {.type = 0, .box = {800, 1000, 500, 600, 400, 600},
+                   .sph = {900, 550, 500, 150}};
+    terrain_t terrain = {.co = &wall, .nco = 1, .ccell = &cell, .stamp = &stamp,
+                         .gw = 1, .gh = 1, .cs = 2000};
+    mech3d_part part = {0};
+    mech3d world = {.part_count = 1, .parts = &part};
+    sim.world = &world;
+    sim.terrain = &terrain;
+    sim.actor_count = 0;
+    float x = 800, z = 500, dy = 0, speed = 0, vy = 0;
+    int32_t velocity[2] = {10 << 16, 0};
+    msim_world_impact3(&sim, 500, 500, &x, &z, 0, &dy, height, radius, 90, &speed, NULL, &vy, velocity, 0);
+    assert(sim.player_unit.blocked && x < 800);
+    setup();
+}
+
+static void landing_pitch(void *user, int sound, const float feet[3])
+{
+    int32_t bearing;
+    int delay;
+    assert(sound == 0xe5 && feet[1] == 1);
+    *(unsigned *)user = sim.dos_random_index;
+    msim_dos_sound_at(&sim, 0, 0, 1000, 0, 1, &bearing, &delay);
+}
+
+static void landing_before_criticals(void)
+{
+    setup();
+    const int previous_damage = combat_damage_live;
+    combat_damage_live = 1;
+    unsigned pitch_index = UINT_MAX;
+    float height = 550, radius = 100;
+    sim.actor_count = 1;
+    sim.centre_h = &height;
+    sim.radius = &radius;
+    sim.on_sound = landing_pitch;
+    sim.shot_user = &pitch_index;
+    actors[0].unit_class = 1;
+    units[0].dos_roll = ms_roll;
+    units[0].dos_roll_context = &sim;
+    units[0].y = 1;
+    units[0].vy = -18;
+    units[0].internal[7] = units[0].internal[6] = 100;
+    units[0].slot_count[7] = 1;
+    /* 0x40d58 consumes 1 for pitch. If damage goes first, 1 then 12
+     * destroys the left leg instead of rolling 12 % 5 then 99. */
+    sim.dos_random[0] = 1;
+    sim.dos_random[1] = 12;
+    sim.dos_random[2] = 99;
+    actor_move(&sim, 0, 1.0f / 182, 1, 0, 0, 0);
+    assert(pitch_index == 0 && !units[0].loc_gone[7]);
+    assert(units[0].internal[7] < 100 && sim.dos_random_index == 5);
+    combat_damage_live = previous_damage;
+    setup();
+}
+
 int main(void)
 {
     /* DOS 0x5183d wraps before arithmetic right shift, including NEG of INT_MIN. */
@@ -486,6 +695,12 @@ int main(void)
     assert(approx_len3_dos(0, -536870912, 0) == -536870912);
     assert(approx_len3_dos(INT32_MIN, 0, 0) == -536870912);
     objective_targets();
+    landing_before_criticals();
+    movement_contacts();
+    sphere_centre_rebound();
+    landing_slope();
+    interrupted_coverage();
+    heat_shutdown_claims();
     sighting();
     dispatch();
     orders();

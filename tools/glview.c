@@ -5510,6 +5510,61 @@ static dmg_set *target_outline(prj_archive *ma, const char *skel)
     entry->ok = load_damage_outline(ma, skel, entry->lvl, entry->regions);
     return entry->ok ? entry : NULL;
 }
+/* 0x31520 draws a vertical run with inclusive endpoints. The four bands
+ * have integer widths, with the extra pixels on the right. */
+static void dos_htal_run(const hud_win *win, int x, int y, int width, int length, int colour)
+{
+    const int mid = width / 2;
+    const int edge[] = {0, mid / 2, mid, mid + (width - mid) / 2, width};
+    static const int shade[] = {1, 0, 1, 2};
+    if (length <= 0) return;
+    for (int i = 0; i < 4; i++) {
+        int dx = edge[i + 1] - edge[i];
+        if (dx > 0)
+            hud_rect(g_hud, (x + edge[i]) * win->ux, y * win->uy, dx * win->ux,
+                     (length + 1) * win->uy, HP(colour - shade[i]));
+    }
+}
+
+static void draw_dos_htal(const combat_unit *u)
+{
+    /* 0x2f3f1..0x2f4e1 rounds positions, bar width and maximum height
+     * in the lower CPIT window before halving the torso widths. */
+    static const int positions[] = {0x2323, 0x7373, 0x5a5a, 0x4141, 0xaaab, 0x9192, 0xe1e2, 0xc8c9};
+    static const int labels[] = {0x1e1e, 0x5050, 0x9697, 0xd2d3};
+    static const char *const letters[] = {"H", "T", "A", "L"};
+    const hud_win win = cpit_window(2, 0x1414, 0x5555);
+    const int width = win.rx - win.x0;
+    const int height = fx16_round((long long)(win.y1 - win.y0) * 0x8000);
+    const unsigned detached = mech3d_fly_mask(u->loc_gone);
+    int maximum = 0;
+    for (int i = 0; i < 4; i++) {
+        const hud_win label = cpit_window(2, labels[i], 0x199a);
+        hud_text(g_hud, label.rx * label.ux, label.ry * label.uy, letters[i], HP(6));
+    }
+    for (int i = 0; i < MEK_LOC_COUNT; i++)
+        if (u->armor_max[i] > maximum) maximum = u->armor_max[i];
+    if (maximum <= 0) return;
+    for (int i = 0; i < MEK_LOC_COUNT; i++) {
+        const int faces = i >= MEK_RT && i <= MEK_LT ? 2 : 1;
+        const int span = width / faces;
+        const int left = win.x0 + fx16_round((long long)(win.x1 - win.x0) * positions[i]);
+        for (int rear = 0; rear < faces; rear++) {
+            /* 0x2f8b3 and 0x2f999 check detachment. Side torsos stay
+             * attached. Scale the 16.16 armor before truncating to rows. */
+            const int x = left + rear * span;
+            const int64_t start = rear ? u->rear_max[i] : u->armor_max[i];
+            const int64_t armor = llroundf((rear ? u->rear[i] : u->armor[i]) * 65536.0f);
+            const int full = (int)(start * height / maximum);
+            const int gone = (detached >> (i + 1)) & 1;
+            const int length = gone ? 0 : (int)(armor * height / ((int64_t)maximum * 65536));
+            const int colour = gone ? 0xf3 : armor > start * 16384 ? 3 : 11;
+            dos_htal_run(&win, x, win.ry, span, length, 15);
+            dos_htal_run(&win, x, win.ry + length, span, full - length, colour);
+        }
+    }
+}
+
 static int loc_nibble(const combat_unit *tu, int gq);
 static int dos_hud_level(const combat_unit *u, int loc);
 /* a unit's outline: 15 regions coloured by its locations' damage (as the player's, engine 0x1001b620) */
@@ -8927,7 +8982,9 @@ static int pl_move(float dt, float top)
             } else g_pl_contact = -2;
         }
         /* tested airborne too, in 3D (0x10019310 runs 0x1000b5e0 on every move with the frame's vertical part) */
-        float dy_sub = g_pl_imp3 ? g_pl_vy3 * dt * 182.0f : g_pl_dt > 0.0f ? g_pl_dy_frame * dt / g_pl_dt : 0.0f;   /* this move's share */
+        /* DOS uses the full integer displacement even when dt is inexact. */
+        float dy_sub = msim_dos_int ? g_pl_dy_frame : g_pl_imp3 ? g_pl_vy3 * dt * 182.0f :
+                       g_pl_dt > 0.0f ? g_pl_dy_frame * dt / g_pl_dt : 0.0f;
         const int clear = !collide || msim_can_move(&g_sim, (float)g_pl.origin[0], (float)g_pl.origin[2], nx, nz,
                          g_sim.player_unit.y + g_pl_dy_done, dy_sub, g_sim.player_centre_h, g_sim.player_radius, debris_contact);
         if (clear && msim_dos_int && collide && g_sim.player_unit.blocked && dy_sub == 0.0f &&
@@ -9867,14 +9924,14 @@ static void test_dump(const char *tag)
     /* the HUD's palette: colour 13 (the index the time-of-day records differ in) as RRGGBB, and its slot (3D editions) */
     printf(" hudc13=0x%02x%02x%02x hudslot=%d", (int)lrintf(g_hp[13][0] * 255.0f), (int)lrintf(g_hp[13][1] * 255.0f), (int)lrintf(g_hp[13][2] * 255.0f), g_hud_slot);
     printf(" parmor=");   /* armour + structure per location 1-8 */
-    for (i = 0; i < 8; i++) printf("%s%.1f", i ? "," : "", (double)(pu->armor[i] + pu->internal[i]));
+    for (i = 0; i < 8; i++) printf("%s%.1f", i ? "," : "", (double)(pu->armor[i] + combat_structure_left(pu, i)));
     if (test_drop_actor >= 0) {   /* MW2_TEST_DROP's actor */
         const combat_unit *au = &g_sim.units[test_drop_actor];
         int ag = 0;
         for (i = 0; i < 8; i++) ag |= (au->loc_gone[i] != 0) << i;
         printf(" a_draw=%d a_y=%.0f a_vy=%.2f a_ground=%.0f a_gone=0x%02x a_health=%d a_x=%d a_z=%d a_dead=%d a_armor=", g_actors[test_drop_actor].mech.origin[1], (double)au->y, (double)au->vy, (double)au->ground, ag, combat_health(au),
                g_actors[test_drop_actor].mech.origin[0], g_actors[test_drop_actor].mech.origin[2], au->destroyed);
-        for (i = 0; i < 8; i++) printf("%s%.1f", i ? "," : "", (double)(au->armor[i] + au->internal[i]));
+        for (i = 0; i < 8; i++) printf("%s%.1f", i ? "," : "", (double)(au->armor[i] + combat_structure_left(au, i)));
     }
     printf("\n");
     fflush(stdout);
@@ -12317,7 +12374,7 @@ int main(int argc, char **argv)
                 g_sim.player_unit.ground = msim_dos_int && !controls_paused && player_moves
                     ? msim_dos_drive_ground(&g_sim, (float)g_pl.origin[0], (float)g_pl.origin[2],
                                             feet_after_move + g_sim.player_centre_h, feet_after_move,
-                                            g_pl_motion_heading, g_pl_motion_ticks, &g_spd_srv)
+                                            g_pl_imp3 && g_pl_land3, g_pl_motion_heading, g_pl_motion_ticks, &g_spd_srv)
                     : msim_ground(&g_sim, (float)g_pl.origin[0], (float)g_pl.origin[2], g_sim.player_unit.y + g_sim.player_centre_h);
                 if (!controls_paused) {
                     const bool *ks = test_ks();   /* TEST hook: + MW2_HOLD */
@@ -12386,8 +12443,17 @@ int main(int argc, char **argv)
                     if (player_moves) {
                         float y3 = g_sim.player_unit.y + g_pl_dy_done;
                         combat_motion impact = {g_pl_dy_done, g_pl_vy3, dos_ticks, g_pl_land3};
-                        combat_jets_motion(&g_sim.player_unit, jet, dt, &g_sim.rng,
-                                           msim_dos_int ? (g_pl_imp3 ? &impact : &g_pl_lift) : NULL);
+                        const combat_motion *motion = msim_dos_int ? (g_pl_imp3 ? &impact : &g_pl_lift) : NULL;
+                        const int sound = motion ? combat_motion_landing_sound(&g_sim.player_unit, motion) : 0;
+                        if (sound) {
+                            /* 0x28be0 starts the jolt and draws the pitch at the old feet
+                             * before the fall damage and jump-jet controller run. */
+                            const int32_t direction[3] = {0, 65536, 0};
+                            const float feet[3] = {g_dos_gait_pos[0], g_dos_gait_pos[1] - g_sim.player_centre_h, g_dos_gait_pos[2]};
+                            dos_jolt_start(direction, g_sim.now + frame_ms, dos_ticks);
+                            snd_at(sound, feet, 0, snd_cockpit());
+                        }
+                        combat_jets_motion(&g_sim.player_unit, jet, dt, &g_sim.rng, motion);
                         if (!msim_dos_int && g_pl_imp3 && g_pl_land3) combat_land(&g_sim.player_unit, g_pl_vy3, &g_sim.rng);   /* harmless: landed (0x10019c4e) */
                         else if (!msim_dos_int && g_pl_imp3) {   /* a move refused in 3D (pl_move): where the impact left it, the reflected vertical velocity */
                             g_sim.player_unit.y = y3; g_sim.player_unit.vy = g_pl_vy3; g_sim.player_unit.landed_vy = 0;
@@ -12419,23 +12485,14 @@ int main(int argc, char **argv)
                      * at the mech (0x10032bf0, positional), and for the player the camera jolt 0x1001c120(0, -vy, 0); a
                      * destroyed mech lands as a wreck (0x1000c4d0) without either. The port had sounded 0xf0 (that is the
                      * object-landing branch, 0x10019c1d) */
-                    const int landing_sound = combat_landing_sound(g_sim.player_unit.landed_vy);
+                    const int landing_sound = msim_dos_int ? 0 : combat_landing_sound(g_sim.player_unit.landed_vy);
                     if (landing_sound && player_moves) {
                         /* the call passes DAT_1024e678 (set in camera mode 0, 0x1002e673) as 0x10032ad0's halving flag: half
                          * volume in the cockpit view; at the feet (+0xcc below the origin) ~10 m from the eye -> 0x10032f60
                          * 100. DOSBox WHITSCN1 / PLUMSCN1 drops: MECMTNHD 0.49 / 0.50x the start's MECTURX2 (which passes
                          * the flag inverted: full in the cockpit) */
-                        if (msim_dos_int) {
-                            /* 0x28c21 still sees the old object centre, saved before pl_locomote. */
-                            const float feet[3] = {g_dos_gait_pos[0], g_dos_gait_pos[1] - g_sim.player_centre_h, g_dos_gait_pos[2]};
-                            snd_at(landing_sound, feet, 0, snd_cockpit());
-                            const int32_t direction[3] = {0, 65536, 0};
-                            /* Movement starts the jolt before DOS counts the landing frame. */
-                            dos_jolt_start(direction, g_sim.now + frame_ms, dos_ticks);
-                        } else {
-                            if (g_sfx) { float p3[3]; snd_player_pos(p3); snd_at(landing_sound, p3, 0, snd_cockpit()); }
-                            jolt_start(0.0f, -g_sim.player_unit.landed_vy, 0.0f, g_sim.now);
-                        }
+                        if (g_sfx) { float p3[3]; snd_player_pos(p3); snd_at(landing_sound, p3, 0, snd_cockpit()); }
+                        jolt_start(0.0f, -g_sim.player_unit.landed_vy, 0.0f, g_sim.now);
                     }
                     {   /* the nav's visited flag 0x20 (RRNP on the radar, the autopilot skips it, the objectives' "visited"
                          * test 0x10009ab0) is set in three places only, each with MECNAVPT 0xe7 when new: the autopilot's
@@ -14882,6 +14939,8 @@ int main(int argc, char **argv)
                         if (!full) hud_clip_off(g_hud);
                     }
                 }
+            } else if (msim_dos_int && g_layout_n > 2 && g_htal && !g_dmg_off && !hud_dead) {
+                draw_dos_htal(pu);
             } else if (g_htal && !g_dmg_off && !hud_dead) {
                 /* H T A L (DOS, F6; engine 0x1001b890, DOS 0x2f790): armour bars hanging from a line a third down the
                  * lower window (0x5555 of its height, y 375.6), torsos as half-width front / rear pairs, blue letters

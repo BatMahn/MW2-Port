@@ -312,6 +312,12 @@ extern float combat_last_age;   /* the age (slot +0x10 at release) of the projec
 int   combat_weapon_drop(int w);    /* table +0x28: 1 = falls under gravity (MG, Streak, Narc, AMS) */
 /* Old instant-hit helper (trigger + resolve with range odds); kept for tests. */
 int  combat_fire(combat_unit *u, combat_unit *target, float distance, float rel_angle, unsigned *rng);
+/* A detached part may have a negative internal counter. The DOS status
+ * record at 0x44d07 reports zero for that location. */
+static inline float combat_structure_left(const combat_unit *u, int i)
+{
+    return u->internal[i] > 0 ? u->internal[i] : 0;
+}
 int  combat_health(const combat_unit *u);
 /* The pilot overrides a pending shutdown (engine flag 8, message "Shutdown sequence overridden"). */
 void combat_override(combat_unit *u);
@@ -337,6 +343,11 @@ int   combat_jets_firing(const combat_unit *u, int jetting, float dt);
 /* a touch-down at vertical speed vy (cm/tick) as combat_jets lands: fall damage beyond 16.154 cm/tick (Collision Damage on),
  * landed_vy set, y = ground, vy 0 - a harmless 3D impact lands the unit (engine 0x10019c4e -> 0x10019e41) */
 int combat_landing_sound(float vy);
+/* DOS 0x273d5..0x27406 checks the proposed move before applying leg damage. */
+static inline int combat_motion_landing_sound(const combat_unit *u, const combat_motion *motion)
+{
+    return motion->landed || u->y + motion->dy < u->ground ? combat_landing_sound(motion->vy) : 0;
+}
 void combat_land(combat_unit *u, float vy, unsigned *rng);
 /* Collision speed is in cm/tick. Heading and torso twist are supplied
  * separately in degrees so DOS can compare the bearing in 16.16 units. */

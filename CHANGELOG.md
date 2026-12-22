@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.81 (2026-12-21)
+
+- Fix DOS pilots counting an interrupted building attack as active while retaliating against another mech. Pilots shut down by heat also stop claiming enemies and receiving mission assignments.
+- Match the DOS F6 armor display at different resolutions, including fractional damage, the front and rear torso bars, and the colors for stripped torsos and detached arms.
+- Preserve DOS internal damage counters on repeated hits to detached parts. Destroyed locations still contribute zero health.
+- Apply slope resistance on landing, preserve whole-centimeter vertical movement and clear stale collision state after a free vertical move.
+- Restore the DOS order of landing sounds and damage rolls, which can change leg critical hits after a hard landing.
+- Break apart falling wrecks on impact and recover the rebound direction when movement starts at the center of a spherical obstacle.
+- Match DOS rounding for collision damage and 32-bit arithmetic at extreme fall and jump-jet velocities.
+
 ## v2.80 (2026-12-21)
 
 - Fix purple HUD lettering edges and discolored menu borders in high-resolution DOS missions that retain sky or ground pixels, including Velvet Hammer. Thanks to [KHORG](https://www.vogons.org/viewtopic.php?p=1463674#p1463674) for the report.
