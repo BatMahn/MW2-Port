@@ -3978,6 +3978,29 @@ def dos_vga_pane_aspect(c):
 
 
 @sequence
+def dos_velvet_hammer_hud_colours(c):
+    """An indexed sky must not bleed false palette colours into filtered cockpit overlays."""
+    from PIL import Image
+
+    run = c.run(secs=14, mission='MAROSCN1', mech=None, throttle=0, twist=0,
+                dos_look=True, size='1920x1080', keys=[(11, 'esc')], shots=[(10, 'hud'), (13, 'menu')],
+                env={'MW2_CLAN': '0', 'SDL_AUDIODRIVER': 'none'})
+    with Image.open(run.shots['menu']) as image:
+        # The upper bevel uses only the grey ramp. Check that the menu actually drew too.
+        region = image.crop((630, 176, 1180, 188)).convert('RGB')
+        pixels = [region.getpixel((x, y)) for y in range(region.height) for x in range(region.width)]
+        tinted = sum(max(rgb) - min(rgb) > 4 for rgb in pixels)
+        c(sum(g > 100 for _, g, _ in pixels) > 2000 and tinted == 0,
+          'the pause menu bevel is visible and neutral', str(tinted))
+    with Image.open(run.shots['hud']) as image:
+        region = image.crop((1480, 84, 1700, 220)).convert('RGB')
+        pixels = [region.getpixel((x, y)) for y in range(region.height) for x in range(region.width)]
+        green = sum(g > b + 40 for _, g, b in pixels)
+        purple = sum(b > g + 10 for _, g, b in pixels)
+        c(green > 100 and purple == 0, 'weapon labels are green without purple fringes', str((green, purple)))
+
+
+@sequence
 def dos_retains_arena_sky_pixels(c):
     """The Falcon Trial preserves pixels outside the sky geometry through palette changes."""
     from PIL import Image
@@ -4240,6 +4263,27 @@ def damage_outline_from_hud_record(c):
         r = c.run('_' + nm, secs=UP + 1, mech=mech, shots=[(UP, 'o')], size='1024x768')
         n = count_px(r.shots['o'], lit, box)
         c(n > 300, nm + ': its damage outline drawn', '%d px' % n)
+
+
+@sequence
+def dos_player_side_torso_outline(c):
+    """0x2f6e6 tests detachment separately from loss of structure on both sides."""
+    from PIL import Image
+
+    for loc, lost in ((2, 0x12), (4, 0x28)):
+        run = c.run('_' + str(loc), secs=15, mission='YELLSCN1', dos_look=True,
+                    mech='timbrwlf/tbr00std', throttle=0, twist=0, size='640x480',
+                    env={'MW2_RENDER': '640x480', 'MW2_TEST_PHIT': f'10:{loc}:11:120',
+                         'SDL_AUDIODRIVER': 'none'}, shots=[(9, 'whole'), (14, 'damaged')])
+        state = run.at(14)
+        c((state['gone'] & lost) == lost and not state['dead'], f'location {loc} and its arm destroyed')
+        with Image.open(run.shots['whole']) as whole, Image.open(run.shots['damaged']) as damaged:
+            # YELL_DA maps healthy lines to index 6, destroyed but attached
+            # sections to 11 and detached sections to 0.
+            damage = [damaged.getpixel((x, y)) for y in range(352, 430) for x in range(532, 610)
+                      if whole.getpixel((x, y)) == (0, 0, 199)]
+        red, black = damage.count((255, 24, 24)), damage.count((0, 0, 0))
+        c(red > 0 and black > 0, f'location {loc} stays red and the detached arm turns black', str((red, black)))
 
 
 @sequence

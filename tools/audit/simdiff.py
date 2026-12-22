@@ -122,6 +122,8 @@ def dos_objective_nav_reach(rep, rnd, n):
         (20000, 0, 0, 20000), (20000, 1, 0, 20000), (19999, 200, 0, 20000),
         (0, 0, 20000, 0), (0, 1, 20000, -1),
         (65536, 0, 3000, 3000), (65536, 1, 3000, 3000),
+        # GREYGOU1, a Timber Wolf west of Rho with its centre 550 cm above the nav.
+        (-41997, 550, 0, 42000), (-41996, 550, 0, 42000),
     ]
     for _ in range(n):
         scale = rnd.randint(1, 60000)
@@ -4652,6 +4654,71 @@ def dos_ai_start_decision(rep, rnd, n):
                        len(bounds), bounds[0] if bounds else 0]
                 L.shim_start_decision(man, queued, first, out)
                 rep.check(dos == list(out), f'man {man} queue {queued} roll {first}: DOS {dos}, port {list(out)}')
+
+
+@test
+def dos_ai_contact_rules(rep, rnd, n):
+    """GREYSCN1 Kit Fox combat clauses. Check 0x21770 merge order and 0x215f0 transition requests."""
+    compare = lib('ai').shim_contact_rules
+    compare.restype = None
+    # Only TARGET and ATTACK rows. The destroy programs have no overrides in these states.
+    # Columns are condition, reference, metres, action, next state and destination reference.
+    defaults = {2: [(3, 0x40, 350, 0, 3, 0x25), (6, 0x40, 0, 3, 5, 0x2201), (2, 0x2101, -4, 3, 8, 0x25)],
+                3: [(6, 0x40, 0, 3, 5, 0x2201), (2, 0x2101, -4, 3, 8, 0x25), (2, 0x40, 350, 0, 2, 0x25)]}
+    orders = {'destroy': {}, 'FRECON': {2: [(3, 0x40, 250, 0, 3, 0x25)], 3: [(6, 0x40, 0, 3, 5, 0x2201)]},
+              'LRECON': {3: [(6, 0x40, 0, 3, 8, 0x2100), (2, 0x40, 250, 0, 2, 0x40)]}}
+    cases = [(d + off, 0) for d in (25000, 35000) for off in (-1, 0, 1)]
+    for _ in range(n):
+        d = rnd.choice((25000, 35000))
+        x = rnd.randint(-d, d)
+        z = math.isqrt(d*d - x*x)
+        cases.extend((x, z + off) for off in (-1, 0, 1))
+    for state, order in product((2, 3), orders):
+        e = emu()
+        player, actor, merged = e.alloc(0x200), e.alloc(0x200), e.alloc(32)
+        e.w32(PLAYER, 0)
+        e.w32(0x961c8, 2)
+        for idx, unit in enumerate((player, actor)):
+            e.w32(0xf8a40 + 4 * idx, unit)
+            e.w32(unit + 4, idx)
+            e.w32(unit + 0x40, unit)
+        e.w32(actor + 0x114, merged)
+        e.w16(actor + 0x146, state)
+        e.w16(actor + 0x14a, 0x200)
+        e.w32(actor + 0x166, 0x1000)
+        e.stub(0x1df00, ret=1)
+        e.stub(0x21b40)  # no retaliation pending
+        rows, ids = [], {}
+        for slot, rules in enumerate((defaults[state], orders[order].get(state, []))):
+            if not rules:
+                continue
+            program = e.alloc(6 + 12 * len(rules))
+            e.w32(actor + 0x118 + 4 * slot, program)
+            e.write(program, struct.pack('<3H', 1, state, len(rules)))
+            for j, rule in enumerate(rules):
+                addr = program + 6 + 12 * j
+                e.write(addr, struct.pack('<HHhBHhx', *rule))
+                ids[addr] = slot * 16 + j
+                rows.append((slot, *rule))
+        e.call(0x21770, eax=actor)
+        sequence = []
+        for i in range(7):
+            addr = e.r32(merged + i * 4)
+            if not addr:
+                break
+            sequence.append(ids[addr])
+        data = ((ctypes.c_int * 7) * len(rows))(*rows)
+        for x, z in cases:
+            e.w32(player + 0x50, x)
+            e.w32(player + 0x58, z)
+            entered = []
+            e.stub(0x232c0, lambda cpu: entered.append(cpu.reg('edx')) or 1)
+            fired = e.call(0x215f0, eax=actor)
+            dos = (sequence, fired, entered[-1] if entered else state)
+            out = (ctypes.c_int * 9)()
+            compare(state, x, z, data, len(rows), out)
+            port = (out[1:1+out[0]], out[7], out[8])
+            rep.check(dos == port, f'{order} state {state} ({x},{z}): DOS {dos}, port {port}')
 
 
 def run_test(name, n, seed):

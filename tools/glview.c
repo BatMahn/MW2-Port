@@ -1959,6 +1959,7 @@ static int proj_slot_w(int w)
 /* ---- the original resolutions (render=320x200 / 640x480 / 1024x768): an off-screen frame, then shown in blocks */
 /* g_lr_fbo[0]: the full frame, [1]: the 320 x 200 frame - render targets of the backend */
 static rb_tex g_lr_fbo[2];
+static rb_tex g_dos_rgb;   /* resolved scene for filtered cockpit overlays */
 #ifndef MW2_RB_GL12
 static rb_tex g_modern_scene;
 static int g_modern_scene_w, g_modern_scene_h;
@@ -1992,6 +1993,8 @@ static int lowres_target(int w, int h, int rgb565, int samples, int indexed)
 {
     if (g_lr_fbo[0] && g_lr_w == w && g_lr_h == h && g_lr_565 == rgb565 &&
         g_lr_samples == samples && g_lr_index_requested == indexed) return 0;
+    if (g_dos_rgb) rb_tex_delete(g_dos_rgb);
+    g_dos_rgb = 0;
     if (g_lr_fbo[0]) rb_tex_delete(g_lr_fbo[0]);
     g_lr_fbo[0] = 0;
 #ifndef MW2_RB_GL12
@@ -2010,10 +2013,19 @@ static int lowres_target(int w, int h, int rgb565, int samples, int indexed)
     g_lr_w = w; g_lr_h = h; g_lr_565 = rgb565; g_lr_samples = samples;
     return g_lr_fbo[0] ? 0 : -1;
 }
+static void dos_resolve(rb_tex src, float xmin, float ymin, float xmax, float ymax)
+{
+#ifdef MW2_RB_GL12
+    rb_gl12_indexed_present(src, g_dos_palette_texture, xmin, ymin, xmax, ymax);
+#else
+    hud_draw_screen_texture(src, xmin, ymin, xmax, ymax, 1.0f, g_dos_palette_texture);
+#endif
+}
+
 static void lowres_present(int ow, int oh)
 {
     int sw = g_frame_320 ? 320 : g_lr_w, sh = g_frame_320 ? 200 : g_lr_h;
-    rb_tex src = g_frame_320 && g_tex_kind != 3 ? g_lr_fbo[1] : g_lr_fbo[0];
+    rb_tex src = g_frame_320 && g_tex_kind != 3 ? g_lr_fbo[1] : g_frame_tgt;
     int vw, vh, x0, y0, k;
     /* the 4:3 picture, as large as fits; whole multiples of the low-res pixel where they fit (crisp, even blocks) */
     vh = oh; vw = oh * 4 / 3;
@@ -2032,18 +2044,14 @@ static void lowres_present(int ow, int oh)
         rb_viewport(0, 0, ow, oh);
         rb_scissor(0, 0, 0, 0, 0);
         rb_clear(black, 1, 0);
-        if (g_dos_indexed_frame) {
+        if (g_dos_indexed_frame && src == g_lr_fbo[0]) {
             rb_depth_test(0);
             rb_blend(RB_BLEND_OFF);
             const float xmin = 2.0f * (float)x0 / (float)ow - 1.0f;
             const float ymin = 2.0f * (float)y0 / (float)oh - 1.0f;
             const float xmax = 2.0f * (float)(x0 + vw) / (float)ow - 1.0f;
             const float ymax = 2.0f * (float)(y0 + vh) / (float)oh - 1.0f;
-#ifdef MW2_RB_GL12
-            rb_gl12_indexed_present(src, g_dos_palette_texture, xmin, ymin, xmax, ymax);
-#else
-            hud_draw_screen_texture(src, xmin, ymin, xmax, ymax, 1.0f, g_dos_palette_texture);
-#endif
+            dos_resolve(src, xmin, ymin, xmax, ymax);
         } else rb_blit(src, 0, 0, sw, sh, 0, x0, y0, x0 + vw, y0 + vh, 0);
     }
 }
@@ -5521,7 +5529,11 @@ static void draw_outline(const hud_sprite lvl[4], const int regions[15][4], cons
         if (u->rear_max[loc] > 0) lr = 15 - 15 * (int)u->rear[loc] / u->rear_max[loc];
         lv = lf > lr ? lf : lr;
         if (msim_dos_int && loc >= 0 && loc < MEK_LOC_COUNT) lv = u == &g_sim.player_unit ? dos_hud_level(u, loc) : loc_nibble(u, loc + 1);   /* the DOS levels */
-        pick = u->loc_gone[loc] ? 3 : lv <= 0 ? 0 : lv < 12 ? 1 : 2;
+        /* DOS 0x2f6e6 uses the detachment bit. A destroyed side torso
+         * loses its arm but clears that bit (0x257f4, 0x2580f). */
+        const int detached = u->loc_gone[loc] &&
+            (!msim_dos_int || u != &g_sim.player_unit || (MECH3D_FLY_LOCS & (1u << (loc + 1))));
+        pick = detached ? 3 : lv <= 0 ? 0 : lv < 12 ? 1 : 2;
         if (pick == 0) continue;
         shape = lvl[pick];
         if (native_pixels) shape.smooth = 0;
@@ -6449,7 +6461,7 @@ static uint8_t g_dos_slotpal[20][768];
 static int     g_dos_slot_ok[20], g_dos_t0, g_dos_day, g_dos_group, g_dos_cycle_updates, g_dos_amp;
 static float   g_dos_band;
 static int     g_dos_fill_disabled, g_dos_history_valid;
-static uint8_t g_dos_display_palette[768];
+static uint8_t g_dos_display_palette[768], g_dos_markers[768];
 static uint8_t g_dos_from[768], g_dos_to[768], g_dos_cur[768];
 static int     g_dos_fade_steps, g_dos_fade_left, g_dos_flash_back_ticks;
 static uint8_t g_dos_flash_back_palette[768];
@@ -6460,6 +6472,15 @@ static struct {
     int32_t frame;
     int pending, steps, remaining;
 } g_dos_nuke_palette;
+static void dos_hud_palette(const uint8_t *p6)
+{
+    if (g_hud) {   /* the HUD is drawn in the same VGA palette (the time of day, light amplification) */
+        int k;
+        hud_repalette(g_hud, p6);
+        for (k = 0; k < 256; k++) hud_pal_color(g_hud, k, g_hp[k]);
+    }
+}
+
 static void dos_set_render_palette(glr *r, const uint8_t *p6)
 {
     r_target holder = {0};
@@ -6469,11 +6490,7 @@ static void dos_set_render_palette(glr *r, const uint8_t *p6)
         glr_set_dos_palette(r, (const uint8_t (*)[3])g_scene.palette);
         g_sat_palette++;
     }
-    if (g_hud) {   /* the HUD is drawn in the same VGA palette (the time of day, light amplification) */
-        int k;
-        hud_repalette(g_hud, p6);
-        for (k = 0; k < 256; k++) hud_pal_color(g_hud, k, g_hp[k]);
-    }
+    dos_hud_palette(p6);
 }
 
 static void dos_exit_marker(uint8_t *rgb, unsigned index)
@@ -6521,6 +6538,7 @@ static void dos_exit_begin(glr *r)
     g_exit_last_phase = -1;
     g_exit_state = DOS_EXIT_PROBE;
     if (!g_dos_indexed_frame) dos_set_render_palette(r, markers);
+    else dos_hud_palette(markers);
 }
 
 static void dos_exit_read_viewport(int w, int h)
@@ -10368,7 +10386,7 @@ static void classic_flight_cleanup(void)
     memset(&g_hs_navmk, 0, sizeof g_hs_navmk);
     memset(&g_hs_edge, 0, sizeof g_hs_edge);
 
-    g_drop_tex = g_frame_tgt = g_dos_palette_texture = 0;
+    g_drop_tex = g_frame_tgt = g_dos_palette_texture = g_dos_rgb = 0;
     g_dos_indexed_frame = g_dos_history_valid = 0;
     g_sat_history = (sat_view){0};
     g_sat_damage.target = 0;
@@ -13359,12 +13377,14 @@ int main(int argc, char **argv)
             if (use_dos_history) {
                 if (!g_dos_palette_texture) g_dos_palette_texture = rb_tex_new();
                 rb_tex_filter(g_dos_palette_texture, RB_NEAREST, RB_NEAREST);
-                uint8_t markers[768];
-                for (unsigned i = 0; i < 256; ++i) dos_exit_marker(markers + 3 * i, i);
-                dos_set_render_palette(r, markers);
+                for (unsigned i = 0; i < 256; ++i) dos_exit_marker(g_dos_markers + 3 * i, i);
+                dos_set_render_palette(r, g_dos_markers);
             }
             if (g_tex_kind == 3) dos_apply_palette(r, g_dos_display_palette);
         }
+        /* Map seeding and the original VGA raster still draw into the indexed target. */
+        if (use_dos_history && (!g_dos_history_valid || g_satmap || g_frame_320))
+            dos_hud_palette(g_dos_markers);
         if (use_dos_history && !g_dos_history_valid) {
             rb_viewport(0, 0, w, h);
             rb_scissor(0, 0, 0, 0, 0);
@@ -14204,6 +14224,22 @@ int main(int argc, char **argv)
                 rb_viewport(0, 0, w, h);
                 target_camera_drawn = 1;
                 exit_actor_layer_replaced = g_exit_state != DOS_EXIT_INACTIVE;
+            }
+        }
+        /* Retain palette indices for the next world pass. Filtered sprites and
+         * translucent text must blend RGB, never the encoded index markers.
+         * Keep the native VGA raster and the exit palette probe indexed. */
+        if (use_dos_history && !g_frame_320 && g_exit_state != DOS_EXIT_PROBE) {
+            if (!g_dos_rgb) g_dos_rgb = rb_target_new(w, h, 0);
+            if (g_dos_rgb) {
+                g_frame_tgt = g_dos_rgb;
+                rb_target(g_frame_tgt);
+                rb_viewport(0, 0, w, h);
+                rb_scissor(0, 0, 0, 0, 0);
+                rb_depth_test(0);
+                rb_blend(RB_BLEND_OFF);
+                dos_resolve(g_lr_fbo[0], -1, -1, 1, 1);
+                dos_hud_palette(g_dos_display_palette);
             }
         }
         if (hud_visible) {   /* F11: TOGGLE_HUD */

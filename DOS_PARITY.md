@@ -1,5 +1,22 @@
 # DOS parity scorecard
 
+## After v2.79 · 21 December 2026
+
+**Cockpit colors.** [KHORG’s Velvet Hammer report](https://www.vogons.org/viewtopic.php?p=1463674#p1463674) reproduced in the DOS renderer at 1920×1080. The port encoded scenery as palette indices to retain pixels across frames. Filtering the HUD over those indices mixed the marker colors. The new path converts the scene to RGB before blending high-resolution overlays. The native 320×200 path still uses the indexed raster.
+
+- Compared pause menus from v2.79 and the patch in all 59 scenes on macOS. CIN2, CIND, HEID, JILL, MARO, MARY and RICO each had 724 tinted pixels in the gray upper bevel sample. All seven fell to zero. The other 52 menu images matched byte for byte at the pixel level. In MARO the sampled weapon labels went from 257 blue fringe pixels to zero.
+- A separate 320×200 pass reproduced all 59 rows of the archived opening-view comparison against the original DOS captures. The [regression tests](tests/sequences/run_sequences.py) also check the player damage outline. Original code at 0x257f4 and 0x2580f clears the detachment bit for a destroyed side torso. DOS 0x2f6e6 uses that bit for black. The torso keeps its severe damage color (index 11) and only the detached arm goes black. This display fix leaves the raw structure discrepancy below open.
+
+**Burning Chrome.** The new `dos_ai_contact_rules` comparison exercises rule merge order and the requested TARGET and ATTACK transitions in the Kit Fox programs. With destroy orders the attack threshold is 350 m. The recon overrides include 250 m checks. The fixture supplies a live, visible player and no pending retaliation, then records state requests before state entry. It does not measure accuracy, squad coordination or time to kill.
+
+- Seed 20261222 at scale 2,400 passed 110 groups and 5,827,980 checks, including 43,236 contact-rule cases. Seed 280 at scale 600 passed 110 groups and 1,461,331 checks, including 10,836 contact-rule cases and two additional objective checks around GREYGOU1.
+- In 540 scripted port trials, a Timber Wolf was placed west of Rho at nine distances, three difficulties, ten update rates and two frame schedules. The object center was 5.50 m above the trigger. Both Kit Foxes woke at 419.96 m horizontal separation and stayed down at 419.97 m, as expected for the 420 m sphere. The two boundary positions also matched the original DOS reach function.
+- At 415 m, the stationary player took damage in 24 of 60 trials through mission end or 110 seconds. The approach varied with the update schedule. A paired full-encounter replay is still needed to judge difficulty. No AI tuning was applied.
+
+The final hidden Mac client passed all 658 attempted sequences (655 main and three music cases). The focused OS keyboard test was excluded. Windows and legacy OpenGL builds were not run in this pass.
+
+## Historical baseline
+
 **Baseline v2.78 · 94c5826 · 20 December 2026**
 
 The strongest evidence is for isolated simulation decisions, short replayed routes and the opening cockpit. The largest unanswered question is whether an entire battle unfolds the same way with the same inputs. There is no defensible overall game percentage yet. A pixel, a random draw and a mission outcome measure different things.

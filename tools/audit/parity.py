@@ -16,7 +16,7 @@ AREAS = {
         manoeuvre_circle_replay manoeuvre_glide ai_descent_jets
         manoeuvre_jump_climb manoeuvre_start manoeuvre_choose
         missile_warning patrol_sweep flank_pick
-        dos_ai_fire_decision dos_ai_start_decision
+        dos_ai_fire_decision dos_ai_start_decision dos_ai_contact_rules
         """.split(),
     "Weapons and damage": """
         heat_state heat_sink_tiers heat_override_roll

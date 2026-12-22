@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.80 (2026-12-21)
+
+- Fix purple HUD lettering edges and discolored menu borders in high-resolution DOS missions that retain sky or ground pixels, including Velvet Hammer. Thanks to [KHORG](https://www.vogons.org/viewtopic.php?p=1463674#p1463674) for the report.
+- Show destroyed side torsos in red on the DOS player damage outline while the detached arm turns black.
+- Compare Burning Chrome’s Kit Fox combat rules and the approach to its hidden ambush trigger with DOS.
+
 ## v2.79 (2026-12-20)
 
 - Preserve DOS 32-bit distance arithmetic for extreme inputs found in three Jenner IIC mission sweeps.

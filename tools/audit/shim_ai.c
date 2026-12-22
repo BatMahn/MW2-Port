@@ -432,3 +432,41 @@ void shim_start_decision(int man, int queued, unsigned first, int out[5])
     out[3] = rolls.count;
     out[4] = rolls.bound[0];
 }
+
+/* One live enemy, no saved patrol point. Each row describes a rule in the
+ * starting state. Both TARGET and ATTACK are legal in the default program. */
+void shim_contact_rules(int state, int dx, int dz, const int rows[][7], int n, int out[9])
+{
+    ai_library lib = {0};
+    ai_mind m;
+    ai_init(&m, 1);
+    m.state = state;
+    m.target = 1;
+    m.tgt = -1;
+    lib.count = 2;
+    for (int slot = 0; slot < 2; slot++) {
+        ai_program *p = &lib.progs[slot];
+        p->states[0] = state;
+        p->states[1] = state == AI_TARGET ? AI_ATTACK : AI_TARGET;
+        p->state_count = slot ? 1 : 2;
+    }
+    for (int i = 0; i < n; i++) {
+        const int *r = rows[i];
+        ai_program *p = &lib.progs[r[0]];
+        p->rules[p->rule_count[0]++] = (ai_rule){.cond = r[1], .cond_ref = r[2], .range = r[3],
+                                                .action = r[4], .next_state = r[5], .ref = r[6]};
+    }
+    const ai_rule *rules[3 * AI_RULES_PER_PROGRAM];
+    out[0] = collect_rules(&lib, &m, rules);
+    for (int i = 0; i < out[0] && i < 6; i++) {
+        for (int slot = 0; slot < 2; slot++) {
+            const ai_program *p = &lib.progs[slot];
+            for (int j = 0; j < p->rule_count[0]; j++)
+                if (rules[i] == &p->rules[j]) out[1 + i] = slot * 16 + j;
+        }
+    }
+    const ai_view v = {.has_enemy = 1, .enemy_is_player = 1, .enemy_dist = (float)dos_level_distance(dx, dz)};
+    ai_step(&lib, &m, &v, 6.0f / 182.0f, 6);
+    out[7] = m.rule_fired;
+    out[8] = m.state;
+}
