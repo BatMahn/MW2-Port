@@ -451,9 +451,28 @@ static int cb_targets(void *u, int table, int node, uint32_t kind, const char *t
     msim *s = u;
     const int limit = node_target_capacity();
     int i, n = 0, ok = 0;
-    (void)node;
     *n_ok = 0;
     if (!t) return 0;
+    /* Both hangar exits share an area record. Each star needs only
+     * its own door destroyed, even if the other star never fires. */
+    if (!msim_dos_int && s->world && (table == 1 || table == 2) && node == 4 &&
+        !strcasecmp(s->scene, "MAROSCN1") && !strcasecmp(t, "maroare1")) {
+        const msim_nav *spawn = find_nav(s, s->logic.tables[table].nodes[0].target);
+        int door = -1;
+        float nearest = 1e30f;
+        for (i = 0; spawn && i < s->bld_count; i++) {
+            const struct msim_building *b = &s->bld[i];
+            if (strcasecmp(s->world->parts[b->intact].rec, t) || !(class_widen((unsigned)b->type) & kind)) continue;
+            float dx = (b->mn[0] + b->mx[0]) * 0.5f - spawn->x;
+            float dz = (b->mn[2] + b->mx[2]) * 0.5f - spawn->z;
+            float distance = dx * dx + dz * dz;
+            if (distance < nearest) { nearest = distance; door = i; }
+        }
+        if (door >= 0) {
+            *n_ok = tgt_test(s, table, kind, 4, door);
+            return 1;
+        }
+    }
     if (is_player_rec(s, t) && (class_widen(s->player_class) & kind)) { n++; ok += tgt_test(s, table, kind, 2, -1); }
     for (i = 0; i < s->actor_count && n < limit; i++)
         if (strcasecmp(s->actors[i].group, t) == 0 && (class_widen(s->actors[i].obj_class) & kind)) { n++; ok += tgt_test(s, table, kind, 2, i); }
@@ -903,8 +922,16 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
          * and 90 on YELL (0.9 g) - YELL timed by its nav range: 34.6 m per 2.135 s = 58.3 km/h; both fit walk MP x
          * 300 cm/s / g (54 / 1.1 = 49, 54 / 0.9 = 60). Engine 0x100190d0: controller +0x88 /= g x 0.0296 x 33.784; DOS
          * in integers (msim_top_speed) */
-        for (i = 0; i < count; i++)
+        for (i = 0; i < count; i++) {
+            /* Rogue Chariot's bridge pair uses a zero-MP MEK. Borrow only
+             * the standard Kit Fox gait, retaining their authored weapons. */
+            world_actor *ac = &actors[i];
+            if (!msim_dos_int && ac->speed == 0 && !strcasecmp(scene, "TAN_SCN1") &&
+                !strcasecmp(ac->group, "TAN_ENS7") && !strcasecmp(ac->loadout, "KTF01AFU"))
+                mech3d_walk_rate(a, &ac->mech, ac->have_anim ? &ac->anim : NULL,
+                                 "KTF00STD", &ac->speed, &ac->keys_per_s);
             if (actors[i].speed > 0) actors[i].speed = msim_top_speed((int)lrintf(actors[i].speed / 300.0f), pl.gravity_g);
+        }
     }
     s->units = calloc((size_t)(count > 0 ? count : 1), sizeof *s->units);
     /* the start-up (engine 0x1001a180 state 0, 0x1001ab71): every mech, the player's too, comes online after
@@ -1229,6 +1256,7 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
         }
     if (prj_read_named(a, "BWD", scene, &rec) != PRJ_OK) return -1;
     mtbl_logic_init(&s->logic, rec.data, rec.size);
+    if (!msim_dos_int) mtbl_correct_mission(&s->logic, scene);
     prj_record_free(&rec);
     /* nav points: every NAVP in the mission tree, keyed by its record name */
     if (bwd_mission_load(a, scene, &m) == 0) {

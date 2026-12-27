@@ -7971,6 +7971,11 @@ static void load_view_far(prj_archive *ma, const char *scene)
                 g_view_far = (float)(int32_t)(ch->data[4] | ch->data[5] << 8 | ch->data[6] << 16 | (uint32_t)ch->data[7] << 24);
         }
     bwd_mission_free(&bm);
+    /* Include the opposite boundary pillar from the Wolf Trial spawn. */
+    if (g_edition != PORTCFG_ED_DOS && g_edition != PORTCFG_ED_MODERN &&
+        (!strcasecmp(scene, "JENNSCN1") || !strcasecmp(scene, "AMY_SCN1") ||
+         !strcasecmp(scene, "KIM_SCN1") || !strcasecmp(scene, "IRENSCN1")))
+        g_view_far *= 1.25f;
     if (mw2_development_env("MW2_NO_FAR_CULL")) g_view_far = 0;   /* comparison shots */
     if (mw2_development_env("MW2_DEBUG_VIEW")) fprintf(stderr, "view far %.0f (%s)\n", (double)g_view_far, scene);   /* tests */
 }

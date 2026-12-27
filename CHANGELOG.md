@@ -1,5 +1,17 @@
 # Changelog
 
+## v2.82 (2026-12-27)
+
+Mission corrections for non-DOS editions, based on [KHORG's reports on VOGONS](https://www.vogons.org/viewtopic.php?t=112997&start=280). DOS retains the original mission behavior. No game archives are modified.
+
+- Silver Staff now shows and activates the two secondary destruction objectives at mission start.
+- Velvet Hammer’s Nova and Mad Dog can each attack the Hoverlimo as soon as their own hangar door is destroyed. The Hellbringer engages at the ambush trigger. The hidden waypoint is optional and the objective spelling is corrected.
+- Golden Spade announces Nav Alpha at dustoff. Both clans’ final training missions spell “Veteran” correctly.
+- Rogue Chariot’s two bridge Kit Foxes use standard Kit Fox walking speed with their original weapons.
+- Extend the Wolf Trials’ view distance by 25% in editions that use the original limit. Modern already extends it.
+
+Windows builds now always select release mode, including local builds. Both Windows packages retain the checks for debug data and symbols.
+
 ## v2.81 (2026-12-21)
 
 - Fix DOS pilots counting an interrupted building attack as active while retaliating against another mech. Pilots shut down by heat also stop claiming enemies and receiving mission assignments.

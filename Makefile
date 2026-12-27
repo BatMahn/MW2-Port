@@ -54,6 +54,7 @@ ifneq (,$(findstring MINGW,$(UNAME_S)))
   endif
 endif
 ifeq ($(WINDOWS),1)
+  override MW2_RELEASE := 1
   UNAME_S = Windows
   CFLAGS += -include src/wincompat.h
   ifeq ($(SDL),2)
@@ -281,7 +282,11 @@ build/test-dos-combat: tests/test_dos_combat.c src/combat.c src/mek.c src/prj.c 
 	@mkdir -p build
 	$(CC) $(CFLAGS) -UNDEBUG -Wno-conversion -Isrc $(filter %.c,$^) -o $@ -lm
 
-check: build/test-dos-movement build/test-dos-ai build/test-dos-combat all mw2 test_inputmap test_cockpitcfg test_sc55 build/test-sfx-dos build/test_sfx_boundary
+build/test-mission-fixes: tests/test_mission_fixes.c $(DOS_SIM_TEST_SRC) $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -UNDEBUG -Wno-conversion -Isrc $(filter %.c,$^) -o $@ -lm
+
+check: build/test-mission-fixes build/test-dos-movement build/test-dos-ai build/test-dos-combat all mw2 test_inputmap test_cockpitcfg test_sc55 build/test-sfx-dos build/test_sfx_boundary
 	./prjtool verify "$(MW2)/MW2.PRJ"
 	./mektool "$(MW2)/MW2.PRJ" list
 	./bwdtool "$(MW2)/MW2.PRJ" verify
@@ -296,6 +301,7 @@ check: build/test-dos-movement build/test-dos-ai build/test-dos-combat all mw2 t
 	./build/test-dos-movement
 	./build/test-dos-ai
 	./build/test-dos-combat "$(MW2)/MW2.PRJ"
+	./build/test-mission-fixes "$(MW2)/MW2.PRJ"
 	./build/test-sfx-dos
 	./build/test_sfx_boundary
 	MW2_LAB_MASSES=1 MW2_CONFIG=/tmp/mw2check.cfg ./mw2 "$(MW2)"

@@ -3,6 +3,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "bwd.h"
 
@@ -328,6 +329,57 @@ void mtbl_logic_step(mtbl_logic *ml, int32_t now, const mtbl_world *w, int dos)
         for (t = 0; t < ml->table_count; t++) {
             evaluate_result(ml, t, dos);
             pick_current(ml, t);
+        }
+    }
+}
+/* Apply corrections only to known retail nodes, after decoding and before
+ * resolving targets. Keep raw archives and DOS replays untouched. */
+void mtbl_correct_mission(mtbl_logic *ml, const char *scene)
+{
+    mtbl_table *player = &ml->tables[0];
+    for (int i = 0; i < player->node_count; i++) {
+        mtbl_node *n = &player->nodes[i];
+        if (!strcasecmp(scene, "GOLDSCN1") && !strcasecmp(n->target, "Goldnav2") &&
+            !strcasecmp(n->sound_start, "genegopS"))
+            strcpy(n->sound_start, "genegoaS");
+        if ((!strcasecmp(scene, "TNW6SCN1") || !strcasecmp(scene, "TNJ6SCN1")) &&
+            !strcmp(n->text, "Destroy Verteran Mechwarrior"))
+            strcpy(n->text, "Destroy Veteran Mechwarrior");
+        if (!strcasecmp(scene, "SILVSCN1") && player->node_count == 29 &&
+            (i == 7 || i == 8 || i == 17 || i == 18) &&
+            n->item_count == 1 && n->items[0].table == 0 && n->items[0].node == 13 &&
+            !strcasecmp(player->nodes[13].target, "silvusr1")) {
+            /* The objectives and their visibility toggles wait for a
+             * destruction event. Arm both pairs at mission start instead. */
+            n->items[0].node = 0;
+        }
+        if (!strcasecmp(scene, "MAROSCN1")) {
+            if (!strcasecmp(n->target, "maronav2") && !n->visible && n->objective == 'M')
+                n->objective = 'O';
+            if (!strcmp(n->text, "Rendezous With Hover Limousine  at Nav Xi"))
+                strcpy(n->text, "Rendezvous With Hover Limousine at Nav Xi");
+            if (!strcmp(n->text, "Mech Hanger: Nav Pi"))
+                strcpy(n->text, "Mech Hangar: Nav Pi");
+        }
+    }
+    if (strcasecmp(scene, "MAROSCN1")) return;
+    for (int t = 1; t < ml->table_count; t++) {
+        mtbl_table *star = &ml->tables[t];
+        if ((t != 1 && t != 2 && t != 6) || star->node_count != 6) continue;
+        mtbl_node *attack = &star->nodes[2];
+        if (strcasecmp(attack->target, "marousr1") || attack->item_count != 1 ||
+            attack->items[0].table != t || attack->items[0].node != 3 ||
+            star->nodes[3].kind != MTBL_K_REACH) continue;
+        /* Nova and Mad Dog engage after clearing the doors. The Hellbringer
+         * uses the ambush trigger directly. Attack precedes travel in MTBL. */
+        if (t == 6) {
+            const mtbl_node *trigger = &star->nodes[4];
+            if (strcasecmp(trigger->target, "marogoe7")) continue;
+            memcpy(attack->items, trigger->items, sizeof attack->items);
+            attack->item_count = trigger->item_count;
+            attack->require_all = trigger->require_all;
+        } else if (!strcasecmp(star->nodes[4].target, "maroare1")) {
+            attack->items[0].node = 4;
         }
     }
 }
