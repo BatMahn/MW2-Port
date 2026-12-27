@@ -112,6 +112,7 @@ typedef struct {
     int   unit_led;          /* the group's leader is not the player (0x10018f90 != 0) */
     int   leader_ok;         /* ref 0x2201: my leader (another unit) */
     float leader_dist;
+    int32_t dos_leader_bearing; /* leader itself, before applying formation offsets */
     float enemy_elev;        /* elevation from my origin to the target's origin, degrees (up +) */
     int   contact;           /* touching another mech (controller +0xa4, 0x10020e00) */
     int   contact_unit;      /* the contact is a unit (object +0x7c != -1; DOS 0x2ce4e) */
@@ -173,7 +174,7 @@ struct ai_mind {
     float man_phase_ticks;   /* DOS manoeuvre 9 has a separate jet phase deadline. */
     int   flank_slot;        /* manoeuvre 1: slot taken (-1 none) */
     float flank_x, flank_z, flank_retarget;
-    int   flank_face;        /* manoeuvre 1: +0x184 = 1 - at the slot, turning to face the target (0x1001f9d0) */
+    int   flank_face;        /* manoeuvre 1, DOS +0x17e: -1 pick a slot, 0 approach it, 1 face the target */
     int   jet;               /* jet input this tick */
     int   jet_forward;       /* horizontal jet thrust input (+0x20) */
     int   jet_back;          /* backward jet input (+0x21; manoeuvre 5, 0x100208e0) */
@@ -200,7 +201,8 @@ struct ai_mind {
     int   goal_pt;           /* active manoeuvre or return waypoint index in the DOS navigation table */
     int   dodge_fwd;         /* +0x17a from the DOS warning (0x2e6a6); start_manoeuvre zeroes it before case 11 reads it (left jet always) */
     float leg_srv;           /* DOS look: the leg turn servo's value c[0xf], deg/s (MW2.EXE servo +0x34, T 0.3 s = 54 ticks) */
-    int32_t dos_heading;     /* signed 16.16 remainder used by DOS flee steering */
+    int32_t dos_bearing;     /* +0xd4, last measured target or waypoint bearing */
+    int32_t dos_heading;     /* signed 16.16 remainder used by DOS steering and aiming */
     int   drive_slow;        /* servo +0x24's T: 0 = 36.2 ticks (0x100190d0) until a walk key flagged 0x10 runs, then 90.5 */
     int   targets_player;    /* this step's enemy is the player (+0x14e == player | 0x200): the MISLTRCK check (0x10031e30) */
     int   dos_warning_unit;  /* unit in the current aim reference (DOS +0xdc), -2 if none */
@@ -255,7 +257,9 @@ void ai_post(ai_mind *m, int cond);
  * side_free(ctx, side) reports whether a 50 m sidestep that way (-1 left, +1 right) is clear. */
 void ai_set_class(ai_mind *m, int unit_class, int tons);   /* DOS: the manoeuvre record by class (MW2.EXE 0x2c880) */
 void ai_dos_attack_exit(ai_mind *m, int *flank_slots);
-void ai_dos_missile_react(ai_mind *m, const ai_view *v, int in_view, float shooter_rel,
+int ai_dos_dodge_slot(int32_t relative);
+void ai_dos_dodge_point(float x, float z, float heading, int slot, int side, float *px, float *pz);
+void ai_dos_missile_react(ai_mind *m, const ai_view *v, int in_view, int slot,
                           int (*side_free)(void *ctx, int side), void *ctx);
 void ai_missile_warning(ai_mind *m, const ai_view *v, int shooter_level, int in_view, float shooter_rel,
                         int (*side_free)(void *ctx, int side), void *ctx);
@@ -263,6 +267,7 @@ void ai_missile_warning(ai_mind *m, const ai_view *v, int shooter_level, int in_
  * degrees (-180..180) -> the leg input +0xc (819.2 = full). ai_dos_int: the DOS edition's integer form (whole degrees,
  * floored) */
 extern int ai_dos_int;
+int32_t ai_dos_angle_error(int32_t bearing, int32_t heading);   /* 0x230d0, signed 16.16 degrees */
 float ai_nav_turn(float err);
 /* one AI step: evaluate the current state's rules, then move per state. dt in seconds. */
 void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int dos_ticks);

@@ -1635,10 +1635,14 @@ void mech3d_dos_model_sphere(const wtb_object *o, int32_t sphere[4])
         memset(sphere, 0, 4 * sizeof *sphere);
         return;
     }
-    int32_t mn[3] = {o->verts[0].x, o->verts[0].y, o->verts[0].z};
+    /* A moving model may already have its depth-buffer decal offsets.
+     * 0x37f60 sees the original coordinates on every axis. */
+    const wtb_vertex *first = o->verts;
+    int32_t mn[3] = {wtb_vertex_x(first, 1), wtb_vertex_y(first, 1), wtb_vertex_z(first, 1)};
     int32_t mx[3] = {mn[0], mn[1], mn[2]};
     for (int i = 1; i < o->vert_count; i++) {
-        const int32_t v[3] = {o->verts[i].x, o->verts[i].y, o->verts[i].z};
+        const wtb_vertex *vertex = &o->verts[i];
+        const int32_t v[3] = {wtb_vertex_x(vertex, 1), wtb_vertex_y(vertex, 1), wtb_vertex_z(vertex, 1)};
         for (int j = 0; j < 3; j++) {
             if (v[j] < mn[j]) mn[j] = v[j];
             if (v[j] > mx[j]) mx[j] = v[j];
@@ -1647,9 +1651,9 @@ void mech3d_dos_model_sphere(const wtb_object *o, int32_t sphere[4])
     for (int j = 0; j < 3; j++) sphere[j] = (int32_t)(((int64_t)mn[j] + mx[j]) >> 1);
     double radius2 = 0;
     for (int i = 0; i < o->vert_count; i++) {
-        double dx = (double)o->verts[i].x - sphere[0];
-        double dy = (double)o->verts[i].y - sphere[1];
-        double dz = (double)o->verts[i].z - sphere[2];
+        double dx = (double)wtb_vertex_x(&o->verts[i], 1) - sphere[0];
+        double dy = (double)wtb_vertex_y(&o->verts[i], 1) - sphere[1];
+        double dz = (double)wtb_vertex_z(&o->verts[i], 1) - sphere[2];
         radius2 = fmax(radius2, dx * dx + dy * dy + dz * dz);
     }
     sphere[3] = (int32_t)sqrt(radius2);

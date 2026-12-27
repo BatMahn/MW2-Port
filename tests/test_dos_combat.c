@@ -67,6 +67,72 @@ static void heat_announcements(void)
     }
 }
 
+static void heat_tracking_toggle(void)
+{
+    combat_unit u = {.human = 1, .heat = 70};
+    combat_tick(&u, 0, 6);
+    assert(u.heat_warning);
+    u.no_heat = 1;
+    combat_tick(&u, 0, 728);
+    assert(u.heat == 0 && u.warn_latch);
+    u.no_heat = 0;
+    combat_tick(&u, 0, 1);
+    assert(!u.warn_latch);
+    u.heat = 70;
+    combat_tick(&u, 0, 6);
+    assert(u.heat_warning);
+
+    u.heat = 81;
+    combat_tick(&u, 0, 6);
+    u.no_heat = 1;
+    combat_tick(&u, 0, 1092);
+    assert(u.heat == 0 && u.shutdown_pending && !u.shutdown);
+    u.no_heat = 0;
+    combat_tick(&u, 0, 1);
+    assert(u.shutdown && u.auto_shutdown);
+    u.no_heat = 1;
+    u.heat = 15;
+    u.sink_per_tick = 1000 / 65536.0f;
+    combat_tick(&u, 0, 6);
+    assert(u.heat == 0 && u.dhdt_net == -6000 / 65536.0f);
+}
+
+static void shutdown_walking_heat(void)
+{
+    /* 0x28070 precedes the shutdown check. Here the remaining throttle
+     * keeps heat just above the restart threshold for one more frame. */
+    for (int human = 0; human <= 1; human++) {
+        combat_unit u = {.human = human, .shutdown = 1, .shutdown_pending = 1, .seq_ticks = 723,
+                         .throttle_frac = 1, .sink_per_tick = 1000 / 65536.0f,
+                         .heat = 66 + 11950 / 65536.0f, .heat_mark = 66 + 11950 / 65536.0f};
+        combat_tick(&u, 0, 6);
+        assert(u.heat == 66 + 50 / 65536.0f && u.shutdown && !u.restarted);
+        combat_tick(&u, 0, 6);
+        assert(!u.shutdown && u.restarted);
+    }
+}
+
+static void cookoff_warning(void)
+{
+    for (int human = 0; human <= 1; human++) {
+        for (int bin = 0; bin <= 2; bin++) {
+            combat_unit u = {.human = human, .shutdown = 1, .shutdown_pending = 1,
+                             .seq_ticks = 1815, .heat = 105, .heat_mark = 105};
+            /* No bins, an unmounted bin, or a spent bin still in the torso. */
+            u.bin_count = bin != 0;
+            u.weapon_count = 1;
+            u.weapons[0] = (combat_weapon){.weapon = 10, .state = -1, .bin_n = u.bin_count};
+            u.bins[0].id = 11001;
+            u.slot_count[MEK_CT] = 1;
+            u.slots[MEK_CT][0] = bin == 2 ? 11001 : 6000;
+            combat_tick(&u, 0, 6);
+            assert(u.destroyed == (bin != 2));
+            assert(u.dos_cookoff_warning == (human && bin != 2));
+            assert(!u.heat_warning);
+        }
+    }
+}
+
 static void landing(void)
 {
     unsigned seed = 1;
@@ -172,6 +238,27 @@ static void equipment_damage(void)
     assert(!u.breach_sound);
 }
 
+static void projectile_broadside(void)
+{
+    /* DOS 0x509d4..0x50a27. The table gives 86 degrees for the first
+     * direction and 43 minus one 16.16 unit for the second. */
+    static const struct { int x, z; float heading; int rear; } cases[] = {
+        {64410, 4504, -4, 0}, {-64410, 4504, 4, 0},
+        {51681, 55421, -47, 1}, {-51681, 55421, 47, 1},
+        {0, -65536, -90, 0}, {0, -65536, -90 - 1 / 65536.0f, 1},
+        {65536, 0, 0, 0}, {-65536, 0, 0, 0}
+    };
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        unsigned seed = 1;
+        const int32_t velocity[3] = {cases[i].x * 280, 0, cases[i].z * 280};
+        combat_unit u = {0};
+        u.armor[1] = u.rear[1] = 20;
+        combat_hit(&u, 11, 2, combat_dos_hit_angle(cases[i].heading, velocity), &seed);
+        assert(u.armor[1] == (cases[i].rear ? 20 : 2));
+        assert(u.rear[1] == (cases[i].rear ? 2 : 20));
+    }
+}
+
 static void side_torso_hits(void)
 {
     for (int side = 2; side <= 4; side += 2) {
@@ -221,7 +308,7 @@ static void side_torso_hits(void)
     }
 }
 
-static void stock_mounts(const char *path)
+static void stock_loadouts(const char *path)
 {
     char error[128];
     prj_archive *archive = prj_open(path, error, sizeof error);
@@ -239,6 +326,18 @@ static void stock_mounts(const char *path)
     assert(combat_init(&u, archive, "BTM00STD") == 0 && u.weapon_count >= 8);
     assert(u.jets == 0 && u.jet_fuel == -2 && u.jet_ddy == 0);
     assert(u.weapons[7].location == MEK_LT && u.weapons[7].dos_mount == MEK_HEAD + 1);
+    assert(!combat_has_masc(&u));
+    assert(combat_init(&u, archive, "FRM00STD") == 0 && combat_has_masc(&u));
+    assert(u.slots[MEK_CT][11] == 5001);
+    /* Watcom RNG states just before DOS table indices 49 and 102.
+     * The first critical removes an engine slot, the second removes MASC. */
+    unsigned seed = 0x46482089;
+    combat_damage_at(&u, u.armor[MEK_CT], MEK_CT + 1, &seed);
+    assert(u.slot_count[MEK_CT] == 11 && u.slots[MEK_CT][10] == 5001);
+    seed = 0x63f44eaa;
+    combat_damage_at(&u, 2, MEK_CT + 1, &seed);
+    assert(u.slot_count[MEK_CT] == 10 && u.slots[MEK_CT][10] == 0);
+    assert(combat_has_masc(&u));
     combat_dos = 0;
     assert(combat_init(&u, archive, "BTM00STD") == 0 && !u.weapons[7].dos_mount && u.jet_fuel == 0);
     combat_dos = 1;
@@ -248,16 +347,21 @@ static void stock_mounts(const char *path)
 int main(int argc, char **argv)
 {
     combat_dos = 1;
+    combat_ct_split = 2;
     offline_controller();
     shutdown_selection();
     rejected_volley();
     heat_announcements();
+    heat_tracking_toggle();
+    shutdown_walking_heat();
+    cookoff_warning();
     landing();
     heat_budget();
     equipment_damage();
     launcher_criticals();
+    projectile_broadside();
     side_torso_hits();
-    if (argc > 1) stock_mounts(argv[1]);
+    if (argc > 1) stock_loadouts(argv[1]);
     puts("DOS combat checks passed");
     return 0;
 }

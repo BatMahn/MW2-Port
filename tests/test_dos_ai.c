@@ -432,6 +432,19 @@ static void idle_reference(void)
     ai_view v = {.has_enemy = 1, .enemy_dist = 9999};
     ai_step(&sim.ai, m, &v, 0.05f, 9);
     assert(!m->entered && !m->rule_fired);
+
+    /* GREYSCN1 at 250 m. The lead Kit Fox reaches GREYGOE1 on the
+     * update that clears its target. The last measurement survives. */
+    p->state_count = 2;
+    p->states[0] = AI_GODIRECT;
+    p->states[1] = AI_IDLE;
+    m->state = AI_GODIRECT;
+    m->dos_bearing = 6200537;
+    v = (ai_view){.has_goal = 1, .goal_dist = 7971, .goal_radius = 8000,
+                  .goal_bearing = 6200492 / 65536.0f};
+    ai_step(&sim.ai, m, &v, 0.05f, 9);
+    dos_warning_bearing(&sim, m, &v);
+    assert(m->state == AI_IDLE && m->dos_bearing == 6200492);
 }
 
 static void resume_rules(void)
@@ -510,6 +523,230 @@ static void unsupported_transition(void)
     ai_view v = {.has_enemy = 1};
     ai_step(&sim.ai, m, &v, 0.05f, 9);
     assert(m->rule_fired && !m->entered && m->counter && m->state == AI_TARGET);
+}
+
+static void attack_aim(void)
+{
+    setup();
+    ai_mind *m = minds;
+    ai_view v = {.has_enemy = 1, .enemy_dist = 20000, .dos_clock = 200, .heading = 175,
+                 .enemy_bearing = -175 - 1 / 65536.0f};
+    m->state = AI_TARGET;
+    m->dos_heading = 175 * 65536;
+    m->random_context = &sim;
+    m->random_roll = ms_roll;
+    /* 0x2e8aa sees a difference one unit inside the ten degree gate.
+     * The extra rand(3) check is required for a non-player target. */
+    ai_step(&sim.ai, m, &v, 0.05f, 9);
+    assert(m->wants_fire && sim.dos_random_index == 2);
+    assert(m->turn == ai_nav_turn(9));
+    /* DOS stores +270 even though the rendered heading is -90.
+     * Exactly behind, this gives -180 in both 0x229e0 and 0x230d0. */
+    m->dos_heading = 270 * 65536;
+    v.heading = -90;
+    v.enemy_bearing = 90;
+    ai_step(&sim.ai, m, &v, 0.05f, 9);
+    assert(m->turn < 0 && m->twist_demand == -180);
+
+    /* Manoeuvre 12 can authorize a shot while facing a waypoint. The
+     * second gate (0x2bf20) uses the real target and signed leg heading. */
+    setup();
+    float height = 550;
+    sim.centre_h = &height;
+    actors[0].mech.heading = 60;
+    units[0].weapon_count = 1;
+    units[0].weapons[0] = (combat_weapon){.weapon = 22, .state = CW_READY, .ammo = -1};
+    v = (ai_view){.has_enemy = 1, .enemy_x = 5000, .enemy_z = -20000,
+                  .target_world_height = height, .enemy_dist = 20615};
+    m->wants_fire = 1;
+    m->dos_heading = -300 * 65536;
+    dos_ai_fire_decision(&sim, 0, &v, -1);
+    assert(units[0].ai_trigger);
+    m->dos_heading = 60 * 65536;
+    dos_ai_fire_decision(&sim, 0, &v, -1);
+    assert(!units[0].ai_trigger);
+
+    /* A charge (0x2d4a0) steers without aiming, turning on the jets or
+     * consuming random numbers, even when it reaches the target. */
+    setup();
+    m->state = AI_ATTACK;
+    m->man = 6;
+    m->man_limit = 9100;
+    m->random_context = &sim;
+    m->random_roll = ms_roll;
+    m->twist_demand = 15;
+    m->pitch_demand = 12;
+    v = (ai_view){.has_enemy = 1, .enemy_dist = 2001, .enemy_bearing = 120,
+                  .dos_clock = 200, .grounded = 1, .can_jump = 1, .twist_limit = 90};
+    for (; v.enemy_dist >= 2000; v.enemy_dist--) {
+        ai_step(&sim.ai, m, &v, 0.05f, 9);
+        assert(!m->wants_fire && !sim.dos_random_index && !m->jet);
+        assert(m->turn > 0 && m->pitch_demand == 12 && m->twist_demand == 15);
+        assert(m->self_destruct == (v.enemy_dist == 2000));
+    }
+}
+
+static void missile_dodge(void)
+{
+    /* 0x2e450 with no collision on either side. The shooter's raw
+     * unit index leaves +0xd4 unchanged, so all shots originate due
+     * north here while the navigation bearing covers all quadrants. */
+    const int bearing[] = {0, 90, 180, -90};
+    const int slot[] = {4, 8, 12, 0};
+    const int x[] = {5000, 0, -5000, 0}, z[] = {0, -5000, 0, 5000};
+    for (int i = 0; i < 4; i++) {
+        setup();
+        ai_mind *m = minds;
+        ai_view v = {.has_goal = 1, .goal_dist = 20000, .goal_bearing = bearing[i],
+                     .dos_clock = 200, .twist_limit = 90};
+        m->state = AI_FOLLOW;
+        v.leader_ok = 1;
+        v.dos_leader_bearing = bearing[i] * 65536;
+        v.goal_bearing = 35;
+        ai_step(&sim.ai, m, &v, 0.05f, 9);
+        dos_warning_bearing(&sim, m, &v);
+        assert(ai_dos_dodge_slot(m->dos_bearing) == slot[i]);
+        for (int side = -1; side <= 1; side += 2) {
+            float px, pz;
+            ai_dos_dodge_point(0, 0, 0, slot[i], side, &px, &pz);
+            assert(px == x[i] * side && pz == z[i]);
+        }
+
+        sim.ai_ok = 1;
+        units[0].jets = 1;
+        units[0].jet_fuel = 100;
+        m->state = AI_ATTACK;
+        m->man = 3;
+        m->man_limit = 9100;
+        m->weave = -1;
+        m->random_context = &sim;
+        m->random_roll = ms_roll;
+        sim.dos_random[0] = 1;
+        missile_warning(&sim, 0, 1, 0, 20000, 1);
+        assert(m->forced_man == 11 && sim.dos_random_index == 2);
+        /* 0x2c36b uses the overwritten slot as the weave multiplier
+         * once, before the queued dodge ends this manoeuvre. */
+        v.has_enemy = 1;
+        v.enemy_dist = 20000;
+        ai_step(&sim.ai, m, &v, 0.05f, 9);
+        assert(m->turn == 450 * slot[i] && m->man == -1 && m->forced_man == 11);
+    }
+    assert(ai_dos_dodge_slot(90 * 65536 - 1) == 4);
+    assert(ai_dos_dodge_slot(-1) == 0);
+
+    /* A warning between 0x2cc8d and the first 0x2c265 changes the
+     * counter released but still leaves the initial rand(2) slot pick. */
+    setup();
+    ai_mind *m = minds;
+    ai_view v = {.has_enemy = 1, .enemy_dist = 20000, .self_z = 20000,
+                 .flank_slots = sim.flank_slots, .can_jump = 1, .dos_clock = 200};
+    m->state = AI_ATTACK;
+    m->forced_man = 1;
+    m->dos_next_fire = 300;
+    m->random_context = &sim;
+    m->random_roll = ms_roll;
+    sim.dos_random[0] = 1;
+    ai_step(&sim.ai, m, &v, 0.05f, 9);
+    ai_dos_missile_react(m, &v, 1, 4, NULL, NULL);
+    ai_step(&sim.ai, m, &v, 0.05f, 9);
+    assert(sim.dos_random_index == 3 && m->man == -1 && m->forced_man == 11);
+    assert(sim.flank_slots[2] == 255 && sim.flank_slots[6] == 0);
+}
+
+static void navigation_aim(void)
+{
+    /* 0x22500 dispatches by state even with a live unit as destination.
+     * A direct approach uses the sweep, and never rolls for a shot. */
+    for (int state = AI_FLEE; state <= AI_GODIRECT; state++) {
+        setup();
+        ai_mind *m = minds;
+        ai_view v = {.has_enemy = 1, .enemy_is_player = 1, .enemy_bearing = 30,
+                     .enemy_dist = 20000, .has_goal = 1, .goal_dist = 20000,
+                     .twist_limit = 90, .dos_clock = 200};
+        m->state = state;
+        ai_set_class(m, 1, 55);
+        m->target = 1;
+        m->twist_demand = 15;
+        m->pitch_demand = 12;
+        m->random_context = &sim;
+        m->random_roll = ms_roll;
+        ai_step(&sim.ai, m, &v, 0.05f, 9);
+        assert(!m->wants_fire && !sim.dos_random_index);
+        assert(m->pitch_demand == 12);
+        assert(m->twist_demand == (state == AI_FLEE ? 15 : 10));
+    }
+}
+
+static void twist_stops(void)
+{
+    /* The next controller update can retain the last input, as when
+     * Burning Chrome's second Kit Fox switches from TARGET to FOLLOW. */
+    for (int sign = -1; sign <= 1; sign += 2) {
+        setup();
+        float height = 550, radius = 100, limit = 15;
+        sim.actor_count = 1;
+        sim.centre_h = &height;
+        sim.radius = &radius;
+        sim.twist_limit = &limit;
+        actors[0].unit_class = 1;
+        minds[0].twist_demand = sign * 117;
+        actor_move(&sim, 0, 1.0f / 182, 1, 0, 0, 0);
+        assert(minds[0].twist_demand == sign * 15);
+    }
+}
+
+static void obstacle_inputs(void)
+{
+    setup();
+    int side = 1;
+    float scale = 1, turn = 0, throttle = 0, next = 0;
+    sim.avoid_side = &side;
+    sim.avoid_len = &scale;
+    sim.avoid_turn = &turn;
+    sim.avoid_thr = &throttle;
+    sim.avoid_next = &next;
+    actors[0].unit_class = 1;
+    actors[0].mech.heading = 179.5f;
+    minds[0].dos_heading = 179 * 65536 + 32768;
+    minds[0].throttle = 1;
+    /* 0x2dd79 keeps the side and probes again in half a second
+     * when the goal is one 16.16 unit outside the one-degree gate. */
+    assert(!avoid_obstacles(&sim, 0, minds, -179.5f + 1 / 65536.0f, 1));
+    assert(side == 1 && next == 91);
+    next = 0;
+    assert(!avoid_obstacles(&sim, 0, minds, -179.5f, 1));
+    assert(side == 0 && next == 182);
+
+    /* 0x2dbea reads world velocity directly. Projecting into the leg
+     * frame and back first can lengthen a fast unit's probe by 1 cm. */
+    next = 0;
+    float across;
+    sim.across = &across;
+    actors[0].mech.heading = 9231638 / 65536.0f;
+    minds[0].dos_heading = 9231638;
+    units[0].dos_vel[0] = -2227551;
+    units[0].dos_vel[1] = 2573217;
+    msim_dos_project_velocity(units, actors[0].mech.heading, &minds[0].speed, &across);
+    assert(!avoid_obstacles(&sim, 0, minds, 0, 1));
+    assert(scale == 410268 / 65536.0f);
+    assert(dos_probe_length(scale) == 31300);
+    assert(dos_probe_length(dos_probe_scale(0, 3500000, 1)) == -30536);
+}
+
+static void flank_boundary(void)
+{
+    /* One 16.16 unit below the 67.5 degree boundary still selects slot 3. */
+    for (int i = -1; i <= 0; i++) {
+        setup();
+        ai_mind *m = minds;
+        ai_view v = {.has_enemy = 1, .enemy_heading = -67.5f - i / 65536.0f,
+                     .enemy_dist = 20000, .self_z = 20000, .dos_clock = 200};
+        m->state = AI_ATTACK;
+        m->man = 1;
+        m->man_limit = 18200;
+        ai_step(&sim.ai, m, &v, 0.05f, 9);
+        assert(m->flank_slot == (i ? 3 : 2));
+    }
 }
 
 static void sweep_resume(void)
@@ -713,6 +950,12 @@ int main(void)
     objective_captions();
     approach_first_tick();
     turning_jets();
+    flank_boundary();
+    attack_aim();
+    missile_dodge();
+    navigation_aim();
+    twist_stops();
+    obstacle_inputs();
     sweep_resume();
     unsupported_transition();
     puts("DOS AI checks passed");

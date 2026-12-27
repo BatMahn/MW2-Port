@@ -259,7 +259,7 @@ build/test-sfx-dos: tests/test_sfx_dos.c src/sfx.c src/prj.c $(HDRS)
 
 test_inputmap: tests/test_inputmap.c tools/inputmap.h tools/inputmap_defaults.h src/datapath.c src/datapath.h
 	$(SDL3_CHECK)
-	$(CC) -std=c99 -D_DEFAULT_SOURCE -Itools -Isrc $(SDL3_CFLAGS) tests/test_inputmap.c src/datapath.c $(SDL3_LIBS) -o $@
+	$(CC) -std=c99 -D_DEFAULT_SOURCE -Itools -Isrc $(SDL3_CFLAGS) tests/test_inputmap.c src/datapath.c $(SDL3_LIBS) -lm -o $@
 
 build/test_sfx_boundary: tests/test_sfx_boundary.c src/sfx.c src/sfx.h src/prj.c src/datapath.c $(HDRS)
 	$(SDL3_CHECK)

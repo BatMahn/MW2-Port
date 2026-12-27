@@ -33,7 +33,7 @@ AREAS = {
         """.split(),
     "Movement and collision": """
         jump_jet_fuel leg_turn_demand dos_collision_lods
-        dos_hull_bounds dos_scenery_contact dos_mixed_sphere_move
+        dos_hull_bounds dos_scenery_pose dos_scenery_contact dos_mixed_sphere_move
         terrain_child_bounds dos_mixed_contact dos_terrain_sibling_normals
         dos_sphere_ray servo_step dos_leg_heading
         dos_contact_controller_state dos_simultaneous_unit_contacts dos_scenery_collision_lods

@@ -80,6 +80,10 @@ int main(int argc, char **argv)
     if (world3d_actors(archive, scene, &actors, &count) || count < 2) goto done;
     if (msim_init(&sim, archive, scene, actors, count)) goto done;
     sim.player_vertical = 1;
+    /* Match the client. Player display criticals (DOS 0x32f70) consume
+     * 24 shared random draws, including when a location is destroyed. */
+    sim.player_unit.human = 1;
+    sim.player_unit.hold_fire_above = 0;
     if (!strcmp(sim.player_loadout, "TBR00STD") && sim.minds && sim.powered_down &&
         world3d_mission(archive, scene, 1, &world) > 0) {
         msim_set_world(&sim, &world);

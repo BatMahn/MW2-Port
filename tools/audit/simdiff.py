@@ -605,8 +605,9 @@ def dos_ai_fire_arc(rep, rnd, n):
     check = lib('msim').shim_fire_arc
     degree = 65536
     limit = 180 * degree
-    cases = [(-170 * degree, -150 * degree, 170 * degree)]
-    for h in (-170, -90, 0, 90, 170):
+    cases = [(-170 * degree, -150 * degree, 170 * degree),
+             (-300 * degree, 0, 170 * degree), (60 * degree, 0, 170 * degree)]
+    for h in (-359, -270, -170, -90, 0, 90, 170, 270, 359):
         for t in (-160, -90, 0, 90, 160):
             for edge in (-90, 90):
                 for offset in (-1, 0, 1):
@@ -1201,6 +1202,65 @@ def dos_hull_bounds(rep, rnd, n):
         rep.check(list(out) == original, '%d vertices: DOS %s port %s' % (count, original, list(out)))
 
 @test
+def dos_scenery_pose(rep, rnd, n):
+    """Compare the integer scenery sphere, bounds, face vertices and target brackets after placement."""
+    e = emu()
+    e.call(0x3aba0)
+    e.uc.reg_write(UC_X86_REG_FPCW, e.r16(0xa4520))
+    obj, model, matrix = e.alloc(0x80), e.alloc(0x150), e.alloc(48)
+    e.w32(obj + 0x1c, model)
+    e.w16(model + 6, 1)
+    e.w32(model + 8, 0x18 + 4 * 0x2c)
+    face = model + 0x18 + 4 * 0x2c
+    e.w32(face + 4, 0x24)
+    e.write(face + 0x24, bytes(range(4)))
+    point = e.alloc(12)
+    e.w32(0x96c84, 1)
+    e.w32(0x101eac, obj)
+    mtx, verts, result = (ctypes.c_int32 * count for count in (12, 12, 32))
+    compare = lib('msim').shim_dos_scenery_pose
+    compare.argtypes = [ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, mtx, verts, result]
+    for sample in range(n + 3):
+        angles = [rnd.randint(-180, 180) * 65536 for _ in range(3)]
+        origin = [rnd.randint(-250000, 250000) for _ in range(3)]
+        points = [rnd.randint(-12000, 12000) for _ in range(rnd.choice((9, 12)))]
+        if sample == 0:
+            angles, origin = (0, 45 * 65536, 0), (0, 500, 1200)
+            points = [-100, 0, -100, 100, 0, -100, 100, 200, 100]
+        elif sample == 1:
+            points = [0, 0, 0, 1, 0, 0, 2, 0, 0]  # collinear
+        elif sample == 2:
+            points = [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]  # unit cross product
+        count = len(points) // 3
+        e.w16(model + 4, count)
+        e.w16(face + 2, count)
+        e.call(0x3b88b, stack=(matrix, *angles, *origin))
+        transform = mtx(*(e.rs32(matrix + 4 * i) for i in range(12)))
+        for i, value in enumerate(points):
+            # The loader starts with local coordinates in both vertex slots.
+            row = model + 0x18 + 0x2c * (i // 3) + 4 * (i % 3)
+            e.w32(row, value)
+            e.w32(row + 12, value)
+        e.call(0x380a0, eax=face, edx=model + 0x18)
+        e.call(0x37f60, eax=obj)
+        e.call(0x3a375, eax=obj, edx=matrix)
+        sphere = [e.rs32(obj + 0x34 + i * 4) for i in range(4)]
+        posed = [e.rs32(model + 0x24 + 0x2c * (i // 3) + 4 * (i % 3)) for i in range(len(points))]
+        bounds = [op(posed[i::3]) for i in range(3) for op in (min, max)]
+        posed += [0] * (12 - len(posed))
+        normal = [e.rs32(face + 0x14 + i * 4) for i in range(3)]
+        radius = e.call(0x38770, eax=obj, edx=point, ebx=point + 4, ecx=point + 8)
+        bracket = [e.rs32(point + 4 * i) for i in range(3)] + [radius]
+        e.call(0x367f0, eax=0, edx=point, ebx=point + 4, ecx=point + 8)
+        target = [e.rs32(point + 4 * i) for i in range(3)]
+        for shape, moving in ((0, 0), (1, 0), (2, 0), (5, 0), (7, 0), (0, 1), (6, 1), (7, 1)):
+            out = result()
+            valid = compare(shape, moving, count, transform, verts(*points), out)
+            expected = sphere + bounds + (posed + normal if shape in (2, 5, 7) else [0] * 15) + bracket + target
+            rep.check(valid and list(out) == expected, (sample, shape, moving, expected, list(out)))
+
+
+@test
 def projectile_contact_math(rep, rnd, n):
     """DOS 0x1d960/0x1d9f0 prepares the segment, 0x3a745 tests its sphere, 0x1ec60 clips against a box."""
     e = emu()
@@ -1553,7 +1613,7 @@ def dos_sphere_ray(rep, rnd, n):
 
 @test
 def dos_camera_ground(rep, rnd, n):
-    """Compare the external camera minimum and the scratch normal it leaves."""
+    """Compare camera and falling wreck ground queries, including the normals they leave."""
     e = emu()
     head, eye, roof, deck, tile = [e.alloc(0x60) for _ in range(5)]
     roof_box, deck_box = e.alloc(24), e.alloc(24)
@@ -1572,7 +1632,11 @@ def dos_camera_ground(rep, rnd, n):
     e.w32(face + 0x14, -(1 << 28) - 1)
     e.w32(face + 0x18, 1 << 29)
 
-    heights_type, out_type = ctypes.c_int32 * 3, ctypes.c_int32 * 4
+    frame, controller, hull = e.alloc(0x90), e.alloc(0x180), e.alloc(0x100)
+    e.w32(frame + 0x7e, controller)
+    e.w32(controller, hull)
+    e.w32(controller + 0xa0, 4)
+    heights_type, out_type = ctypes.c_int32 * 3, ctypes.c_int32 * 8
     compare = lib('msim').shim_dos_camera_ground
     compare.argtypes = [heights_type, ctypes.c_int, ctypes.c_int, ctypes.c_int, out_type]
     compare.restype = None
@@ -1601,6 +1665,12 @@ def dos_camera_ground(rep, rnd, n):
                 e.w32(0x95abc + 4 * axis, value)
             expected = [e.call(0x393d0, eax=eye)]
             expected += [e.rs32(0x95abc + 4 * axis) for axis in range(3)]
+            for axis, value in enumerate((3000, -7000, 5300)):
+                e.w32(0x95abc + 4 * axis, value)
+            for axis, value in enumerate((x, 30000, z)):
+                e.w32(frame + 0x22 + 4 * axis, value)
+            e.run(0x27325, 0x2734f, ebp=frame)
+            expected += [e.rs32(hull + 0x74)] + [e.rs32(0x95abc + 4 * axis) for axis in range(3)]
             out = out_type()
             compare(heights_type(*heights), x, z, terrain_first, out)
             rep.check(list(out) == expected, f'heights {heights}, eye {(x, y, z)}, terrain first {terrain_first}: '
@@ -2128,7 +2198,8 @@ def dos_simultaneous_unit_contacts(rep, rnd, n):
         if rnd.randrange(3) == 0:
             bodies[candidates[0]][4] = mover + 2
         if rnd.randrange(3) == 0:
-            bodies[candidates[0]][3] = 1
+            # An intact hull after ejection still takes incoming contact.
+            bodies[candidates[0]][3] = rnd.choice((1, 5))
         position = [rnd.randint(-80, 80), 550, rnd.randint(-80, 80)]
         for body, obj, unit in zip(bodies, objects, units):
             for k in range(3):
@@ -2136,7 +2207,8 @@ def dos_simultaneous_unit_contacts(rep, rnd, n):
                 e.w32(unit + 256 + 4*k, body[6 + k])
             e.w32(obj + 124, body[4])
             e.w32(unit + 232, body[5])
-            e.w32(unit + 268, 0x100 if body[3] else 0)
+            e.w32(unit + 160, 5 if body[3] == 5 else 2)
+            e.w32(unit + 268, 0x100 if body[3] == 1 else 0)
         for ptr, value in zip(attempted, position):
             e.w32(ptr, value)
         e.w32(target, 0)
@@ -2973,7 +3045,7 @@ def dos_unit_bounce(rep, rnd, n):
 
 @test
 def dos_unit_rebound_contact(rep, rnd, n):
-    """Compare the full movement retry and damage for a unit collision near a wall."""
+    """Compare the full movement retry and damage for a unit collision near scenery."""
     # The unit bounce test stops inside a block that the full scan executes.
     e = mw2emu.Emu()
     dif_block(e)
@@ -3024,12 +3096,19 @@ def dos_unit_rebound_contact(rep, rnd, n):
             e.w32(objects[0] + 4, self + 2)
             for slot in (1, 2):
                 e.w32(0xf8a40 + 4 * slot, objects[0] if slot == self + 2 else 0)
-            for name in ('clear', 'wall', 'stopped', 'unit'):
+            for name in ('clear', 'wall', 'stopped', 'unit', 'sphere'):
                 start = -40 if name == 'stopped' else 0
                 e.w32(objects[0] + 0x58, start)
                 e.w32(objects[0] + 0x7c, -1)
                 e.w32(0xf8a40 + 4 * 4, objects[2] if name == 'unit' else 0)
-                e.w32(head + 0x10, wall if name == 'wall' else 0)
+                scenery = {'wall': 0, 'sphere': 6}.get(name, -1)
+                e.w32(head + 0x10, wall if scenery >= 0 else 0)
+                e.w32(wall + 0x24, scenery)
+                e.w32(wall + 0x3c, -radius - 120 if scenery == 6 else -125)
+                e.w32(wall + 0x40, 100 if scenery == 6 else 330)
+                e.w32(0x96c84, int(scenery == 6))
+                e.w32(0x101eac, wall)
+                e.w32(frame + 0x4e, 0)  # 0x1fd97 leaves the retry scenery output untouched.
                 e.w32(mover + 0xa4, 0)
                 for axis, raw in enumerate(velocity):
                     e.w32(mover + 0x100 + 4 * axis, raw)
@@ -3046,7 +3125,7 @@ def dos_unit_rebound_contact(rep, rnd, n):
                     damage[loc - 1] += raw
                 expected = [target] + end + bounce + normal + damage
                 actual = result()
-                valid = compare(self, name == 'wall', name == 'stopped', name == 'unit',
+                valid = compare(self, scenery, name == 'stopped', name == 'unit',
                                 radius, target_radius, heading, twist, vec(*velocity), actual)
                 rep.check(valid and expected == list(actual), (sample, self, name, expected, list(actual)))
 
@@ -3065,7 +3144,12 @@ def dos_scenery_rebound_unit_damage(rep, rnd, n):
     e.w16(wall, 0x200)
     e.w16(wall + 2, 0x200)
     e.w32(wall + 0x44, box)
-    e.w32(0x96c84, 1)
+    extra = e.alloc(0x60)
+    e.w16(extra, 0x200)
+    e.w32(extra + 0x24, 6)
+    e.w32(extra + 0x38, 200)
+    e.w32(extra + 0x40, 100)
+    e.w32(0x101eb0, extra)
     e.w32(0x101eac, wall)
     objects = [e.alloc(0x100) for _ in range(2)]
     controls = [e.alloc(0x180) for _ in objects]
@@ -3090,9 +3174,10 @@ def dos_scenery_rebound_unit_damage(rep, rnd, n):
     e.stub(0x51060, pops=24)
     vec, result = ctypes.c_int32 * 3, ctypes.c_int32 * 21
     compare = lib('msim').shim_dos_scenery_unit_retry
-    compare.argtypes = [ctypes.c_int32] * 8 + [vec, vec, result]
+    compare.argtypes = [ctypes.c_int32] * 9 + [vec, vec, result]
     cases = ((0, 0, 1, 0), (0, 1, 1, 100000), (0, 1, 1, 500000), (0, 1, 0, 500000),
-             (1, 0, 0, 0), (1, 0, 1, 0), (1, 1, 1, 100000), (1, 1, 1, 500000), (1, 1, 0, 500000))
+             (1, 0, 0, 0), (1, 0, 1, 0), (1, 1, 1, 100000), (1, 1, 1, 500000), (1, 1, 0, 500000),
+             (2, 0, 1, 0))
     for sample in range(n + 1):
         radius, target_radius = (rnd.randint(160, 350), rnd.randint(160, 350)) if sample else (200, 200)
         heading, twist = (rnd.randrange(-180, 180) * 65536, rnd.randrange(-60, 60) * 65536) if sample else (0, 0)
@@ -3108,7 +3193,12 @@ def dos_scenery_rebound_unit_damage(rep, rnd, n):
             e.w32(objects[0] + 4, self + 2)
             for slot in (1, 2):
                 e.w32(0xf8a40 + 4 * slot, objects[0] if slot == self + 2 else 0)
-            for sphere, hit_unit, damage, relative_x in cases:
+            for sphere_count, hit_unit, damage, relative_x in cases:
+                sphere, retry_sphere = sphere_count > 0, sphere_count == 2
+                e.w32(0x96c84, 1 + int(retry_sphere))
+                e.w32(wall + 0x10, extra if retry_sphere else 0)
+                e.w32(extra + 0x3c, radius + 118)
+                e.w32(frame + 0x4e, 0)  # As above, use clean scratch for the second sphere.
                 target_velocity = (velocity[0] - relative_x, 0, 15000)
                 e.w32(wall + 0x24, 6 if sphere else 0)
                 e.w32(wall + 0x3c, -radius - 62 if sphere else radius - 75)
@@ -3139,9 +3229,9 @@ def dos_scenery_rebound_unit_damage(rep, rnd, n):
                 expected = [e.r32(target + 4) if target else 0] + end + bounce + normal + points
                 expected += [e.r32(building + 8), cues[0] if cues else 0, e.rs32(mover + 0x108)]
                 actual = result()
-                valid = compare(self, sphere, hit_unit, damage, radius, target_radius, heading, twist,
+                valid = compare(self, sphere, retry_sphere, hit_unit, damage, radius, target_radius, heading, twist,
                                 vec(*velocity), vec(*target_velocity), actual)
-                rep.check(valid and expected == list(actual), (sample, self, sphere, hit_unit, damage, expected, list(actual)))
+                rep.check(valid and expected == list(actual), (sample, self, sphere_count, hit_unit, damage, expected, list(actual)))
 
 
 @test

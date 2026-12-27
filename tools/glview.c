@@ -2451,6 +2451,11 @@ static void player_upkeep(int dos_ticks)
 {
     static int last_ej, last_out;
     combat_unit *pu = &g_sim.player_unit;
+    /* 0x24f73 issues message 0 before the ejection call, without MECOVHW1. */
+    if (pu->dos_cookoff_warning) {
+        hud_message_v("Heat level critical", 64);
+        pu->dos_cookoff_warning = 0;
+    }
     if (g_sd_at >= 0 && g_sim.now > g_sd_at) { g_sd_at = -1; player_eject(0); }
     if (pu->ejected != last_ej) {
         if (pu->ejected == 1) hud_message_v("Ejecting", 12);
@@ -2824,12 +2829,12 @@ static void pal3_upkeep(int amp_now, int amp_was)
         }
     }
 }
-static int g_vision;   /* (defined with the DOS time of day) */
+static int g_vision;   /* 1 light amplification, 2 image enhancement. DOS permits both. */
 static void world_fade(glr *r)
 {
     static int amp;
     static int32_t prev = -1;
-    int in_ph, want = g_vision == 1 && g_cockpit && g_sim_ok && g_world;
+    int in_ph, want = (g_vision & 1) && g_cockpit && g_sim_ok && g_world;
     float k;
     const float *tint = NULL;
     static const float RED[3] = {1.0f, 8.0f / 255.0f, 8.0f / 255.0f}, GREEN[3] = {0.0f, 1.0f, 8.0f / 255.0f};
@@ -5202,7 +5207,6 @@ static const char *const CC_ORDER_TEXT[5] = {"Attack My Target", "Defend My Targ
 static const char *const CC_LAST_TEXT[8] = {"Change Formation", "Engage at Will", "Attack", "Join Formation", "Defend",
                                             "Disengage", "Shutdown", "No Cmd"};   /* 0x10260998 */
 static int g_cc_page = -1, g_cc_from_root;   /* g_cc_from_root: the page was opened from the root (Esc goes back to it) */
-static int g_vision;
 /* one page's rows as the engine builds them (0x10064390 the root, 0x10064480 a point page): type 3 rows are labels
  * (no number), the accept row "(Esc to exit)" is numbered 0, the rest 1, 2, ... in order; act: 1 + page to open,
  * -(1 + order / formation / system item) to apply, 0 for labels and the Esc row */
@@ -5217,8 +5221,8 @@ static int cc_rows(int page, char *title, size_t tn, cc_row *r, int *rows, float
 #define ROW(nm, a, tx, vl) do { r[n].num = (nm); r[n].act = (a); snprintf(r[n].text, 40, "%s", (tx)); snprintf(r[n].val, 24, "%s", (vl)); n++; } while (0)
     if (page == CC_SYSTEMS) {   /* 0x10264cb8: four toggles (On / Off), then the Esc row - at the bottom (flags 0x2) */
         snprintf(title, tn, "SYSTEMS STATUS");
-        ROW(1, -1, "Light Amplification", g_vision == 1 ? "On" : "Off");
-        ROW(2, -2, "Image Enhancement", g_vision == 2 ? "On" : "Off");
+        ROW(1, -1, "Light Amplification", (g_vision & 1) ? "On" : "Off");
+        ROW(2, -2, "Image Enhancement", (g_vision & 2) ? "On" : "Off");
         ROW(3, -3, "HUD", g_hud_off ? "Off" : "On");
         ROW(4, -4, "Auto Eject", combat_auto_eject() ? "On" : "Off");
         ROW(0, 0, "(Esc to exit)", "");
@@ -6718,7 +6722,6 @@ static void dos_begin_palette_fade(int slot, int ticks)
     g_dos_flash_back_ticks = 0;
 }
 
-static int g_vision;
 static void dos_time_of_day(glr *r, int32_t now_ms)
 {
     if (now_ms == g_dos_palette_frame) return;
@@ -6726,7 +6729,7 @@ static void dos_time_of_day(glr *r, int32_t now_ms)
     const int32_t clock = msim_dos_frame_ticks(0, now_ms);
     /* Light Amplification suspends the cycle. Turning it off immediately
      * rechecks which day phase applies (0x150f0, 0x15070). */
-    const int amp = g_vision == 1 && g_dos_slot_ok[12];
+    const int amp = (g_vision & 1) && g_dos_slot_ok[12];
     const int leaving_amp = g_dos_amp && !amp;
     /* The key starts amplification before palette upkeep, so its first step
      * is displayed on this update. Time-of-day requests start after upkeep. */
@@ -7013,7 +7016,10 @@ static void cc_draw(void)
 #undef OFS
     const float *col = HP(0xe);
     hud_text(g_hud, tx, ty, title, col);
-    hud_line(g_hud, tx, ty + fh, tx + hud_text_width(g_hud, title), ty + fh, 1.0f, HP(1));
+    if (g_tex_kind == 3) {
+        const float height = roundf(fh / ux) * uy;
+        hud_rect(g_hud, tx, ty + height, hud_text_width(g_hud, title), uy, HP(1));
+    } else hud_line(g_hud, tx, ty + fh, tx + hud_text_width(g_hud, title), ty + fh, 1.0f, HP(1));
     for (q = 0; q < n; q++) {
         int esc = r[q].num == 0 && strcmp(r[q].text, "(Esc to exit)") == 0, line = q;
         float y;
@@ -7383,42 +7389,82 @@ static void mm_key(SDL_Keycode k, Uint16 mod)
      * the view glanced right (yaw ~215): L 0.72 R 0.59 */
     if (g_mm_depth && g_mm_sel != prev && g_mm_stack[g_mm_depth - 1] == pg && g_sfx) { float L[3], yaw; snd_listener(L, &yaw); snd_vector_at(0xdb, 0, 0, 0, yaw, 0); }
 }
+/* Pixel anchors from DOSBox MAIN MENU, SET AUDIO VOLUME and COMBAT VARIABLES.
+ * The three WESCSIM sets have different proportions and slider hotspots. */
+typedef struct { int frame_y, title_x, title_y, first_y, pitch, value_x; } mm_layout;
+
 static void mm_draw(void)
 {
     static hud_sprite frame, endl, bar, endr, knob;
-    static int loaded;
+    static int loaded = -1;
+    static const mm_layout layouts[] = {
+        {33, 90, 47, 70, 15, 192},
+        {79, 179, 114, 168, 36, 385},
+        {125, 287, 182, 268, 58, 616}
+    };
     static const float grey[4] = {170 / 255.0f, 170 / 255.0f, 170 / 255.0f, 1}, red[4] = {211 / 255.0f, 0, 0, 1},
                        gold[4] = {121 / 255.0f, 97 / 255.0f, 0, 1},
                        dim[4] = {85 / 255.0f, 85 / 255.0f, 85 / 255.0f, 1};   /* the port's locked item (half the text grey) */
     int pg, graphics, k, num = 0;
     const mm_page *p;
     if (!g_mm_depth || !g_hud) return;
-    if (!loaded && g_ma) {
-        /* the K (1024 x 768) set drawn at the DOS size (one sprite pixel per 1/768 of the height): the capture's sizes */
-        hud_sprite_load(g_hud, g_ma, "WESCSIMK", 0, &frame);
-        hud_sprite_load(g_hud, g_ma, "MENDLK", 0, &endl); hud_sprite_load(g_hud, g_ma, "MBARK", 0, &bar);
-        hud_sprite_load(g_hud, g_ma, "MENDRK", 0, &endr); hud_sprite_load(g_hud, g_ma, "MSLIDEK", 0, &knob);
-        loaded = 1;
+    const int preset = g_tex_kind != 3 ? -1 :
+                       g_render_w == 320 ? 0 : g_render_w == 640 ? 1 : g_render_w == 1024 ? 2 : -1;
+    const mm_layout *layout = preset >= 0 ? &layouts[preset] : NULL;
+    const float ux = hud_px_x(g_hud, 1), uy = hud_px_y(g_hud, 1);
+    const int set = layout ? preset : 2;
+    if (loaded != set && g_ma) {
+        static const char *const names[] = {"WESCSIM", "MENDL", "MBAR", "MENDR", "MSLIDE"};
+        hud_sprite *sprites[] = {&frame, &endl, &bar, &endr, &knob};
+        for (int i = 0; i < 5; i++) {
+            char name[16];
+            snprintf(name, sizeof name, "%s%s", names[i], set == 0 ? "" : set == 1 ? "6" : "K");
+            hud_sprite_free(sprites[i]);
+            hud_sprite_load(g_hud, g_ma, name, 0, sprites[i]);
+        }
+        loaded = set;
     }
     pg = g_mm_stack[g_mm_depth - 1];
     graphics = pg == MP_GRAPHICS || pg == MP_GRAPHICS_DOS;
     p = &MM_PAGE[pg];
-    if (frame.tex) hud_draw_f(g_hud, &frame, 160.0f, 78.0f, -1.0f);
+    const float number_x = layout ? layout->title_x * ux : 180.0f;
+    const float text_x = layout ? number_x + hud_text_width(g_hud, "00.") : 192.0f;
+    const float title_y = layout ? layout->title_y * uy : 113.75f;
+    const float value_x = graphics ? 350.0f : layout ? layout->value_x * ux : 385.6f;
+    const float fh = roundf(hud_text_height(g_hud) / ux);
+    if (layout && frame.tex) {
+        /* The VGA and SVGA windows clip the last row and column of WESCSIM. */
+        const int trim = preset < 2;
+        hud_draw_region(g_hud, &frame, 160.0f, layout->frame_y * uy, 0, 0,
+                        (float)(frame.w - trim), (float)(frame.h - trim));
+    } else if (frame.tex) hud_draw_f(g_hud, &frame, 160.0f, 78.0f, -1.0f);
     else { static const float black[4] = {0, 0, 0, 1}; hud_rect(g_hud, 160.0f, 78.0f, 277.5f, 324.0f, black); }
-    hud_text(g_hud, 180.0f, 113.75f, p->title, grey);
-    hud_line(g_hud, 179.5f, 122.5f, 180.0f + hud_text_width(g_hud, p->title), 122.5f, 1.0f, gold);
+    hud_text(g_hud, number_x, title_y, p->title, grey);
+    if (layout) hud_rect(g_hud, number_x, title_y + fh * uy, hud_text_width(g_hud, p->title), uy, gold);
+    else hud_line(g_hud, 179.5f, 122.5f, 180.0f + hud_text_width(g_hud, p->title), 122.5f, 1.0f, gold);
     for (k = 0; k < p->n; k++) {
         const mm_item *it = &p->it[k];
         int row = it->type == MI_ACCEPT && !graphics ? 5 : k;
-        float y = 167.5f + (graphics ? 30.0f : 36.25f) * (float)row;
+        float y = layout && !graphics ? (layout->first_y + row * layout->pitch) * uy :
+                  167.5f + (graphics ? 30.0f : 36.25f) * (float)row;
         const float *c = mm_locked(it) ? dim : k == g_mm_sel ? red : grey;
         char d[12];
-        if (it->type == MI_LABEL) { hud_text(g_hud, 192.0f, y, it->text, grey); continue; }
+        if (it->type == MI_LABEL) { hud_text(g_hud, text_x, y, it->text, grey); continue; }
         snprintf(d, sizeof d, "%d", it->type == MI_ACCEPT ? 0 : ++num);
-        hud_text(g_hud, 180.0f, y, d, c);
-        hud_text(g_hud, 192.0f, y, it->text, c);
-        if (it->type == MI_VAL) hud_text(g_hud, graphics ? 350.0f : 385.6f, y, mm_value_text(it->arg), c);
+        hud_text(g_hud, number_x, y, d, c);
+        hud_text(g_hud, text_x, y, it->text, c);
+        if (it->type == MI_VAL) hud_text(g_hud, value_x, y, mm_value_text(it->arg), c);
         else if (it->type == MI_SLIDER && bar.tex) {
+            if (layout) {
+                const float cy = y + floorf(fh * 0.5f) * uy;
+                const float start = value_x + (endl.w - 1) * ux;
+                const float pos = roundf((bar.w - 1) * (float)g_mm_v[it->arg] / 65536.0f);
+                hud_draw(g_hud, &endl, value_x, cy, NULL);
+                hud_draw(g_hud, &bar, start, cy, NULL);
+                hud_draw(g_hud, &endr, start + (bar.w - 1) * ux, cy, NULL);
+                hud_draw(g_hud, &knob, start + (pos - (knob.w - 1) / 2) * ux, cy, NULL);
+                continue;
+            }
             const float u = 0.625f;   /* units per K pixel */
             float cy = y + 3.4f, x = 386.9f, wl = (float)endl.w * u, wb = (float)bar.w * u;
             hud_draw_f(g_hud, &endl, x, cy - (float)endl.h * u * 0.5f, -1.0f);
@@ -8685,7 +8731,7 @@ static int switch_look(glr *r, glr_view *v, prj_archive *ma, prj_archive **ta, i
     if (k == 3) {
         const int32_t clock = msim_dos_frame_ticks(0, g_sim.now);
         if (g_dos_day > 0) g_dos_group = tod_group((g_dos_t0 + clock / 182) % g_dos_day, g_dos_day);
-        g_dos_amp = g_vision == 1 && g_dos_slot_ok[12];
+        g_dos_amp = (g_vision & 1) && g_dos_slot_ok[12];
         const int slot = g_dos_amp ? 12 : g_dos_group < 0 ? 0 : TOD_SLOT[g_dos_group];
         if (g_dos_slot_ok[slot]) memcpy(g_dos_cur, g_dos_slotpal[slot], sizeof g_dos_cur);
         g_dos_cycle_updates = 2;
@@ -9210,12 +9256,16 @@ static void vision_toggle(int want)
 {
     if (want == 2 && msim_dos_int && g_sim.now < g_sim.player_online_at &&
         !mw2_development_env("MW2_NO_STARTUP")) return;
-    if (want == 1 && g_sim.player_unit.display_damage[INST_RADAR] > 0 && g_vision != 1) return;
-    g_vision = g_vision == want ? 0 : want;
-    if (g_vision == 1) {
+    if (want == 1 && g_sim.player_unit.display_damage[INST_RADAR] > 0 && !(g_vision & 1)) return;
+    /* DOS has separate light amplification (0xa55e9, 0x4661b) and wireframe
+     * (0x97054, 0x19b5b) switches. The palette keeps fading under the wireframe. */
+    if (msim_dos_int) g_vision ^= want;
+    else g_vision = g_vision == want ? 0 : want;
+    if (!(g_vision & want)) return;
+    if (want == 1) {
         if (g_sfx) sfx_play(g_sfx, 0xb2, 0x64, 0.0f);
         hud_message_v2("Light amplification engaged.", 77, 80);
-    } else if (g_vision == 2) hud_message_v2("Image enhancement engaged.", 76, 80);
+    } else hud_message_v2("Image enhancement engaged.", 76, 80);
 }
 
 /* TARGET_AT_RETICLE (engine 0x1001d870): the unit the player's aim ray last struck (msim reticle_actor / reticle_bld,
@@ -12979,13 +13029,13 @@ int main(int argc, char **argv)
                             /* the damage shading (0x1002b9b0, glr_set_damage_shade): a mech's location pieces (type word 0x100) */
                             all.parts[all.part_count].dmg_nib = g_sim.armed[k] && gq >= 1 && gq <= 8 ? loc_nibble(&g_sim.units[k], gq) : 0;
                             if (dead) {   /* image enhancement (0x1002a4b0 / DOS 0x38ae3): colour 8, the dark red */
-                                if (g_vision == 2) all.parts[all.part_count].wire_dmg = 4;
+                                if ((g_vision & 2)) all.parts[all.part_count].wire_dmg = 4;
                                 all.part_count++;
                                 continue;
                             }
                             /* image enhancement (0x1002a4b0, mode 0): a location's pieces by its damage nibble - under 1
                              * blue, under 12 yellow, else red (the nibble the target view grades, 0x1001b620) */
-                            if (g_vision == 2 && g_sim.armed[k] && gq >= 1 && gq <= 8) {
+                            if ((g_vision & 2) && g_sim.armed[k] && gq >= 1 && gq <= 8) {
                                 static const int WC[4] = {1, 3, 2, 2};
                                 all.parts[all.part_count].wire_dmg = WC[loc_level(&g_sim.units[k], gq)];
                             }
@@ -13538,7 +13588,7 @@ int main(int argc, char **argv)
                 if (!e->alive) continue;
                 const fx_dos_outline *outline = g_tex_kind == 3 ? fx_outline(&g_fxd, e) : NULL;
                 texture *t = fx_texture(fx_frame(&g_fxd, &g_fxw, e, now));
-                if (!t && !(g_vision == 2 && outline)) continue;
+                if (!t && !((g_vision & 2) && outline)) continue;
                 memcpy(spr[n].pos, e->pos, sizeof spr[n].pos);
                 spr[n].quad = 0; spr[n].ti = 0;
                 int cs = e->slot >= 0 && e->slot < FX_CARD_SLOTS ? e->slot : 0;   /* the pool slot's own model (MZL0_2 / _3: one polygon) */
@@ -13587,7 +13637,7 @@ int main(int argc, char **argv)
                 }
                 const fx_dos_billboard *model = g_tex_kind == 3 ? fx_billboard(&g_fxd, e) : NULL;
                 spr[n].dos_flags = model ? model->draw_flags : 0;
-                if (model && g_vision == 2) {
+                if (model && (g_vision & 2)) {
                     const int32_t *points[3] = {model->foot, model->top, model->side};
                     spr[n].has_tri = 1;
                     for (int i = 0; i < 3; i++) {
@@ -13967,7 +14017,7 @@ int main(int argc, char **argv)
             }
         }
 #endif
-        v.wire = g_world && HUD_VIEW && g_vision == 2;
+        v.wire = g_world && HUD_VIEW && (g_vision & 2);
         v.notex_world = g_notex_world; v.notex_actors = g_notex_actors;
         v.far_cull = g_world ? scene_far_clip() : 0.0f;
         v.extended_view = g_world && g_edition == PORTCFG_ED_MODERN;
@@ -14061,8 +14111,8 @@ int main(int argc, char **argv)
                 inst_update(g_vport != 0 && !g_hud_off, !g_tgtdisp_off && !g_hud_off && tv_has);
             }
         }
-        if (g_world && g_sim_ok && g_vision == 1 && g_sim.player_unit.display_damage[INST_RADAR] > 0)
-            g_vision = 0;   /* 0x10007900 switches off amplification when the radar is damaged. */
+        if (g_world && g_sim_ok && (g_vision & 1) && g_sim.player_unit.display_damage[INST_RADAR] > 0)
+            g_vision &= ~1;   /* 0x10007900 switches off amplification when the radar is damaged. */
         const int hud_visible = g_hud && g_world && g_pl_ok && g_pilot && !g_hud_off && !damaged_map && !dorcs_hides_hud() &&
                                 (HUD_VIEW || (mw2_development_env("MW2_HUD") && g_camode != 4));
         const int dos_sat_picture = g_tex_kind == 3 && g_satmap && g_pl_ok && g_sim_ok;
@@ -15407,13 +15457,24 @@ int main(int argc, char **argv)
                 const int dos = g_tex_kind == 3;
                 const float *oblue = dos ? HP(6) : objective_blue;
                 const float *successful = dos ? HP(7) : objective_blue;
-                const float lh = hud_text_height(g_hud), half = floorf(lh * 0.5f);
-                const float tx = 60.0f + hud_text_width(g_hud, "Secondary: ");   /* text column (0x100176a0) */
-                float y = dos ? 168.0f : 165.0f;
+                /* DOS 0x31d65 / 0x31930: scale the window corners first, then step by the
+                 * bitmap height and its truncated half in screen pixels (7 and 3 at VGA). */
+                const hud_win ow = hud_window(30, 70, 300, 199, 0, 0);
+                const float label_x = dos ? ow.x0 * ow.ux : 60.0f;
+                const float right = dos ? ow.x1 * ow.ux : 600.0f;
+                const float fh = hud_text_height(g_hud);
+                const int pixels = (int)lrintf(fh / ow.ux);
+                const float lh = dos ? pixels * ow.uy : fh;
+                const float half = dos ? (pixels / 2) * ow.uy : floorf(fh * 0.5f);
+                const float tx = label_x + hud_text_width(g_hud, "Secondary: ");
+                float y = dos ? ow.y0 * ow.uy : 165.0f;
                 int q2, pass;
-                hud_text(g_hud, 60.0f, y, "MISSION OBJECTIVES", oblue);
+                hud_text(g_hud, label_x, y, "MISSION OBJECTIVES", oblue);
                 const float underline = y + lh + (dos ? 0.0f : 1.0f);
-                hud_line(g_hud, 60.0f, underline, 60.0f + hud_text_width(g_hud, "MISSION OBJECTIVES"), underline, 1.0f, oblue);
+                const float title_w = hud_text_width(g_hud, "MISSION OBJECTIVES");
+                /* A stroke centred on the pixel boundary picks a different row on Vulkan and GL. */
+                if (dos) hud_rect(g_hud, label_x, underline, title_w, ow.uy, oblue);
+                else hud_line(g_hud, label_x, underline, label_x + title_w, underline, 1.0f, oblue);
                 y += lh;
                 for (pass = 0; pass < 5; pass++) {
                     if (ORDER[pass] != 0) y += half;
@@ -15423,7 +15484,7 @@ int main(int argc, char **argv)
                         const char *st = stv == MTBL_OK ? "Successful" : stv == MTBL_FAILED ? "Failed" : "In progress";
                         const float *sc = stv == MTBL_OK ? successful : stv == MTBL_FAILED ? red : green;
                         if (!g_sim.logic.shown[0][q2] || nd->priority != ORDER[pass]) continue;
-                        hud_text(g_hud, 60.0f, y, nd->priority == 1 ? "Primary:" : nd->priority == 2 ? "Secondary:" : nd->priority == 8 ? "Return:" : "Tertiary:", oblue);
+                        hud_text(g_hud, label_x, y, nd->priority == 1 ? "Primary:" : nd->priority == 2 ? "Secondary:" : nd->priority == 8 ? "Return:" : "Tertiary:", oblue);
                         if (strlen(nd->text) < 32) hud_text(g_hud, tx, y, nd->text, green);
                         else {
                             char l1[33];
@@ -15431,7 +15492,7 @@ int main(int argc, char **argv)
                             hud_text(g_hud, tx, y, l1, green);
                             hud_text(g_hud, tx, y + lh, nd->text + 32, green);
                         }
-                        hud_text(g_hud, 600.0f - hud_text_width(g_hud, st), y, st, sc);
+                        hud_text(g_hud, right - hud_text_width(g_hud, st), y, st, sc);
                         y += strlen(nd->text) < 32 ? lh : 2.0f * lh;
                     }
                 }
@@ -15443,14 +15504,16 @@ int main(int argc, char **argv)
                     const int finish = g_sim.logic.result_time[0] / 1000;
                     snprintf(tr, sizeof tr, "%s at %02d:%02d:%02d",
                              labels[result - 2], finish / 3600, (finish / 60) % 60, finish % 60);
-                } else if ((int32_t)t0->time_limit > 0) {
-                    /* DOS 0x31f02 uses the star's zero start and the clock in 182 Hz ticks. */
+                } else if (dos || (int32_t)t0->time_limit > 0) {
+                    /* DOS 0x31ef8..0x31f3f counts up from the star start when the signed
+                     * limit is nonpositive. Both clocks use the same 182 Hz tick source. */
+                    const int limited = (int32_t)t0->time_limit > 0;
                     const double elapsed = dos ? msim_dos_frame_ticks(0, g_sim.now) / 182.0 : g_sim.now / 1000.0 + 1.0;
-                    double left = (double)(int32_t)t0->time_limit - elapsed;
-                    if (left < 0) left = 0;
-                    snprintf(tr, sizeof tr, "Time Remaining: %02d:%02d:%05.2f", (int)(left / 3600), (int)(left / 60) % 60, fmod(left, 60.0));
+                    const double seconds = limited ? fmax(0.0, (double)t0->time_limit - elapsed) : elapsed;
+                    snprintf(tr, sizeof tr, "%s: %02d:%02d:%05.2f", limited ? "Time Remaining" : "Elapsed Time",
+                             (int)(seconds / 3600), (int)(seconds / 60) % 60, fmod(seconds, 60.0));
                 }
-                if (tr[0]) hud_text(g_hud, 60.0f, y + 12.0f, tr, oblue);
+                if (tr[0]) hud_text(g_hud, label_x, y + 12.0f, tr, oblue);
                 if (!dos && g_sim.ending) {
                     const char *res = msim_outcome_text(&g_sim) ? msim_outcome_text(&g_sim) : "Mission over";
                     hud_text(g_hud, 60.0f, y + 34.0f, res, g_sim.outcome == 2 ? green : red);

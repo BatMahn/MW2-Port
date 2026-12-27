@@ -94,6 +94,8 @@ typedef struct combat_unit {
     combat_weapon weapons[COMBAT_MAX_WEAPONS];
     int           weapon_count;
     uint8_t       dos_weapon_order[COMBAT_MAX_WEAPONS]; /* player dispatch order by cockpit row */
+    uint8_t       dos_masc;        /* controller +0x10c bit 0x10, set when the MEK loads */
+    uint8_t       dos_cookoff_warning; /* 0x24f73 plays the heat warning without the alarm before ejection or death */
     int           dos_weapon_order_ready;
     float         heat, sink_per_tick;
     int           shutdown, destroyed, damage_taken;
@@ -294,6 +296,8 @@ int  combat_weapon_visual(int w);   /* projectile object (+0x04) */
  * shot's direction of travel (degrees); within +-90 it strikes from behind (rear armour on
  * torsos). Returns the damage dealt. */
 int  combat_hit(combat_unit *t, int w, int loc, float rel_angle, unsigned *rng);
+/* Relative impact angle in degrees from the DOS projectile's 16.16 velocity. */
+float combat_dos_hit_angle(float heading, const int32_t velocity[3]);
 float combat_weapon_speed(int w);   /* cm per tick */
 float combat_weapon_range(int w);   /* table +0x40, cm */
 int   combat_weapon_min_range(int w);

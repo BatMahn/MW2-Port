@@ -1,5 +1,5 @@
-/* The Cockpit Controls writer against the installed INPUT.MAP: the keyboard's defaults (GIDDI\KEYBOARD.CPC) with only the
- * keyboard selected must give the shipped file byte for byte; a CPC load / save round trip must be exact. */
+/* Reproduce the shipped INPUT.MAP byte for byte using the devices present in the
+ * installation. Also verify the CPC load/save round trip. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,15 +14,23 @@ int main(int argc, char **argv)
     size_t n, m;
     FILE *f;
     const char *dir = argc > 1 ? argv[1] : ".";
-    snprintf(p, sizeof p, "%s/GIDDI", dir);
-    cc_devices(dev, p);
-    sel[2] = 1;
-    if (cc_merge_defaults(&cfg, p, sel) != 0) { printf("cockpitcfg: no GIDDI defaults in %s\n", p); return 1; }
-    n = cc_generate(&cfg, dev, sel, out, sizeof out);
     snprintf(p, sizeof p, "%s/INPUT.MAP", dir);
     if (!(f = fopen(p, "rb"))) { printf("cockpitcfg: no %s\n", p); return 1; }
     m = fread(ref, 1, sizeof ref, f);
     fclose(f);
+    if (m == sizeof ref) { printf("cockpitcfg: oversized INPUT.MAP\n"); return 1; }
+    ref[m] = 0;
+    /* The mixed-device DOS install includes mouse and MS SideWinder rules. */
+    sel[2] = 1;
+    for (int i = 0; i < CC_DEVICES; ++i) {
+        char token[32];
+        snprintf(token, sizeof token, " %s\t", CC_DEVNAME[i]);
+        if (strstr(ref, token)) sel[i] = 1;
+    }
+    snprintf(p, sizeof p, "%s/GIDDI", dir);
+    cc_devices(dev, p);
+    if (cc_merge_defaults(&cfg, p, sel) != 0) { printf("cockpitcfg: no GIDDI defaults in %s\n", p); return 1; }
+    n = cc_generate(&cfg, dev, sel, out, sizeof out);
     if (n != m || memcmp(out, ref, n) != 0) { printf("FAIL generated INPUT.MAP differs from the installed one (%zu vs %zu bytes)\n", n, m); fails++; }
     {   /* the shell's Default (FUN_00020c10) with the joystick and the mouse: each device's own bindings, level for level
          * into the first free level from there - torso_tilt (slot 3) from both: the joystick's at level 0, the mouse's

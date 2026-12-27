@@ -186,6 +186,58 @@ static void stride(void)
     assert(!u.shutdown_pending && u.dhdt_net == 5);
 }
 
+static void ejected_hull(void)
+{
+    /* 0x265f0 leaves a breathable-world ejection in state 5. At 0x200d0
+     * an approaching mech still hits the intact hull and projects from
+     * Z = 975 to 1000. The ejected mech itself cannot initiate a hit. */
+    static msim sim;
+    combat_unit mover = {0};
+    world_actor actor = {0};
+    float radius = 500, height = 0;
+    sim.actor_count = 1;
+    sim.actors = &actor;
+    sim.units = &mover;
+    sim.centre_h = &height;
+    sim.radius = &radius;
+    sim.player_radius = 500;
+    sim.player_unit = (combat_unit){.destroyed = 1, .ejected = 1, .intact_out = 1};
+    float from[3] = {0, 0, 1050}, to[3] = {0, 0, 975};
+    float normal[3], centre[3], velocity[3], combined;
+    assert(!msim_dos_contact_enabled(&sim.player_unit));
+    assert(msim_move_unit_contact(&sim, 0, from, to, normal, centre, &combined, velocity) == -1);
+    assert(combined == 1000 && normal[2] == 1);
+    sim.player_unit.dos_wreck_shattered = 1;
+    assert(msim_move_unit_contact(&sim, 0, from, to, normal, centre, &combined, velocity) == -2);
+}
+
+static void rotated_box(void)
+{
+    /* 0x37f60 and 0x3a375 give this wall a sphere centred at (0,600,1200)
+     * with radius 173. Both drops reach its box, but only the first passes
+     * the sphere test at 0x1c579. Rebuilding from the rotated box would
+     * move the sphere back 70 cm and catch the second drop as well. */
+    static msim sim;
+    wtb_vertex vertices[3] = {{.x = -100, .z = -100}, {.x = 100, .z = -100},
+                              {.x = 100, .y = 200, .z = 100}};
+    wtb_object object = {.verts = vertices, .vert_count = 3};
+    mech3d_part wall = {.coll = 1, .pos = {0, 500, 1200}, .yaw = 45,
+                        .model = {.objects = &object, .object_count = 1}};
+    mech3d world = {.parts = &wall, .part_count = 1};
+    msim_set_world(&sim, &world);
+    assert(!msim_can_move(&sim, 0, 1060, 0, 1060, 800, -155, 100, 40, 0));
+    assert(msim_can_move(&sim, 135, 1060, 135, 1060, 800, -155, 100, 40, 0));
+    struct msim_building building = {.hp = 100};
+    float centre[3], radius;
+    sim.bld = &building;
+    sim.bld_count = 1;
+    assert(msim_thing_sphere(&sim, 0, centre, &radius));
+    assert(centre[0] == 0 && centre[1] == 600 && centre[2] == 1200 && radius == 173);
+    sim.bld = NULL;
+    sim.bld_count = 0;
+    msim_free(&sim);
+}
+
 static void restore_full_detail(void)
 {
     /* SWISSCN1 Nova. A target lock can restore full detail immediately
@@ -230,6 +282,8 @@ int main(void)
     jet_speed_wrap();
     legs();
     stride();
+    ejected_hull();
+    rotated_box();
     restore_full_detail();
     puts("DOS movement checks passed");
     return 0;

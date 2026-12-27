@@ -113,6 +113,30 @@ static float wrap180(float a)
     return a;
 }
 
+/* 0x230d0 and 0x229e0 subtract signed 16.16 angles before correcting
+ * one revolution. Rounding the difference to float first can cross a fire
+ * or turn threshold. The signed remainder at 0x2758f also decides which
+ * way to turn when the target is exactly behind the unit. */
+int32_t ai_dos_angle_error(int32_t bearing, int32_t heading)
+{
+    int32_t delta = bearing - heading;
+    if (delta > 180 * 65536) delta -= 360 * 65536;
+    else if (delta < -180 * 65536) delta += 360 * 65536;
+    return delta;
+}
+
+static float dos_bearing_error(const ai_mind *m, const ai_view *v, int32_t bearing)
+{
+    const int32_t heading = m->dos_heading ? m->dos_heading : (int32_t)lrintf(v->heading * 65536.0f);
+    return (float)ai_dos_angle_error(bearing, heading) / 65536.0f;
+}
+
+static float bearing_error(const ai_mind *m, const ai_view *v, float bearing)
+{
+    if (!ai_dos_int) return wrap180(bearing - v->heading);
+    return dos_bearing_error(m, v, (int32_t)lrintf(bearing * 65536.0f));
+}
+
 /* DOS rejects waypoint reads when the slot belongs to another unit
  * (0x2a138). Leave the caller's last measurement in place on failure. */
 static int dos_waypoint_measure(const ai_mind *m, const ai_view *v, int slot, float *distance, float *bearing)
@@ -415,9 +439,13 @@ static void slot_point(float cx, float cz, float h, int k, float d, float *x, fl
  * taken in the ATTACKER's own counters (+0x19c); 1 -> 3, 7 -> 5; 2-4 the first free of 2, 3, 4 (else 4), 5-6 of 6, 5,
  * 4 (else 4) in the target's counters. The port had read the front case from the target's counters and rounded half
  * to even (the GBL port's emulated comparison found it; MW2.EXE the same code) */
-static int flank_pick(ai_mind *m, float rel, const int *own, const int *tgt)
+static int flank_pick(ai_mind *m, double rel, const int *own, const int *tgt)
 {
-    int sector = (int)floorf(fmodf(rel + 360.0f, 360.0f) / 45.0f + 0.5f), slot, k2;
+    /* 0x2e72d wraps in 16.16. Adding 360 in float rounds bearings
+     * just below a half-sector boundary up to the next sector. */
+    int angle = (int)lrint(rel * 65536.0) % (360 * 65536);
+    if (angle < 0) angle += 360 * 65536;
+    int sector = (angle + 45 * 32768) / (45 * 65536), slot, k2;
     if (sector > 7) sector = 0;
     if (sector == 0) {
         slot = ai_rand(m, 2) != 0 ? 2 : 6;
@@ -520,7 +548,7 @@ static int choose_manoeuvre(ai_mind *m, const ai_view *v)
                 if (!jets_ok(v, 20.0f) || !level_lt4) continue;
                 /* 0x2cb25: 0x230d0 is the SIGNED bearing off the heading (+0xd4 - +0x60, within +-180) against the twist
                  * limit - a target as far off the other side keeps the jump */
-                if (wrap180(v->enemy_bearing - v->heading) > v->twist_limit) pick = 0;
+                if (bearing_error(m, v, v->enemy_bearing) > v->twist_limit) pick = 0;
             }
             if (pick == 3 && v->twist_limit < 10.0f) pick = 2;
             if (pick == 5 && v->grounded) pick = 0;   /* +0x78 */
@@ -582,7 +610,10 @@ static void start_manoeuvre(ai_mind *m, const ai_view *v, int man)
         m->queue5 = 0;
         switch (man) {
         case 0: m->man_limit = (float)((ai_rand(m, 5) + 8u) * 182u); return;
-        case 1: m->man_limit = 3640.0f; m->flank_face = 0; return;
+        case 1:
+            m->man_limit = 3640.0f; m->flank_retarget = 0;
+            m->flank_face = -1;   /* 0x2cc8d: pick once, even if a warning overwrites +0x17a first. */
+            return;
         case 4:
             m->man_limit = 910.0f; m->throttle = 0; m->turn = 0; m->jet = 1;
             return;
@@ -659,7 +690,10 @@ static float closing(ai_mind *m, float d, float ticks)
 static void end_manoeuvre(ai_mind *m, int *flank_slots)
 {
     if (ai_dos_int && (m->man == 1 || m->man == 7 || m->man == 12)) ai_waypoint_drop(m);
-    if (m->man == 1 && m->flank_slot >= 0 && flank_slots) flank_slots[m->flank_slot]--;
+    if (m->man == 1 && m->flank_slot >= 0 && flank_slots) {
+        int *count = &flank_slots[m->flank_slot];
+        *count = ai_dos_int ? (uint8_t)(*count - 1) : *count - 1;
+    }
     m->flank_slot = -1;
     m->prev_man = m->man;
     m->man = -1;
@@ -748,8 +782,11 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R,
         /* 0x2c5cf starts the manoeuvre and returns; its first step runs on the following update. */
         if (ai_dos_int) return 0;
     }
-    m->jet = ai_dos_int && (m->man <= 3 || m->man == 7 || m->man == 8 || m->man == 12)
-           ? descent_jets(v, was_jet) : 0;
+    /* 0x2c3c0, 0x2c3f7, 0x2d4a0 and 0x2d940 keep the existing
+     * jet input until the manoeuvre ends. */
+    if (!ai_dos_int || m->man == 5 || m->man == 9) m->jet = 0;
+    else if (m->man <= 3 || m->man == 7 || m->man == 8 || m->man == 12)
+        m->jet = descent_jets(v, was_jet);
     m->jet_forward = 0;
     m->jet_back = 0;
     m->man_ticks += ticks;
@@ -767,17 +804,22 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R,
                  * the target (0x2d010, 0x3a98) made an own point and the goal the FIRST own point - one left over from
                  * patrol or an earlier manoeuvre before the new one; the slot's counter up again */
                 ai_waypoint_drop(m);
-                if (m->flank_slot >= 0 && v->flank_slots) v->flank_slots[m->flank_slot]--;
-                if (m->flank_slot < 0) {
+                /* 0x2c2ae and 0x2c313 update byte counters. A dodge can
+                 * release a slot which this unit never occupied. */
+                if (m->flank_slot > 0 && v->flank_slots)
+                    v->flank_slots[m->flank_slot] = (uint8_t)(v->flank_slots[m->flank_slot] - 1);
+                if (m->flank_slot < 0 || m->flank_face < 0) {
+                    m->flank_face = 0;
                     const int32_t x = (int32_t)v->self_x - (int32_t)v->enemy_x;
                     const int32_t z = (int32_t)v->self_z - (int32_t)v->enemy_z;
                     const float bearing = (float)dos_atan2(x, z) / 65536.0f;
                     /* 0x2e721 temporarily selects the attacker on the target.
                      * Restoring an empty selector leaves the measured bearing in +0xd4. */
                     if (v->dos_player_target_bearing) *v->dos_player_target_bearing = bearing;
-                    m->flank_slot = flank_pick(m, wrap180(bearing - v->enemy_heading), v->own_flank, v->flank_slots);
+                    m->flank_slot = flank_pick(m, (double)bearing - v->enemy_heading, v->own_flank, v->flank_slots);
                 }
-                if (v->flank_slots) v->flank_slots[m->flank_slot]++;
+                if (v->flank_slots)
+                    v->flank_slots[m->flank_slot] = (uint8_t)(v->flank_slots[m->flank_slot] + 1);
                 m->flank_retarget = 546.0f;
                 slot_point(v->enemy_x, v->enemy_z, v->enemy_heading, m->flank_slot * 2, 15000.0f, &m->flank_x, &m->flank_z);
                 ai_waypoint_add(m, m->flank_x, v->target_world_height, m->flank_z);
@@ -855,7 +897,7 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R,
     }
     case 4:   /* stand and jet straight up 20 m (0x1001fdd0) */
         if (!ai_dos_int && m->man_ticks <= ticks) m->jump_from = v->height;
-        *R = 1e9f; m->jet = 1;
+        *R = 1e9f; if (!ai_dos_int) m->jet = 1;
         /* DOS 0x2c3da compares the two units' elevations (target +0xcc and self +0x54). */
         if (ai_dos_int ? (int)v->world_height >= (int)v->target_world_height + 2000
                        : v->height >= m->jump_from + 2000.0f) { m->jet = 0; done = 1; }
@@ -875,7 +917,7 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R,
             } else if (m->man_phase == 1) {
                 m->man_phase_ticks += ticks;
                 if (m->man_phase_ticks > 182.0f) m->man_phase = 2; else m->jet = 1;
-            } else {
+            } else if (m->man_phase == 2) {
                 m->jet = descent_jets(v, was_jet);
                 done = v->grounded;
             }
@@ -915,7 +957,7 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R,
         }
         float distance = ai_dos_int ? (float)(int)d : d;
         if (distance > 1000.0f) {   /* +0xc0 > 0x447a0000 */
-            float off = fabsf(wrap180(v->enemy_bearing - v->heading)), lim = v->twist_limit;
+            float off = fabsf(bearing_error(m, v, v->enemy_bearing)), lim = v->twist_limit;
             int b = off > lim && off < lim * 3.0f;
             float cl = closing(m, d, ticks);
             int fwd = cl > (distance > 6000.0f ? 36.0f : 9.0f) ? b : !b;
@@ -947,7 +989,7 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R,
         /* DOS 0x2d94e probes only when the reverse input is clear. */
         if (ai_dos_int && !m->reverse && v->dos_avoid) *avoiding = v->dos_avoid(v->avoid_context, v->enemy_bearing);
         break;
-    case 11: *R = 0; m->jet = 1; break;                      /* 0x1001fe10: sidestep on the jets, 362 ticks */
+    case 11: *R = 0; if (!ai_dos_int) m->jet = 1; break;                      /* 0x1001fe10: sidestep on the jets, 362 ticks */
     case 12:
         if (ai_dos_int) {   /* DOS MW2.EXE 0x2d990: every 0x5b0 ticks (+0x176) with the target beyond 150 m (+0xc0 > 0x3a98) the own
                              * points are dropped (0x233b0). The new square uses the nav reference in +0x148 after
@@ -1016,24 +1058,45 @@ static int program_allows(const ai_library *lib, const ai_mind *m, int state)
 
 int ai_allows(const ai_library *lib, const ai_mind *m, int state) { return program_allows(lib, m, state); }
 
-void ai_dos_missile_react(ai_mind *m, const ai_view *v, int in_view, float shooter_rel,
+/* 0x2e5ec passes the shooter's bare index to 0x22850. Without a
+ * reference kind, 0x2a670 leaves the last measured bearing in +0xd4.
+ * 0x2e5f8 takes its quadrant relative to the target's current legs. */
+int ai_dos_dodge_slot(int32_t relative)
+{
+    const int full = 360 * 65536;
+    int angle = relative % full;
+    if (angle < 0) angle += full;
+    return ((angle / (90 * 65536) + 1) % 4) * 4;
+}
+
+/* 0x2df30 mirrors the slot about the local Z axis on a negative
+ * probe. Forward and backward slots therefore probe the same point twice. */
+void ai_dos_dodge_point(float x, float z, float heading, int slot, int side, float *px, float *pz)
+{
+    slot_point(x, z, heading, side < 0 ? -slot : slot, 5000.0f, px, pz);
+}
+
+void ai_dos_missile_react(ai_mind *m, const ai_view *v, int in_view, int slot,
                           int (*side_free)(void *ctx, int side), void *ctx)
 {
-    /* DOS MW2.EXE 0x2e450: the shooter's +0x198 bit 4 (pilot level <= 2) and rand(3) != 0; a guided weapon or the PPC; the
-     * target not already set to jump (+0x16e != 4); jets with heat < 65 (0x2e3d0(0x41)) and rand(3) != 0 -> the dodge
-     * direction from the shooter's quadrant off the target's heading (q = (bearing - heading + 360) % 360 / 90): +0x17a =
-     * ((q + 1) % 4) x 4, then a 50 m probe one side at random, then the other: clear -> manoeuvre 11. Otherwise a level
-     * <= 3 pilot with no manoeuvre forced jumps (4) */
-    int side, k, q;
-    float r;
+    /* 0x2e450: check the jets, then probe in a random order. */
+    int side, k;
     if (!in_view || m->forced_man == 4) return;   /* the forced manoeuvre waits for the next chooser call, +0x16e */
     if (!jets_ok(v, 65.0f)) return;
     if (ai_rand(m, 3) != 0) {
-        r = fmodf(shooter_rel + 360.0f, 360.0f);
-        q = (int)(r / 90.0f) & 3;
         side = ai_rand(m, 2) == 0 ? 1 : -1;   /* 0x2e62d: rand(2) != 0 -> -1 */
         for (k = 0; k < 2; k++, side = -side)
-            if (!side_free || side_free(ctx, side)) { m->forced_man = 11; m->dodge_fwd = ((q + 1) % 4) * 4 > 2; return; }
+            if (!side_free || side_free(ctx, side)) {
+                m->forced_man = 11;
+                /* 0x2e6a6 overwrites +0x17a immediately. The current
+                 * manoeuvre still runs one step before 0x2c5b4 ends it. */
+                m->dodge_fwd = slot > 2;
+                m->sweep_dir = slot ? 1 : -1;
+                if (m->man == 1) m->flank_slot = slot / 2;
+                if (m->man == 3) m->weave = (float)slot;
+                if (m->man == 5 || m->man == 9) m->man_phase = slot;
+                return;
+            }
     }
     if (m->forced_man == -1 && v->pilot_level <= 3) m->forced_man = 4;
 }
@@ -1043,7 +1106,7 @@ void ai_missile_warning(ai_mind *m, const ai_view *v, int shooter_level, int in_
 {
     if (ai_dos_int) {
         if (shooter_level <= 2 && ai_rand(m, 3) != 0)
-            ai_dos_missile_react(m, v, in_view, shooter_rel, side_free, ctx);
+            ai_dos_missile_react(m, v, in_view, ai_dos_dodge_slot((int32_t)lrintf(shooter_rel * 65536.0f)), side_free, ctx);
         return;
     }
     /* 0x10020ac0: shooter +0x19e bit 4 (level < 3) and rand(3) != 0; then the target: jets and heat < 65
@@ -1133,6 +1196,14 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
         if (ai_dos_int && allowed) m->counter = 0;   /* DOS 0x21750 -> 0x232c0: clear the saved slot */
         if (allowed && (ai_dos_int || next != m->state)) {
             int from = m->state;
+            /* Arrival measures the goal at 0x21ffa. Idle has no target
+             * to replace this bearing at 0x215ca, so a missile warning
+             * reads the bearing on the arrival tick. */
+            if (ai_dos_int && next == AI_IDLE && r->cond == 3 && r->cond_ref == 0x40) {
+                float bearing = m->target ? v->enemy_bearing : v->goal_bearing, distance;
+                if (!m->to_navref || !m->dos_nav || dos_waypoint_measure(m, v, m->goal_pt, &distance, &bearing))
+                    m->dos_bearing = (int32_t)lrintf(bearing * 65536.0f);
+            }
             m->state = next;
             if (ai_dos_int && m->state == AI_IDLE && !r->ref) {
                 m->tgt = -2;
@@ -1269,7 +1340,11 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
         }
         /* the torso: aimed at the target while engaged (0x100231a0 writes input +4 = the bearing off the legs,
          * +0 = -elevation, 0x100135a0 / 0x100135d0: clamped to +-180 / +-60); patrol sweep otherwise (0x10014ff0) */
-        engaged = (m->state == AI_TARGET || m->state == AI_ATTACK || (m->state == AI_GODIRECT && m->target)) && v->has_enemy;
+        /* DOS 0x225bc uses the sweep even with a unit as the direct destination.
+         * The charge handler (0x2d4a0) also skips 0x2e860 entirely,
+         * including on its last step before self-destruction. */
+        engaged = (m->state == AI_TARGET || (m->state == AI_ATTACK && (!ai_dos_int || active_man != 6)) ||
+                   (!ai_dos_int && m->state == AI_GODIRECT && m->target)) && v->has_enemy;
         if (ai_dos_int) {   /* DOS 0x225be / 0x225f4 -> 0x24710: moving or not, with the throttle input of the last tick */
             if (m->state >= AI_FOLLOW && m->state <= AI_GODIRECT && m->cls == 1) {
                 /* The sweep and weapon aim write the same torso input in DOS. */
@@ -1280,17 +1355,19 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
                                 (float)(v->dos_clock - m->dos_sweep_clock) : ticks;
                 m->dos_sweep_clock = v->dos_clock;
                 patrol_sweep_dos(m, m->throttle, elapsed, v->twist_limit);
+                /* 0x2477e writes yaw only. Flee and non-mechs retain both inputs. */
+                m->twist_demand = m->torso;
             } else m->torso = 0;
         }
         if (engaged) {
-            float aim = wrap180(v->enemy_bearing - v->heading);
+            float aim = bearing_error(m, v, v->enemy_bearing);
             float elevation = v->enemy_elev;
             if (m->dos_fire_at_waypoint) {
                 const float *point = m->dos_fire_point;
                 int32_t x = (int32_t)lroundf(point[0]) - (int32_t)v->self_x;
                 int32_t y = (int32_t)lroundf(point[1]) - (int32_t)v->world_height;
                 int32_t z = (int32_t)lroundf(point[2]) - (int32_t)v->self_z;
-                aim = wrap180((float)dos_atan2(x, z) / 65536.0f - v->heading);
+                aim = bearing_error(m, v, (float)dos_atan2(x, z) / 65536.0f);
                 elevation = (float)dos_atan2(y, dos_level_distance(x, z)) / 65536.0f;
             }
             m->twist_demand = aim;
@@ -1313,7 +1390,7 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
                     if (r == 0) m->wants_fire = 1;
                 }
             }
-        } else {
+        } else if (!ai_dos_int) {
             m->twist_demand = (m->state >= AI_FOLLOW && m->state <= AI_GODIRECT) ? m->torso : 0;
             m->pitch_demand = 0;
         }
@@ -1324,18 +1401,11 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
             v->dos_avoid(v->avoid_context, want)) return;
         /* steering 0x10013600 */
         turn0 = m->turn;   /* as the manoeuvre left it (a start may have zeroed it) */
-        err = wrap180(want - v->heading);
         if (ai_dos_int && m->state == AI_FLEE && v->has_enemy) {
-            /* 0x2262d adds a half turn before taking the signed remainder.
-             * 0x229e0 corrects the difference by at most one revolution. */
-            const int32_t full_turn = 360 * 65536, half_turn = 180 * 65536;
+            /* 0x2262d adds a half turn before taking the signed remainder. */
             const int32_t toward = (int32_t)lrintf(v->enemy_bearing * 65536.0f);
-            const int32_t bearing = (toward + half_turn) % full_turn;
-            int32_t delta = bearing - m->dos_heading;
-            if (delta > half_turn) delta -= full_turn;
-            else if (delta < -half_turn) delta += full_turn;
-            err = (float)delta / 65536.0f;
-        }
+            err = dos_bearing_error(m, v, (toward + 180 * 65536) % (360 * 65536));
+        } else err = bearing_error(m, v, want);
         m->turn = ai_nav_turn(err);   /* the DOS edition: whole degrees (DOS 0x229e0, from 0x2c472 / 0x2d230..0x2d3d8) */
         if (!ai_dos_int && active_man == 3 && !avoiding) m->turn += 450.0f * weave;
         if (active_man == 11) m->turn = ai_dos_int ? turn0 : 0.0f;   /* DOS 0x2c3f7 leaves the turn input alone */
@@ -1386,7 +1456,7 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
             /* 0x2d307 latches the facing phase after steering to the waypoint. The
              * target becomes the steering reference on the following update. */
             if (face_target) thr = m->throttle;
-            else if (thr == 0 && fabsf(wrap180(v->enemy_bearing - v->heading)) > 5.0f) {
+            else if (thr == 0 && fabsf(bearing_error(m, v, v->enemy_bearing)) > 5.0f) {
                 m->flank_face = 1;
                 m->throttle = thr;
                 if (v->dos_avoid && v->dos_avoid(v->avoid_context, want)) thr = m->throttle;
@@ -1405,11 +1475,11 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
          * 0x2cf9c clears jets after the check on a manoeuvre's final step.
          * The port may already have run that cleanup above. */
         if (ai_dos_int && m->state == AI_ATTACK && v->pilot_level < 4 && v->grounded &&
-            m->man >= 0 && active_man != 4 && active_man != 5 && active_man != 9 &&
+            m->man >= 0 && active_man != 4 && active_man != 5 && active_man != 6 && active_man != 9 &&
             active_man != 10 && active_man != 11 && (!v->dos_avoid_side || !*v->dos_avoid_side) &&
             !(face_target && fabsf(err) <= 5.0f)) {
             /* 0x2e353 uses the installed limit even for a fixed torso. */
-            if (fabsf(wrap180(turn_jet_bearing - v->heading)) >= v->twist_limit) {
+            if (fabsf(bearing_error(m, v, turn_jet_bearing)) >= v->twist_limit) {
                 if (jets_ok(v, 20.0f)) m->jet = 1;
             } else if (!m->jump_man) m->jet = 0;
         }

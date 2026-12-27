@@ -583,7 +583,9 @@ void shim_dos_contact_order(int mover, const int32_t *bodies, const int32_t *pos
         const int32_t *body = bodies + i * 9;
         memcpy(actors[i].mech.origin, body, 3 * sizeof *body);
         units[i].y = body[1];
-        units[i].destroyed = body[3];
+        units[i].destroyed = body[3] != 0;
+        units[i].dos_wreck_shattered = body[3] == 1;
+        units[i].intact_out = body[3] == 5;
         units[i].dos_contact_unit = body[4];
         radii[i] = body[5];
         for (int k = 0; k < 3; k++) units[i].dos_attempted[k] = body[6 + k] / 65536.0f;
@@ -688,13 +690,13 @@ void shim_dos_unit_bounce(const int32_t *centre, const int32_t *normal, int32_t 
     }
 }
 
-int shim_dos_unit_retry(int self, int wall, int stopped, int second, int radius, int target_radius,
+int shim_dos_unit_retry(int self, int scenery, int stopped, int second, int radius, int target_radius,
                         int32_t heading, int32_t twist, const int32_t velocity[3], int32_t out[18])
 {
     msim *s = calloc(1, sizeof *s);
     if (!s) return 0;
     world_actor actors[3] = {0};
-    combat_unit units[3] = {{.destroyed = self < 0, .intact_out = self < 0}, {.tons = 50}, {.tons = 35}};
+    combat_unit units[3] = {{.destroyed = self < 0, .dos_wreck_shattered = self < 0}, {.tons = 50}, {.tons = 35}};
     float radii[3] = {radius, target_radius, target_radius};
     float heights[3] = {200, 200, 200};
     s->actors = actors;
@@ -704,26 +706,28 @@ int shim_dos_unit_retry(int self, int wall, int stopped, int second, int radius,
     s->centre_h = heights;
     s->player_radius = radius;
     s->player_unit.destroyed = self >= 0;
-    s->player_unit.intact_out = self >= 0;
+    s->player_unit.dos_wreck_shattered = self >= 0;
     actors[1].mech.origin[2] = radius + target_radius - 40;
     actors[2].mech.origin[2] = -radius - target_radius - 20;
     units[1].dos_attempted[2] = 15000 / 65536.0f;
     units[2].dos_attempted[2] = 23000 / 65536.0f;
     units[2].destroyed = !second;
-    units[2].intact_out = !second;
+    units[2].dos_wreck_shattered = !second;
 
     cobj_t object = {.box = {-300, 300, 100, 300, -150, -100}, .sph = {0, 200, -125, 330}};
+    if (scenery == 6)
+        object = (cobj_t){.type = 6, .sph = {0, 200, -radius - 120, 100}};
     int index = 0, stamp = 0;
     cell_t cell = {.idx = &index, .n = 1};
     terrain_t terrain = {.co = &object, .nco = 1, .stamp = &stamp, .ccell = &cell,
                          .x0 = -1000, .z0 = -1000, .cs = 2000, .gw = 1, .gh = 1};
     mech3d_part part = {0};
     mech3d world = {.parts = &part, .part_count = 1};
-    s->terrain = wall ? &terrain : NULL;
+    s->terrain = scenery >= 0 ? &terrain : NULL;
     s->world = &world;
 
     combat_unit *mover = self < 0 ? &s->player_unit : &units[self];
-    mover->intact_out = 0;
+    mover->dos_wreck_shattered = 0;
     mover->tons = 50;
     for (int i = 0; i < 8; i++) mover->armor[i] = mover->armor_max[i] = 256;
     const float start[3] = {0, 200, stopped ? -40 : 0}, attempted[3] = {0, 200, 32};
@@ -753,7 +757,7 @@ int shim_dos_unit_retry(int self, int wall, int stopped, int second, int radius,
     return 1;
 }
 
-int shim_dos_scenery_unit_retry(int self, int sphere, int hit_unit, int damage, int radius, int target_radius,
+int shim_dos_scenery_unit_retry(int self, int sphere, int retry_sphere, int hit_unit, int damage, int radius, int target_radius,
                                int32_t heading, int32_t twist, const int32_t velocity[3],
                                const int32_t target_velocity[3], int32_t out[21])
 {
@@ -761,8 +765,8 @@ int shim_dos_scenery_unit_retry(int self, int sphere, int hit_unit, int damage, 
     if (!s) return 0;
     world_actor actors[2] = {0};
     combat_unit units[2] = {
-        {.destroyed = self < 0, .intact_out = self < 0},
-        {.destroyed = !hit_unit, .intact_out = !hit_unit, .tons = 35}
+        {.destroyed = self < 0, .dos_wreck_shattered = self < 0},
+        {.destroyed = !hit_unit, .dos_wreck_shattered = !hit_unit, .tons = 35}
     };
     float radii[] = {radius, target_radius}, heights[] = {200, 200};
     s->actors = actors;
@@ -772,7 +776,7 @@ int shim_dos_scenery_unit_retry(int self, int sphere, int hit_unit, int damage, 
     s->centre_h = heights;
     s->player_radius = radius;
     s->player_unit.destroyed = self >= 0;
-    s->player_unit.intact_out = self >= 0;
+    s->player_unit.dos_wreck_shattered = self >= 0;
     s->collision_damage = damage;
     actors[1].mech.origin[2] = sphere ? radius + target_radius + 18 : -radius - target_radius - 110;
     combat_unit *mover = self < 0 ? &s->player_unit : &units[self];
@@ -791,12 +795,13 @@ int shim_dos_scenery_unit_retry(int self, int sphere, int hit_unit, int damage, 
         object.sph[2] = -radius - 62;
         object.sph[3] = 100;
     }
-    int index = 0, stamp = 0, thing = 0;
-    cell_t cell = {.idx = &index, .n = 1};
-    terrain_t terrain = {.co = &object, .nco = 1, .stamp = &stamp, .ccell = &cell, .thing_of = &thing, .nparts = 1,
+    cobj_t objects[] = {object, {.part = 1, .type = 6, .sph = {0, 200, radius + 118, 100}}};
+    int indices[] = {0, 1}, stamps[2] = {0}, things[] = {0, -1};
+    cell_t cell = {.idx = indices, .n = 1 + retry_sphere};
+    terrain_t terrain = {.co = objects, .nco = cell.n, .stamp = stamps, .ccell = &cell, .thing_of = things, .nparts = cell.n,
                          .x0 = -1000, .z0 = -1000, .cs = 2000, .gw = 1, .gh = 1};
-    mech3d_part part = {.parent_obj = -1};
-    mech3d world = {.parts = &part, .part_count = 1};
+    mech3d_part parts[2] = {{.parent_obj = -1}, {.parent_obj = -1}};
+    mech3d world = {.parts = parts, .part_count = cell.n};
     struct msim_building building = {.hp = 100, .destroyed = -1, .side = 2};
     s->terrain = &terrain;
     s->world = &world;
@@ -885,6 +890,61 @@ void shim_dos_hull_bounds(const int32_t *xyz, int count, int32_t sphere[4])
         vertices[i] = (wtb_vertex){.x = xyz[i * 3], .y = xyz[i * 3 + 1], .z = xyz[i * 3 + 2]};
     wtb_object model = {.vert_count = count, .verts = vertices};
     mech3d_dos_model_sphere(&model, sphere);
+}
+
+int shim_dos_scenery_pose(int type, int moving, int count, const int32_t matrix[12], const int32_t xyz[12], int32_t out[32])
+{
+    if (count < 3 || count > 4) return 0;
+    memset(out, 0, 32 * sizeof *out);
+    wtb_vertex vertices[4];
+    for (int i = 0; i < count; i++)
+        vertices[i] = (wtb_vertex){.x = xyz[i * 3], .y = xyz[i * 3 + 1], .z = xyz[i * 3 + 2]};
+    if (moving) {
+        /* The depth-buffered renderer displaces details on path models. */
+        vertices[0].depth_offset[0] = 3;
+        vertices[0].x += 3;
+        vertices[1].depth_offset[1] = 8;
+        vertices[1].y += 8;
+    }
+    wtb_poly face = {.n = count, .idx = {0, 1, 2, 3}};
+    wtb_object model = {.vert_count = count, .verts = vertices, .poly_count = 1, .polys = &face};
+    mech3d_part part = {.coll = type, .moving = moving, .has_rot = 1, .has_dos_rot = 1,
+                        .model = {.objects = &model, .object_count = 1}};
+    memcpy(part.pos, matrix + 9, sizeof part.pos);
+    if (!moving) { part.ground_draw_lift = 4; part.pos[1] += part.ground_draw_lift; }
+    memcpy(part.dos_rot, matrix, sizeof part.dos_rot);
+    for (int i = 0; i < 9; i++) part.rot[i] = matrix[i] / 536870912.0f;
+    mech3d world = {.parts = &part, .part_count = 1};
+    terrain_t *t = terrain_build(&world, NULL, 0);
+    if (!t || !t->nco) { terrain_free(t); return 0; }
+    struct msim_building building = {.hp = 100};
+    msim s = {.terrain = t, .world = &world, .bld_count = 1, .bld = &building};
+    if (moving) mov_refresh(&s);
+    float box[6], sphere[4];
+    if (!cobj_now(&s, t->co, box, sphere)) { terrain_free(t); return 0; }
+    for (int i = 0; i < 4; i++) out[i] = (int32_t)lrintf(sphere[i]);
+    for (int i = 0; i < 6; i++) out[4 + i] = (int32_t)lrintf(box[i]);
+    if (type == 2 || type == 5 || type == 7) {
+        cpoly_t posed;
+        const cpoly_t *polygon = t->ncp ? t->cp : NULL;
+        if (moving) {
+            float normal[3];
+            if (!eng_poly_normal(&part, &face, normal)) { terrain_free(t); return 0; }
+            cpoly_fill(&posed, &part, &face, normal);
+            polygon = &posed;
+        }
+        if (!polygon) { terrain_free(t); return 0; }
+        for (int i = 0; i < count * 3; i++) out[10 + i] = (int32_t)lroundf(polygon->v[i / 3][i % 3]);
+        memcpy(out + 22, polygon->dos_nrm, sizeof polygon->dos_nrm);
+    }
+    float target[4], point[3];
+    int valid = msim_thing_sphere(&s, 0, target, target + 3) && msim_thing_point(&s, 0, point);
+    if (valid) {
+        for (int i = 0; i < 4; i++) out[25 + i] = (int32_t)lrintf(target[i]);
+        for (int i = 0; i < 3; i++) out[29 + i] = (int32_t)lrintf(point[i]);
+    }
+    terrain_free(t);
+    return valid;
 }
 
 void shim_dos_lods(const int32_t *actors_in, int count, const int32_t camera[3], int scale, int mode, int32_t *out)
@@ -1281,7 +1341,7 @@ void shim_dos_sphere_ray(const int32_t start[3], const int32_t end[3], const int
     }
 }
 
-void shim_dos_camera_ground(const int32_t heights[3], int x, int z, int terrain_first, int32_t out[4])
+void shim_dos_camera_ground(const int32_t heights[3], int x, int z, int terrain_first, int32_t out[8])
 {
     const float ground = (float)heights[2];
     cpoly_t face = {.n = 4, .nrm = {-0.5f, 1.0f, 0.0f}, .dos_nrm = {-(1 << 28) - 1, 1 << 29, 0},
@@ -1300,9 +1360,22 @@ void shim_dos_camera_ground(const int32_t heights[3], int x, int z, int terrain_
                          .x0 = -3000.0f, .z0 = -3000.0f, .cs = 6000.0f,
                          .dos_query_normal = {3000 / 65536.0f, -7000 / 65536.0f, 5300 / 65536.0f}};
     msim s = {.terrain = &terrain};
+    float previous[3];
+    memcpy(previous, terrain.dos_query_normal, sizeof previous);
     out[0] = msim_dos_camera_min_y(&s, (float)x, (float)z);
     for (int axis = 0; axis < 3; axis++)
         out[axis + 1] = (int32_t)lrintf(terrain.dos_query_normal[axis] * 65536.0f);
+    /* Ground lookup after a clear movement by a falling state-4 hull. */
+    memcpy(terrain.dos_query_normal, previous, sizeof previous);
+    s.player_unit.y = 29500;
+    s.player_unit.destroyed = 1;
+    s.player_centre_h = 500;
+    s.player_radius = 350;
+    int32_t origin[3] = {x, 29500, z};
+    msim_wreck_step(&s, -1, origin, 0, 0, 1.0f / 182.0f, 1);
+    out[4] = (int32_t)s.player_unit.ground;
+    for (int axis = 0; axis < 3; axis++)
+        out[axis + 5] = (int32_t)lrintf(terrain.dos_query_normal[axis] * 65536.0f);
 }
 
 void shim_dos_convergence_point(const int32_t origin[3], const int32_t direction[3], int32_t range, int32_t out[3])
@@ -1477,7 +1550,7 @@ int shim_player_lock(int y, int z, int flags, int *timer, int ticks)
 
 int shim_fire_arc(int heading, int twist, int bearing)
 {
-    return dos_ai_fire_arc(heading / 65536.0f, twist / 65536.0f, bearing);
+    return dos_ai_fire_arc(heading, twist / 65536.0f, bearing);
 }
 
 /* Exercise the callers as well as the lock cone. The controller tracks

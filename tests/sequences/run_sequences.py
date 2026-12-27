@@ -940,6 +940,23 @@ def vision_modes(c):
 
 
 @sequence
+def dos_vision_switches(c):
+    """DOSBox YELLSCN1 keeps the wireframe active while light amplification changes underneath."""
+    keys = [(10 + i, key) for i, key in enumerate('wlwllwlw')]
+    r = c.run(secs=18, throttle=0, dos_look=True, keys=keys, files=voice_off_cfg(),
+              size='640x480', env={'MW2_RENDER': '320x200'},
+              shots=[(11.8, 'both'), (12.8, 'light'), (16.8, 'wire')])
+    modes = [r.at(t + 0.5)['vision'] for t, key in keys]
+    c(modes == [2, 3, 1, 0, 1, 3, 2, 0], 'W and L toggle independently in either order', str(modes))
+    sky = (0.35, 0.30, 0.45, 0.38)
+    for name in ('both', 'wire'):
+        black = count_px(r.shots[name], lambda r, g, b: (r + g + b) == 0, sky)
+        c(black > 2000, name + ' retains the wireframe background', str(black))
+    green = count_px(r.shots['light'], lambda r, g, b: g > r + 15, sky)
+    c(green > 2000, 'switching W off reveals light amplification', str(green))
+
+
+@sequence
 def dos_image_enhancement_uses_vga_palette(c):
     """DOS enhancement outlines follow the startup fade with either viewport fill mode."""
     view = (100 / 640, 50 / 480, 530 / 640, 270 / 480)
@@ -10201,6 +10218,35 @@ def overheat_alarm_dos_rules(c):
 
 
 @sequence
+def dos_coldmiser_shutdown_clock(c):
+    """A pending shutdown uses elapsed mission time while Coldmiser holds heat at zero."""
+    keys = [(start + i * 0.05, 'ctrl+alt+shift+' + ch) for start in (2, 10)
+            for i, ch in enumerate('coldmiser')]
+    r = c.run(secs=11, throttle=0, nostart=True, dos_look=True, mech='nova/nva00std',
+              keys=keys, env={'MW2_TEST_HEAT': '1:110'})
+    paused = r.at(8.5)
+    c(paused['pend'] and not paused['shut'] and paused['heat'] == 0,
+      'heat tracking is off after the six-second shutdown delay')
+    c(paused['dhdt'] < -20, 'the heat rate still includes the sinks', str(paused['dhdt']))
+    enabled, down = r.msg_time('Heat tracking ON'), r.msg_time('Shutting down')
+    c(enabled is not None and down is not None and 0 <= down - enabled <= 34,
+      'shutdown starts on the first update after tracking resumes', str(r.msgs))
+
+
+@sequence
+def dos_cookoff_warning(c):
+    """With no ammunition to explode, the Nova gives a final warning without a second alarm."""
+    r = c.run(secs=18, throttle=0, nostart=True, dos_look=True, mech='nova/nva00std',
+              env={'MW2_TEST_HEAT': '1:250', 'MW2_SFX_LOG': '1'})
+    down = r.msg_time('Shutting down')
+    warnings = re.findall(r'^MSGV now=(\d+) voice=64 Heat level critical$', r.out, re.M)
+    c(down is not None and len(warnings) == 1 and 10000 < int(warnings[0]) - down <= 10066 and r.last['dead'],
+      'Betty warns the pilot on the fatal cook-off update', str(r.msgs))
+    alarms = re.findall(r'^SFXLOG ([\d.]+) snd 233 ', r.out, re.M)
+    c(len(alarms) == 1 and float(alarms[0]) < 2, 'only the shutdown sequence sounds the alarm', str(alarms))
+
+
+@sequence
 def dos_heat_shutdown_label(c):
     """The DOS cockpit shows the warning below the heat bar throughout the shutdown sequence."""
     r = c.run(secs=5, throttle=0, nostart=True, dos_look=True, size='640x480', dump='/0.1',
@@ -10651,6 +10697,13 @@ def _input_map_plus(extra):
         return f.read() + extra.encode('latin-1')
 
 
+def _camera_mouse_map(extra):
+    """Give the camera exclusive use of the two axes, even on a mouse-steering installation."""
+    base = _input_map_plus('')
+    return re.sub(rb'(?im)^[ \t]*[+-][ \t]+mouse[ \t]+(?:Left/Right|Up/Down)[ \t]*\r?\n',
+                  b'', base) + extra.encode('latin-1')
+
+
 EYEPOINT_TILT_MAP = ('eyepoint_tilt_plus {\r\n\t+ keyboard\tSemicolon\r\n}\r\n'
                      'eyepoint_tilt_minus {\r\n\t+ keyboard\tQuote\r\n}\r\n'
                      'eyepoint_tilt_reset {\r\n\t+ keyboard\tBackSlash\r\n}\r\n')
@@ -10685,7 +10738,7 @@ def dos_external_orbit_mouse_axes(c):
 @sequence
 def dos_external_orbit_pan_reset(c):
     """Both DOS pan resets clear the mapped input while retaining the orbit."""
-    files = {'INPUT.MAP': _input_map_plus(
+    files = {'INPUT.MAP': _camera_mouse_map(
         'eyepoint_pan_delta {\r\n\t+ mouse\tLeft/Right\r\n}\r\n'
         'track_height_delta {\r\n\t+ mouse\tUp/Down\r\n}\r\n'
         'eyepoint_pan_reset {\r\n\t+ keyboard\tBackSlash\r\n}\r\n')}
@@ -13359,6 +13412,65 @@ def dos_cockpit_strut_seams(c):
               '%d pixels, e.g. %s' % (len(holes), holes[:4].tolist()))
 
 
+def _dos_pixel_reader(path, w, h):
+    """Sample the centre of each DOS pixel after the VGA aspect correction."""
+    ow, oh, data = ppm(path)
+
+    def pixel(x, y):
+        index = int((y + 0.5) * oh / h) * ow + int((x + 0.5) * ow / w)
+        return data[3 * index:3 * index + 3]
+
+    return pixel
+
+
+@sequence
+def dos_menu_artwork(c):
+    """DOSBox Combat Variables uses the native WESCSIM frame and a font-height underline."""
+    for w, h, right, top, grey, x, y, length in (
+            (320, 200, 218, 33, 29, 90, 54, 77),
+            (640, 480, 436, 79, 78, 179, 128, 114),
+            (1024, 768, 700, 125, 150, 287, 196, 114)):
+        mode = f'{w}x{h}'
+        r = c.run('_' + mode, secs=3, throttle=0, nostart=True, dos_look=True,
+                  size='640x480' if w == 320 else mode, env={'MW2_RENDER': mode},
+                  keys=[(1, 'esc'), (1.5, '4')], shots=[(2.5, 'combat')])
+        pixel = _dos_pixel_reader(r.shots['combat'], w, h)
+        frame = sum(pixel(px, top) == bytes((170, 170, 170)) for px in range(w // 4, right))
+        line = sum(pixel(px, y) == bytes((121, 97, 0)) for px in range(x, x + length))
+        c((frame, line) == (grey, length), mode + ' menu artwork and title', str((frame, line)))
+
+
+@sequence
+def dos_objectives_layout(c):
+    """F12 in YELLSCN1. DOSBox title underline and first In progress glyphs in render pixels."""
+    for w, h, x, y, width, row, end, ink in (
+            (320, 200, 30, 77, 81, 80, 300, 103),
+            (640, 480, 60, 182, 120, 189, 601, 190),
+            (1024, 768, 96, 284, 120, 291, 962, 190)):
+        mode = f'{w}x{h}'
+        r = c.run('_' + mode, secs=11, throttle=0, dos_look=True, size='640x480' if w == 320 else mode,
+                  env={'MW2_RENDER': mode}, keys=[(10.1, 'f12')], shots=[(10.8, 'list')])
+        pixel = _dos_pixel_reader(r.shots['list'], w, h)
+        line = sum(pixel(px, y) == bytes((0, 0, 199)) for px in range(x, x + width))
+        status = sum(pixel(px, py)[1] == 211 for px in range(w * 3 // 4, end)
+                     for py in range(row, row + (7 if w == 320 else 14)))
+        c((line, status) == (width, ink), mode + ' F12 underline and status', str((line, status)))
+
+
+@sequence
+def dos_objectives_elapsed_time(c):
+    """DOSBox HEIDSCN1 has an Elapsed Time footer even though the star has no time limit."""
+    r = c.run(secs=12, throttle=0, dos_look=True, mission='HEIDSCN1', size='640x480',
+              env={'MW2_RENDER': '320x200'}, keys=[(10, 'f12')], shots=[(10.5, 'a'), (11.5, 'b')])
+    digits = []
+    for key in ('a', 'b'):
+        pixel = _dos_pixel_reader(r.shots[key], 320, 200)
+        ink = [sum(pixel(x, y) == bytes((0, 0, 199)) for x in range(30, 90)) for y in range(106, 112)]
+        c(ink == [11, 35, 21, 20, 33, 1], 'Elapsed Time label at VGA row 106', str(ink))
+        digits.append([pixel(x, y) for y in range(106, 112) for x in range(90, 136)])
+    c(digits[0] != digits[1], 'the elapsed clock advances')
+
+
 @sequence
 def star_time_limit_by_edition(c):
     """DOS stamps zero at mission setup. The 3D logic keeps the earlier start at -1 s."""
@@ -13805,12 +13917,17 @@ def dos_shell_audio(c):
     if not os.path.exists(shell):
         c.note('mw2shell not built: skipped')
         return
-    disc = os.path.join(os.path.dirname(GAME.rstrip('/')), 'MECH2')
+    # A sibling install can contain a patched DATABASE.MW2 with louder title audio.
+    disc = os.path.join(DISC, 'MECH2')
+    if not os.path.isfile(os.path.join(disc, 'DATABASE.MW2')):
+        disc = os.path.join(os.path.dirname(GAME.rstrip('/')), 'MECH2')
     work = os.path.join(OUT, c.name)
     game = os.path.join(work, 'dos')
     os.makedirs(game, exist_ok=True)
     for name in ('DATABASE.MW2', 'MW2.PRJ', 'ARCHWO.MW2', 'ARCHJF.MW2'):
         target = os.path.join(game, name)
+        if os.path.islink(target) and os.readlink(target) != os.path.join(disc, name):
+            os.unlink(target)
         if not os.path.exists(target):
             os.symlink(os.path.join(disc, name), target)
     audio = bytearray(60)
@@ -14546,7 +14663,7 @@ def dos_cockpit_free_look_short_press(c):
 @sequence
 def dos_cockpit_mouse_free_look(c):
     """Custom DOS mouse look follows the original servo and resets each bound axis independently."""
-    files = {'INPUT.MAP': _input_map_plus(
+    files = {'INPUT.MAP': _camera_mouse_map(
         'pilot_pan {\r\n\t+ mouse\tLeft/Right\r\n}\r\n'
         'pilot_tilt {\r\n\t+ mouse\tUp/Down\r\n}\r\n'
         'pilot_pan_reset {\r\n\t+ keyboard\tBackSlash\r\n}\r\n')}

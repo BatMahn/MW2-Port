@@ -1,5 +1,72 @@
 # DOS parity scorecard
 
+## Mission openings · 27 December 2026
+
+[Per-mission pixel counts](tools/audit/idle_20261227.csv) cover 59 cockpit openings at 320×200. Two DOSBox runs used the original executable at 22,000 cycles. The port used ARM64 OpenGL 1.2 in DOS mode. Both used the stock Timber Wolf where allowed, matching starmates and voice disabled. Instant Action used INSTMAP1 with one enemy.
+
+The [frame comparison](tools/audit/parity_frames.py) sampled DOS at 14, 16 and 18 seconds after launch and the port at 8, 10 and 12 seconds of simulation. These offsets allow for loading time. They do not synchronize simulation ticks.
+
+- Of 3,622,194 pixels stable across the samples, 3,621,743 matched exactly (99.9875%). All stable pixels matched in 47 missions. AMY_SCN1, IRENSCN1, JENNSCN1 and KIM_SCN1 accounted for 431 of the 451 differences.
+- Including motion, the first comparison matched 3,756,651 of 3,776,000 pixels (99.49%). Twenty frames matched in full. The two DOS captures themselves differed at 3,196 pixels.
+- Separate menu captures matched the DOS volume slider region in 39 of 39 comparisons across 320×200, 640×480 and 1024×768.
+
+These measurements cover the opening views and selected controls. They cannot establish identical combat outcomes or timing over a whole mission.
+
+### Drawbridge timing at higher resolutions
+
+After capturing all 59 openings at both higher resolutions, we revisited the four largest VGA discrepancies. A second set of DOSBox runs supplied a frame about 15.5 seconds after launch. At 10 simulated seconds, we compared the lower centre ninth of the port frame with that reference. Starting at tick 168, we tried each fixed interval from 10 through 60 ticks. The table gives the first interval with zero differing pixels in that region. These are fitted intervals, so they demonstrate sensitivity to timing without establishing the DOS frame rate.
+
+| Scene | 640×480 | 1024×768 |
+| --- | ---: | ---: |
+| AMY_SCN1 | 30 | 41 |
+| IRENSCN1 | 35 | 39 |
+| JENNSCN1 | 27 | 39 |
+| KIM_SCN1 | 27 | 46 |
+
+### DOS routine checks and limitations
+
+The x86-64 worker ran [simdiff](tools/audit/simdiff.py) with six workers, seed 27012 and 2,000 cases for the randomized groups. All 111 groups passed, with 5,004,881 checks. This compares individual routines against the original DOS code using controlled inputs. The separate floating-point intersection diagnostic differed on 28 tilted cases. The DOS fixed-point path matched.
+
+Two cases still need care when interpreting these results.
+
+- When a rebound hits a second sphere, the port assumes the temporary DOS collision output starts clear. The original can reuse old stack contents. All seven sampled MAROSCN1 contacts agreed with cleared output.
+- All 96 sampled stock weapon layouts agreed. In a synthetic layout with six right-side and two centre weapons, duplicate DOS panel IDs hid one weapon. The port retains both.
+
+The ARM64 OpenGL suite passed all 666 sequences. The x86-64 Vulkan build passed 12 targeted sequences. Both Linux release binaries passed the release checks. Sound checks used dummy audio output. SC-55 firmware was unavailable.
+
+### Scripted mission outcomes
+
+The x86-64 Linux release comparison used `sweep_objectives` with `-dos -no-fallback -player` for 78 loadouts across 59 missions. This compares the scripted pilot between port revisions. The original DOS game did not run the pilot.
+
+| Build | Won | Lost | Timed out | Still running at cutoff |
+| --- | ---: | ---: | ---: | ---: |
+| v2.83 | 4,399 | 69 | 78 | 56 |
+| Local | 4,401 | 67 | 78 | 56 |
+
+All 4,602 local build runs were repeated on ARM64. The outcome, reported time, anomaly count and fallback count matched x86-64 in every case. No fallback actions were used.
+
+Four outcomes changed. The stock Jenner now wins BRONSCN1 and MAROSCN1. In isolated builds, reverting the dropship geometry change or the second-sphere rebound respectively brought back those losses. The Fire Moth training loadout now wins YELLSCN1, while the Jenner training loadout times out in TAN_SCN1. Reverting the scenery collision changes restored the prior results in both. In TAN_SCN1 the pilot alternated between the bridge support and heat sink array, leaving 46 hit points on the latter at 1,500 seconds. This remains an open difference.
+
+## Burning Chrome · 27 December 2026
+
+The [headless encounter](tools/audit/grey_encounter.c) now marks the Timber Wolf as player-controlled, as the client does. This matters when a critical hit damages the displays. DOS 0x32f70 consumes 24 shared random draws per display critical, including those caused by losing a location. The old fixture skipped 72 draws at 78.233 s in the default 30 Hz, 415 m, phase-zero run. With the corrected fixture the first hit stayed at 43.233 s, final health changed from 528 to 364 and the mission ended at 102 s instead of 109 s. These are changes to the test setup.
+
+The [stationary sweep](#burning-chrome-encounter) paired the old and corrected fixtures on the same port build. Across 1,800 pairs, wake, targeting, first observed shot by either enemy and first damage times agreed. The Kit Foxes woke at 419.96 m and stayed down at 419.97 m. Of the 756 pairs with damage, 753 changed final health, 410 changed end time and 37 changed when at least one Kit Fox entered ATTACK. At 415 m, both fixtures recorded damage in 48 of 120 runs. All 48 changed final health and 21 changed end time.
+
+The 2,160 moving pairs covered six distances at ±25, ±50 and ±75 km/h, three difficulties, ten update rates and two starting phases. Wake, targeting, first observed shot by either enemy and first damage times agreed here too. Of the 1,632 pairs with damage, 1,321 changed final health, 682 changed end time and 56 changed when at least one Kit Fox entered ATTACK.
+
+### Comparison with original DOS routines
+
+At 30 Hz and 415 m, both Kit Foxes woke at 5.066 s. The follower targeted the player at 26.033 s and the leader at 26.066 s. The leader pressed the trigger at 41.900 s and launched weapon 13 at 42.133 s. Both weapon 22 and weapon 13 hit at 43.233 s, in that order, reducing health from 1,034 to 1,026 and then 1,019. The leader entered ATTACK at 54.133 s. The follower stayed in TARGET until the player was destroyed.
+
+An offline trace comparison ran the original DOS AI and weapon routines against ten corrected fixture runs at difficulty 1. At 30 Hz these used 250, 350, 415, 419.96 and 419.97 m plus the two moving tracks at ±75 km/h at 415 m. Stationary 415 m runs also covered 15 Hz and 60 Hz, with an extra phase of 59 at 60 Hz. Other phases were zero.
+
+The comparison covered 60,790 controller updates, 450 projectile launches, 9,214 flight segments and 288 direct hits on the player or wreck. Armor, structure and random draw counts agreed on the direct hits and on 13,816 applications of splash damage. The DOS routines received the port's mission orders, frame times, poses, collision geometry, random starting indices and splash events. Steering inputs included the port's terrain recovery on 441 updates. The trace harness was local to this audit. These checks leave whole-mission timing, terrain recovery and overall enemy accuracy open.
+
+At 78.333 s on the −75 km/h track, DOS manoeuvre 7 checked the firing line before obstacle avoidance (0x2d56d, 0x2d582). The port checked it afterward. The rays, steering and firing decisions agreed on that update.
+
+Six terrain impacts at 15 Hz had identical contact points and terrain parts, but the clipped lengths from DOS 0x1c3f0 differed from the distances returned by `dos_scan_segment` by 3–36 cm. The projectile code uses that result only to detect a hit. Whether distance differences can affect selection between nearby surfaces remains open.
+
 ## v2.81 · 21 December 2026
 
 **Burning Chrome.** The headless Timber Wolf test places the player west of Rho after five seconds. The two Kit Foxes woke at 419.96 m and stayed down at 419.97 m. All 1,800 stationary trials matched v2.80 on the recorded wake, targeting, attack, shot, damage and end times and remaining health. This covers 15 distances, three difficulties, ten update rates and four starting phases. At 415 m, 48 of 120 runs took damage. These are comparisons between port builds. They do not measure a complete encounter against DOS.

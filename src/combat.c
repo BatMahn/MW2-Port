@@ -121,6 +121,8 @@ static uint8_t dos_shade_scale(int armor, int internal)
     return scale < 1 ? 0 : scale > 15 ? 15 : (uint8_t)scale;
 }
 
+static int is_masc(uint32_t id) { return id >= 5000 && id < 5050; }
+
 int combat_init(combat_unit *u, prj_archive *a, const char *loadout)
 {
     mek_def d;
@@ -154,7 +156,10 @@ int combat_init(combat_unit *u, prj_archive *a, const char *loadout)
             u->dos_shade_scale[1][l] = dos_shade_scale((int)d.loc[l].rear_armor, (int)d.loc[l].internal);
         }
         u->slot_count[l] = d.loc[l].slot_count <= MEK_SLOTS ? d.loc[l].slot_count : MEK_SLOTS;
-        for (k = 0; k < MEK_SLOTS; k++) u->slots[l][k] = d.loc[l].slots[k];
+        for (k = 0; k < MEK_SLOTS; k++) {
+            u->slots[l][k] = d.loc[l].slots[k];
+            if (combat_dos && is_masc(u->slots[l][k])) u->dos_masc = 1;   /* 0x4c9d9 */
+        }
     }
     u->sink_per_tick = (float)d.heat_sinking * heat_sink_per_point(g_planet.temperature, 1);
     u->rating = combat_mek_rating(&d);
@@ -383,6 +388,7 @@ static void begin_weapon_tick(combat_unit *u, float ticks)
         u->fire_prev = u->fire_held;
     }
     u->heat_warning = 0;
+    u->dos_cookoff_warning = 0;
     u->seq_alarm = 0;
     u->auto_shutdown = 0;
     u->restarted = 0;
@@ -428,11 +434,11 @@ void combat_tick_heat(combat_unit *u, float dt, int clock_ticks)
 {
     if (u->destroyed) return;
     const float ticks = combat_elapsed_ticks(dt, clock_ticks);
-    if ((!u->shutdown || (combat_dos && u->human)) && u->throttle_frac > 0) {
+    if ((!u->shutdown || combat_dos) && u->throttle_frac > 0) {
         if (combat_dos) {
             /* DOS 0x28070 adds walking heat once per controller update.
              * The throttle is in 1024ths and still adds heat as it eases
-             * down after a player shutdown. Dissipation is in 16.16. */
+             * down after shutdown, for AI and player alike. */
             const int throttle = (int)lroundf(u->throttle_frac * 1024.0f);
             const int dissipation = (int)lroundf(u->sink_per_tick * 65536.0f);
             u->heat += (float)((int64_t)throttle * dissipation / 10240) / 65536.0f;
@@ -441,17 +447,24 @@ void combat_tick_heat(combat_unit *u, float dt, int clock_ticks)
             u->heat += u->throttle_frac * 0.015625f * u->sink_per_tick * 6.4f * (dt * 30.0f);
         }
     }
+    /* DOS 0x24fdd clears heat while tracking is off. The shutdown and
+     * warning checks at 0x2506b and 0x252e2 still use elapsed game time
+     * when the pilot turns tracking back on. */
+    if (combat_dos || !u->no_heat) {
+        u->seq_ticks += ticks;
+        u->warn_ticks += ticks;
+    }
     /* engine 0x10015f50 */
     if (u->no_heat) {
-        u->heat = u->heat_mark = u->dhdt_net = 0.0f;
+        u->heat = u->heat_mark = 0.0f;
+        /* 0x311f0 samples the cleared gain minus normal dissipation. */
+        u->dhdt_net = combat_dos ? -u->sink_per_tick * ticks : 0.0f;
         return;
     }
     const float net = (u->heat - u->heat_mark) - u->sink_per_tick * (u->shutdown ? 2.0f : 1.0f) * ticks;
     if (combat_dos) u->dhdt_net = (u->heat - u->heat_mark) - u->sink_per_tick * ticks;   /* 0x311f0 */
     u->heat = u->heat_mark + net;
     if (u->heat < 0) u->heat = 0;
-    u->seq_ticks += ticks;
-    u->warn_ticks += ticks;
     if (combat_dos) {
         /* DOS MW2.EXE 0x24f90: the heat's whole part (16.16 >> 16) against 0x64 / 0x50 / 0x41, one branch a frame in
          * this order. Unlike the 3Dfx DLL, a sequence starts at 81 whatever the heat above it (a jump past 100 with
@@ -559,6 +572,7 @@ static void cook_off(combat_unit *u)
             for (k = 0; k < u->slot_count[l]; k++)
                 if (u->slots[l][k] == u->bins[0].id) { crit_item(u, l + 1, k, 0); return; }
         }
+    if (combat_dos && u->human) u->dos_cookoff_warning = 1;   /* 0x24f73 */
     /* DOS MW2.EXE 0x24ec0 (BlowAmmo): with bins (+0x5c set) but none of them still in a location, a computer-run unit -
      * or the player with automatic ejection on (0x961d0) - goes to state 5, then 0x25340 as an ejection (0x24f3d..0x24f53).
      * Without bins it is simply destroyed */
@@ -1119,6 +1133,18 @@ void combat_damage_at(combat_unit *t, float dmg, int loc, unsigned *rng)
 #endif
 }
 
+float combat_dos_hit_angle(float heading, const int32_t velocity[3])
+{
+    /* 0x509e7..0x50a23 uses the current velocity, including guidance.
+     * Keep the subtraction and wrap in 16.16 so one unit either side
+     * of a broadside still selects the correct torso armour. */
+    int32_t angle = (int32_t)lrintf(heading * 65536.0f) - dos_atan2(velocity[0], velocity[2]);
+    angle %= 360 * 65536;
+    if (angle > 180 * 65536) angle -= 360 * 65536;
+    if (angle < -180 * 65536) angle += 360 * 65536;
+    return angle / 65536.0f;
+}
+
 int combat_hit(combat_unit *t, int w, int loc, float rel_angle, unsigned *rng)
 {
     int rear;
@@ -1168,7 +1194,9 @@ int combat_jettison(combat_unit *u, int wi)
 int combat_has_masc(const combat_unit *u)
 {
     int l, k;
-    for (l = 0; l < 8; l++) for (k = 0; k < MEK_SLOTS; k++) if (u->slots[l][k] >= 5000 && u->slots[l][k] < 5050) return 1;
+    /* 0x28495 reads the load-time flag even after a critical removes the slot. */
+    if (combat_dos) return u->dos_masc;
+    for (l = 0; l < 8; l++) for (k = 0; k < MEK_SLOTS; k++) if (is_masc(u->slots[l][k])) return 1;
     return 0;
 }
 

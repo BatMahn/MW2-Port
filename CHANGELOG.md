@@ -1,5 +1,19 @@
 # Changelog
 
+## v2.84 (2026-12-27)
+
+### DOS mode
+
+- W and L now toggle image enhancement and light amplification independently. Switch off wireframe to see the amplified view if L is still on.
+- Restore the elapsed clock on F12 for missions without a time limit. Correct VGA objective spacing, title underlines and status alignment.
+- Use the original menu frames and volume controls for each DOS resolution. At 320×200 the frame now fits the menu text.
+- Select front or rear armour using the original projectile angle near broadside. Keep the Fire Moth’s MASC control available after a critical hit destroys its equipment slot.
+- Let heat warnings and shutdown timers advance while Coldmiser is active. Correct the heat-rate gauge, the final overheating warning and residual movement heat as an AI mech coasts after shutdown.
+- Match more of the original AI’s aiming, firing, flanking, obstacle avoidance and missile dodging decisions. Apply torso traverse limits to the next steering input.
+- Use the original scenery geometry for collisions and target brackets. Handle a second obstacle after a rebound, contacts with intact ejected mechs and the ground slope beneath falling wrecks.
+- Update the Burning Chrome comparison to account for cockpit damage consuming random numbers. Add regressions for combat, movement, AI, menus and objectives.
+- Fix the input test’s math library link and verify both keyboard-only and mixed-device DOS control maps. Use the original CD database for the DOS title audio test when available.
+
 ## v2.83 (2026-12-27)
 
 - Close the missing west end of the projecting section on Silver Staff’s isolated tower in non-DOS editions. The repair uses the adjoining panel’s material and leaves collision geometry and original archives unchanged. Thanks to KHORG for the [VOGONS report](https://www.vogons.org/viewtopic.php?t=112997&start=280).
