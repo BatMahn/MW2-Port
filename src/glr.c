@@ -656,6 +656,29 @@ static void dos_cockpit_point(const dos_matrix *pose, const wtb_vertex *vertex, 
     for (int axis = 0; axis < 3; axis++) position[axis] = (float)world[axis];
 }
 
+/* Silver Staff's isolated tower has a hollow projection facing west.
+ * Close its outer end for 3D editions only, using the side panel material.
+ * Check all four corners so replacement models keep their own geometry. */
+static int silver_staff_end(const glr *r, const mech3d_part *part, const wtb_object *o, wtb_poly *end)
+{
+    if (r->dos || o->poly_count != 14 || o->vert_count < 8 ||
+        strcmp(part->rec, "SILVARE1") || strcmp(part->model_name, "S_BSPRSL")) return 0;
+    static const uint16_t corners[] = {5, 2, 1, 6};
+    for (int i = 0; i < 4; i++) {
+        const wtb_vertex *v = &o->verts[corners[i]];
+        if (v->x != -3333 || v->y != (i == 1 || i == 2 ? 2500 : 1000) ||
+            v->z != (i < 2 ? -139 : 861)) return 0;
+    }
+    if (end) {
+        *end = o->polys[1];
+        end->n = 4;
+        memcpy(end->idx, corners, sizeof corners);
+        end->normal[0] = 1.0f; /* WTB stores inward normals. */
+        end->normal[1] = end->normal[2] = 0.0f;
+    }
+    return 1;
+}
+
 static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256][3],
                      texture *const slots[GLR_SLOTS], int camo, int clan, int bounds)
 {
@@ -691,6 +714,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
         if (li != GLR_ACTORS && li != scene_layer(r, part, sky)) continue;
         if (pm->object_count <= 0) continue;   /* (a Titanium object with no model) */
         o = &pm->objects[r->dos && li != GLR_ACTORS && pm == &part->model ? part->dos_draw_object : 0];
+        if (silver_staff_end(r, part, o, NULL)) cap += 6;
         for (k = 0; k < o->poly_count; k++) {
             if (o->polys[k].n >= 3) cap += (size_t)(o->polys[k].n - 2) * 3 + (((o->polys[k].color >> 12) & 7) == 3 ? 6 : 0);
             else if (r->dos && (o->polys[k].n == 2 || (part->dos_scene_order && o->polys[k].n == 1))) dos_points++;
@@ -797,8 +821,10 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
             int notex_cls = (li == 1 && part->objtype == 0) || (part->objtype & 0x300) || (part->objtype & 0xf0) == 0x50 ? 1
                           : (part->objtype & 0x800) ? 2 : 0;
             if (pass == 1) { part_sphere(part, r->dos, psph); if (sky) psph[3] = 0; if (mw2_development_env("MW2_DEBUG_SPH")) fprintf(stderr, "sph li%d %s %x %d %.0f %.0f %.0f %.0f\n", li, part->model_name, part->objtype, part->parent_obj, (double)psph[0], (double)psph[1], (double)psph[2], (double)psph[3]); }   /* tests */
-            for (k = 0; k < o->poly_count; k++) {
-                const wtb_poly *q = &o->polys[k];
+            wtb_poly end;
+            const int faces = o->poly_count + silver_staff_end(r, part, o, &end);
+            for (k = 0; k < faces; k++) {
+                const wtb_poly *q = k < o->poly_count ? &o->polys[k] : &end;
                 /* In the normal view, the sprite pass draws the running light.
                  * Image Enhancement draws authored point and line primitives here. */
                 if (pass == 1 && dos_faces && ((part->dos_scene_order && q->n == 1) || q->n == 2) &&

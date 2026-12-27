@@ -14620,6 +14620,21 @@ def falcon_trial_reverse_from_corner(c):
 
 
 @sequence
+def silver_staff_tower_end(c):
+    """Look into the west end of the projection on SILVARE1's S_BSPRSL tower."""
+    final = os.path.join(OUT, c.name, 'final.ppm')
+    run = c.run(secs=0.5, size='640x400', mission='SILVSCN1', nostart=True,
+                env={'MW2_TEST_SCENE_CAMERA': '98500,1778,-46000,61,0',
+                     'MW2_AUTOPILOT': f'0.5,0,0,0,{final},0,0'})
+    shot = run.shots['final']
+    # The opening used to expose the lighter tower wall beyond the projection.
+    light = lambda r, g, b: r + g + b > 100
+    opening = count_px(shot, light, (0.54, 0.42, 0.56, 0.58))
+    wall = count_px(shot, light, (0.67, 0.42, 0.69, 0.58))
+    c(0 <= opening < 20 and wall > 600, 'dark end panel hides the wall behind it', str((opening, wall)))
+
+
+@sequence
 def wolf_trial_wall_shading(c):
     """The Wolf trial wall keeps its lighter head-on shade and darkens at a grazing angle."""
     shades = []

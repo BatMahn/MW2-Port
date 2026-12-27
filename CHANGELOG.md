@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.83 (2026-12-27)
+
+- Close the missing west end of the projecting section on Silver Staff’s isolated tower in non-DOS editions. The repair uses the adjoining panel’s material and leaves collision geometry and original archives unchanged. Thanks to KHORG for the [VOGONS report](https://www.vogons.org/viewtopic.php?t=112997&start=280).
+- Add a rendering regression test for the opening. DOS mode retains the original geometry verified in DOSBox.
+
 ## v2.82 (2026-12-27)
 
 Mission corrections for non-DOS editions, based on [KHORG's reports on VOGONS](https://www.vogons.org/viewtopic.php?t=112997&start=280). DOS retains the original mission behavior. No game archives are modified.
