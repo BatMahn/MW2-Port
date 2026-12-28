@@ -1347,7 +1347,12 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
             want = v->has_enemy ? v->enemy_bearing + 180.0f : v->heading; dist = 1e9f; break;
         case AI_GODIRECT:
             if (m->dos_nav && m->to_navref) {
-                dos_waypoint_measure(m, v, m->goal_pt, &m->dos_return_dist, &m->dos_return_bearing);
+                /* A stale return slot leaves the current enemy scan in the
+                 * navigation fields, just as for a missing node below. */
+                if (!dos_waypoint_measure(m, v, m->goal_pt, &m->dos_return_dist, &m->dos_return_bearing) && scanned_enemy) {
+                    m->dos_return_bearing = v->enemy_bearing;
+                    m->dos_return_dist = v->enemy_dist;
+                }
                 want = m->dos_return_bearing;
                 dist = m->dos_return_dist;
                 R = 3000.0f;

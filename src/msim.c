@@ -2894,6 +2894,14 @@ static void blow_off(msim *s, int unit, unsigned mask, unsigned old, int keep_po
         mech3d_pose(mech, (const anim_set *)mech->pose_anim, mech->pose_t);
         if (m != mech) mech3d_pose_like((mech3d *)m, mech);
     }
+    /* On a fatal head hit the NPC switches to its death representation
+     * before the head leaves the skeleton. Its sphere controls the bounce. */
+    if (msim_dos_int && unit >= 0 && (mask & ~old & (1u << 1)) && !(mask & ~old & (1u << 3)) &&
+        s->units[unit].destroyed && !s->units[unit].intact_out && s->col_lod && s->col_lod_ok) {
+        const world_actor *ac = &s->actors[unit];
+        const unsigned char repr = pose_collision_lod(s, unit, 1, ac->skel, &ac->mech);
+        m = repr ? &s->col_lod[unit][repr - 1] : &ac->mech;
+    }
     if (msim_dos_int && (mask & ~old & (1u << 3)) && s->col_lod && s->col_lod_ok) {
         /* 0x2589d removes 5 then 6 from the active representation,
          * including the Tarantula's forelegs and vehicle mounts. */
@@ -4144,6 +4152,34 @@ static void dos_animate_parts(msim *s, int unit, const mech3d *model, const anim
     mech3d_dos_anim_step(model, anim, player, &s->dos_anim_phase, targets);
 }
 
+/* 0x27b5d consumes the step queued by the animation task before wreck effects. */
+static void dos_actor_footstep(msim *s, int i)
+{
+    if (!s->anim_pl || !s->anim_pl[i].dos_footstep) return;
+    s->anim_pl[i].dos_footstep = 0;
+    const world_actor *ac = &s->actors[i];
+    if (ac->have_anim && s->on_sound && !s->units[i].intact_out) {
+        float p3[3] = {(float)ac->mech.origin[0], s->units[i].y + (s->centre_h ? s->centre_h[i] : 0.0f),
+                       (float)ac->mech.origin[2]};
+        s->on_sound(s->shot_user, 0x103, p3);
+    }
+}
+
+/* The DOS animation task can finish a stride after the controller dies.
+ * Its remaining keys still move detached nodes and queue sound events.
+ * Keep the struck pose for the renderer and the collision hull. */
+static void dos_finish_wreck_gait(msim *s, int i, int ticks)
+{
+    world_actor *ac = &s->actors[i];
+    anim_player *player = &s->anim_pl[i];
+    const anim_player pose = *player;
+    int rate = ac->mech.anim_rate > 0 ? ac->mech.anim_rate : 70;
+    anim_player_step(&ac->anim, player, -1, 0, rate, (float)ticks, 1);
+    dos_animate_parts(s, i, &ac->mech, &ac->anim, player);
+    memcpy(player->dos_value, pose.dos_value, sizeof player->dos_value);
+    memcpy(player->dos_rot, pose.dos_rot, sizeof player->dos_rot);
+}
+
 static void actors_animate(msim *s, float dt, int dos_ticks)
 {
     /* pose everyone: the gait code (engine 0x1000b3a0) asks for a sequence by the current throttle c[0x13] and the key
@@ -4157,9 +4193,11 @@ static void actors_animate(msim *s, float dt, int dos_ticks)
         /* no walk animation (vehicles, turrets, dropships): the rest pose, placed at the unit's position and heading -
          * the model drawn and hit is where the unit is */
         if (!actor_has_animation(ac)) { mech3d_pose(&ac->mech, NULL, 0); continue; }
-        /* destroyed (state 4): the mech stands as it was struck (the engine's state 4 runs no gait; DOSBox shows the
-         * self-destructed Mad Dog mid-stride - ASSUMPTIONS "Standing wrecks"); only the dead are held */
-        if (s->armed[i] && s->units[i].destroyed) continue;
+        if (s->armed[i] && s->units[i].destroyed) {
+            if (msim_dos_int && !s->units[i].intact_out && s->anim_pl && s->anim_pl[i].on)
+                dos_finish_wreck_gait(s, i, dos_ticks);
+            continue;
+        }
         int held = 0;
         if (s->anim_pl) {
             /* airborne - the feet more than the centre height c[0x33] over the ground (0x10019310 0x10019df2) - or the
@@ -4409,7 +4447,10 @@ void msim_step(msim *s, int32_t dt_ms)
         if (!msim_dos_int) actor_wreck_move(s, i, dt, dos_ticks);
         if (!s->armed[i]) continue;
         if (s->units[i].destroyed) {
-            if (msim_dos_int) wreck_step(s, i, dt_ms);
+            if (msim_dos_int) {
+                dos_actor_footstep(s, i);
+                wreck_step(s, i, dt_ms);
+            }
             continue;
         }
         if (msim_dos_int && ac->unit_class == 7) {
@@ -4955,15 +4996,7 @@ void msim_step(msim *s, int32_t dt_ms)
             dos_ai_fire_decision(s, i, &v, enemy_who);
             ai_dos_after_fire(m, &v);
             dos_ai_weapon_step(s, i, dt, dos_ticks, starting);
-            /* 0x27b5d consumes the footstep flag set in this frame’s task pass. */
-            if (s->anim_pl && s->anim_pl[i].dos_footstep) {
-                s->anim_pl[i].dos_footstep = 0;
-                if (ac->have_anim && !s->units[i].destroyed && s->on_sound) {
-                    float p3[3] = {(float)ac->mech.origin[0], s->units[i].y + (s->centre_h ? s->centre_h[i] : 0.0f),
-                                   (float)ac->mech.origin[2]};
-                    s->on_sound(s->shot_user, 0x103, p3);
-                }
-            }
+            dos_actor_footstep(s, i);
             /* Movement uses the previous input and tank level (0x26d01).
              * The controller then accounts for the current input (0x27be8). */
             combat_unit *unit = &s->units[i];
@@ -8948,8 +8981,15 @@ static int sphere_push(const msim *s, const float start[3], const float c[3], fl
         if (mech3d_is_force_shield(part)) {
             /* Golden Spade starts three defenders inside the shield. A move originating inside
              * must not eject them from their mission-defined positions as soon as physics runs. */
-            float dx = start[0] - sph[0], dy = start[1] - sph[1], dz = start[2] - sph[2];
-            if (dx * dx + dy * dy + dz * dz < sph[3] * sph[3]) continue;
+            if (msim_dos_int) {
+                /* Use the same octagonal distance as the incoming contact.
+                 * A Euclidean test lets the Warhawk walk through the dome. */
+                int32_t delta[3];
+                if (dos_contact_delta(start, sph, delta) < (int32_t)sph[3]) continue;
+            } else {
+                float dx = start[0] - sph[0], dy = start[1] - sph[1], dz = start[2] - sph[2];
+                if (dx * dx + dy * dy + dz * dz < sph[3] * sph[3]) continue;
+            }
         }
         if (msim_dos_int) {
             /* 0x20776 projects onto the sphere in whole centimetres. */

@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.88 (2026-12-28)
+
+### DOS mode
+
+- Let a destroyed ’Mech finish its pending step while the standing wreck holds its pose. This restores the last footstep and the surviving Kit Fox’s route in TEALSCN1.
+- Use the wreck model’s collision sphere for a head knocked off an enemy ’Mech. This restores the bounce and subsequent combat timing in Silver Staff.
+- Keep the current enemy bearing and distance when a returning pilot’s waypoint has disappeared. This fixes the Stormcrow’s turn in Silver Staff.
+- Use the DOS distance calculation on both sides of Golden Spade’s shield. This stops the Warhawk from walking through the dome while letting defenders leave from inside.
+
 ## v2.87 (2026-12-28)
 
 ### DOS mode

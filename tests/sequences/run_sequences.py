@@ -2526,6 +2526,22 @@ def powerup_windows_clipped(c):
 
 
 @sequence
+def dos_standing_wreck_frozen(c):
+    """Losing only the head keeps the DOS wreck frozen at the last walking key."""
+    r = c.run(secs=19, dos_look=True, throttle=0, nostart=True, dump='/0.5',
+              env={'MW2_KILL_ACTOR': '0', 'MW2_TEST_PASSIVE': '1', 'MW2_TEST_STANDOFF': '30000', 'MW2_TEST_AHIT': '13:0:1:11:40'})
+    a, b = r.at(12.0), r.at(12.5)
+    c(a.get('k_key', 0) != b.get('k_key', 0), 'the Nova walks before the hit', '%s -> %s' % (a.get('k_key'), b.get('k_key')))
+    d = next((s for s in r.states if s.get('k_dead')), None)
+    c(d is not None, 'the Nova is destroyed by the head hit')
+    if not d:
+        return
+    e = r.at(d['t'] + 5.5)
+    c(e.get('k_gone') == 0x01, 'only the head is gone (the mech stays: no centre torso)', 'gone %#x' % e.get('k_gone', -1))
+    c(e.get('k_key') == d.get('k_key') and e.get('k_key', 0) > 0, 'its walk key is frozen at death', '%s -> %s' % (d.get('k_key'), e.get('k_key')))
+
+
+@sequence
 def standing_wreck_frozen(c):
     """a mech destroyed without its centre torso (head / cockpit, heat, ammunition, self-destruct) stays standing in the
     pose it died in: no ANIM record has a fall sequence (every mech: walk 0, run 1, reverse 2), the death hook at state 4
@@ -14933,6 +14949,24 @@ def silver_staff_native_patrol_aim(c):
 
 
 @sequence
+def teal_native_detached_step(c):
+    """A Kit Fox loses its centre torso mid-stride. Its final step still consumes a sound pitch draw."""
+    # At 30,000 cycles the third Kit Fox breaks apart before the step at tick 20995.
+    # Sample the second Kit Fox long enough to catch the later debris interaction too.
+    with open(os.path.join(HERE, 'teal_dos_last_step_ticks.txt')) as capture:
+        ticks = ' '.join(capture.read().split())
+    run = c.run(secs=25823 / 182 + 0.01, mission='TEALSCN1', dos_look=True,
+                twist=0, size='640x480', dump='/0.001',
+                keys=[(9.34341, '0')], hold=[(12.37088, 14.54670, 'space')],
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_RENDER': '320x200', 'MW2_WATCH_ACTOR': '1'})
+    expected = {22112: (-198193, 42332), 22120: (-198191, 42419),
+                22128: (-198189, 42506), 25811: (-197630, 82464)}
+    samples = {s['now'] * 182 // 1000: s for s in run.states}
+    actual = {t: (samples[t].get('w_x'), samples[t].get('w_z')) for t in expected if t in samples}
+    c(actual == expected, 'the second Kit Fox follows the DOS path after the other mech breaks apart', str(actual))
+
+
+@sequence
 def teal_native_footstep_range(c):
     """A distant step still advances the pitch draw after the cockpit volume reduction."""
     # At tick 21638 the updated walk pose puts a footstep just inside 500 m.
@@ -14947,6 +14981,38 @@ def teal_native_footstep_range(c):
     samples = {s['now'] * 182 // 1000: s for s in run.states}
     actual = {t: (samples[t].get('w_x'), samples[t].get('w_z')) for t in expected if t in samples}
     c(actual == expected, 'the third Kit Fox follows its DOS path after the distant footstep', str(actual))
+
+
+@sequence
+def silver_staff_detached_head(c):
+    """The Stormcrow's detached head bounces on the DOS frame, preserving the later attack."""
+    # At 24,000 cycles the fatal hit at tick 11299 detaches a head with an 82 cm bottom offset.
+    # A different head changes the bounce at tick 12567 and the player's fate.
+    with open(os.path.join(HERE, 'silv_dos_head_ticks.txt')) as capture:
+        ticks = ' '.join(capture.read().split())
+    run = c.run(secs=14034 / 182 + 0.01, mission='SILVSCN1', dos_look=True,
+                twist=0, size='640x480', dump='/0.001', keys=[(8.28571, '0')],
+                hold=[(10.53022, 11.17582, 'right'), (12.37363, 14.57418, 'space')],
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_RENDER': '320x200'})
+    samples = {s['now'] * 182 // 1000: s for s in run.states}
+    actual = {t: (samples[t]['x'], samples[t]['z']) for t in (13533, 14017) if t in samples}
+    c(actual == {13533: (11068, -26880), 14017: (11068, -26880)} and run.last['dead'],
+      'the player is destroyed at the DOS coordinates', str(actual))
+
+
+@sequence
+def silver_staff_stale_return(c):
+    """A Stormcrow retains the current enemy bearing when its return slot is stale."""
+    with open(os.path.join(HERE, 'silv_dos_return_ticks.txt')) as capture:
+        ticks = ' '.join(capture.read().split())
+    run = c.run(secs=17018 / 182 + 0.01, mission='SILVSCN1', dos_look=True,
+                twist=0, size='640x480', dump='/0.001',
+                keys=[(8.28846, '0')], hold=[(12.38187, 14.51923, 'space')],
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_RENDER': '320x200', 'MW2_WATCH_ACTOR': '5'})
+    expected = {16401: (35439, -82771), 17004: (36259, -90204)}
+    samples = {s['now'] * 182 // 1000: s for s in run.states}
+    actual = {t: (samples[t].get('w_x'), samples[t].get('w_z')) for t in expected if t in samples}
+    c(actual == expected, 'the Stormcrow turns along its DOS path after leaving combat', str(actual))
 
 
 @sequence
@@ -15791,6 +15857,21 @@ def golden_spade_native_starmate_missile_lock(c):
     locked = (2464, 2506, 2548, 2590, 2646, 2688, 2730, 2772, 2814, 2870)
     c(releases == [(tick, 0) for tick in locked],
       'the remaining missiles keep tracking the starmate after the warning switches', str(releases))
+
+
+@sequence
+def golden_spade_shield_contact(c):
+    """The third Warhawk stops on the outside of the shield as in DOS."""
+    with open(os.path.join(HERE, 'gold_dos_shield_ticks.txt')) as capture:
+        ticks = ' '.join(capture.read().split())
+    run = c.run(secs=11894 / 182 + 0.01, mission='GOLDSCN1', dos_look=True,
+                twist=0, size='640x480', dump='/0.001',
+                keys=[(8.28022, '0')], hold=[(12.37637, 14.56868, 'space')],
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_RENDER': '320x200', 'MW2_WATCH_ACTOR': '2'})
+    expected = {11850: (3285, 14884), 11861: (3284, 14868), 11872: (3285, 14868)}
+    samples = {s['now'] * 182 // 1000: s for s in run.states}
+    actual = {t: (samples[t].get('w_x'), samples[t].get('w_z')) for t in expected if t in samples}
+    c(actual == expected, 'the shield stops the Warhawk on the DOS tick', str(actual))
 
 
 @sequence
