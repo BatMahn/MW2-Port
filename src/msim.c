@@ -3666,6 +3666,14 @@ static void actor_move(msim *s, int i, float dt, int dos_ticks, int starting, in
          * or a directional jet held (+0x1e / +0x1f / +0x20 / +0x21) no lift - the vertical acceleration 0 (rising: -g),
          * 0x100196cc..0x10019711; else lift (combat_jets). The flag is combat_unit.jet_forward (combat_jets_dy /
          * combat_jets) */
+        /* A DOS mission order change ends the attack manoeuvre before
+         * movement. Release the jets now, even though sync_unit_node
+         * dispatches the new order later in the controller pass. */
+        if (msim_dos_int && m->jet && m->state == AI_ATTACK && m->man >= 0 &&
+            !m->counter && s->seen_node && ac->table >= 0 && ac->table < s->logic.table_count &&
+            !(ac->friendly && ac->table == 0 && !s->player_unit.destroyed) &&
+            s->seen_node[i] != s->logic.current[ac->table])
+            m->jet = 0;
         int firing = m->jet && s->units[i].jets > 0 && s->units[i].jet_fuel > 0 && !s->units[i].no_jump && !s->units[i].shutdown;
         int jdir = m->jet_side < 0 ? 1 : m->jet_side > 0 ? 2 : m->jet_forward ? 3 : m->jet_back ? 4 : 0;   /* the first of
                                                                                * left, right, forward, back */

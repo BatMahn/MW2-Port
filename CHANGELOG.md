@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.87 (2026-12-28)
+
+### DOS mode
+
+- Release the jump jets when a new mission order interrupts an attack. This fixes the Falcon Nova landing late in Silver Staff.
+- Use the current cockpit walking pose to check the range of other mechs’ footsteps. This restores the DOS sound timing and the Kit Fox’s route in TEALSCN1.
+- Preserve forward wall rebounds in Garstedt. Reverse still lets a stalled ’Mech back out of a Falcon Trial corner.
+
 ## v2.86 (2026-12-28)
 
 ### DOS mode

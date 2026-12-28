@@ -1341,6 +1341,7 @@ static void on_effect(void *u, int type, const float pos[3])
      * view glanced right: their explosion L 0.095 R 0.435 - pan 15, halved) */
     if (snd > 0) snd_at(snd, pos, 1, view_in_cockpit() && !g_sim.fx_player_hit);
 }
+static void dos_step_listener(float eye[3]);
 static void on_sound(void *user, int snd, const float pos[3])
 {
     if (snd == -1) {   /* the collision clang (KICKCHNK) */
@@ -1355,6 +1356,12 @@ static void on_sound(void *user, int snd, const float pos[3])
      * gait 0x1000b567, KICKCHNK 0x1000bff2 / 0x1000c53a, NONPSTRT 0x1001ac01, landing 0x1001c115 ... - except a unit's
      * start-up MECTURX2, halved OUTSIDE the cockpit (0x1001ac19: edx = DAT_1024e678 == 0). Heard from the camera; the
      * footsteps (NONFOOT 0x103, 0x1000b4b9 -> 0x1000b370) pass camera - mech: mirrored */
+    if (msim_dos_int && snd == 0x103 && g_sim.dos_player_anim && g_snd_ok && snd_cockpit()) {
+        float eye[3];
+        dos_step_listener(eye);
+        snd_vector_at(snd, eye[0] - pos[0], eye[1] - pos[1], eye[2] - pos[2], g_snd_yaw, 1);
+        return;
+    }
     snd_at(snd, pos, snd == 0x103, snd == 0xf7 ? !snd_cockpit() : snd_cockpit());
 }
 /* object sound tasks (TSK type 4: 0x1000ec90 -> 0x10032cc0, once per run of the task - every TSK period): a looping
@@ -2570,9 +2577,9 @@ static void dos_jolt_seed_contact(const glr_view *view, const mech3d *model)
     if (g_dos_last_cockpit && VIEW_IN_COCKPIT) {
         /* 0x3fd90 samples the eye after animation and before resolving the move. */
         float eye[3];
-        if (mech3d_dos_pre_move_eye(model, g_dos_jolt.contact_origin, g_dos_jolt.contact_heading,
-                                   g_dos_jolt.contact_twist, g_dos_jolt.contact_tilt,
-                                   g_dos_jolt.contact_pitch, eye) < 0) {
+        if (mech3d_dos_eye_at(model, g_dos_jolt.contact_origin, g_dos_jolt.contact_heading,
+                              g_dos_jolt.contact_twist, g_dos_jolt.contact_tilt,
+                              g_dos_jolt.contact_pitch, model->pose_t, eye) < 0) {
             for (int axis = 0; axis < 3; axis++)
                 eye[axis] = view->eye[axis] + (float)(g_dos_jolt.contact_origin[axis] - g_pl.origin[axis]);
         }
@@ -5310,6 +5317,19 @@ static hud_sprite g_hs_navmk, g_hs_edge[4];   /* TGTNP6 ("NAV" marker); CRTLFT6 
  * inside (Marauder: 38 strut polygons, its geodesic canopy). Built once per mech. */
 static mech3d      g_plpit;     /* the player's cockpit representation (repr 4) */
 static int         g_plpit_ok;
+static void dos_step_listener(float eye[3])
+{
+    /* NPC footsteps are heard after the walk key advances. Sample that
+     * pose without changing the earlier aiming ray or the rendered mech. */
+    const mech3d *model = g_plpit_ok && !mw2_development_env("MW2_EYE_FULL") ? &g_plpit : &g_pl;
+    if (mech3d_dos_eye_at(model, g_pl.origin, g_pl.heading, model->twist, model->tilt,
+                          g_sim.pl_mech.pitch, g_pl_ap.t, eye) != 0) {
+        memcpy(eye, g_snd_eye, sizeof g_snd_eye);
+        return;
+    }
+    for (int axis = 0; axis < 3; axis++) eye[axis] += g_jolt_view[axis];
+}
+
 static int player_render_eye(float eye[3])
 {
     return (g_plpit_ok && !mw2_development_env("MW2_EYE_FULL") && mech3d_head_point(&g_plpit, eye) == 0) ||
@@ -12276,11 +12296,11 @@ int main(int argc, char **argv)
                         else if (g_dos_wall_stall_ticks < 182) g_dos_wall_stall_ticks += dos_ticks;
                     }
                     /* A steep corner can trap a mech just above a walkable
-                     * floor. Give the DOS rebound one second to clear the
-                     * wall before letting the drive take over. */
+                     * floor. Allow reverse to back out after a second of
+                     * stalling. Forward drive must preserve DOS rebounds. */
                     if (g_sim_ok && airborne && !jet && g_throttle_eff != 0.0f &&
                         stalled && ground_gap <= g_sim.player_centre_h &&
-                        (!msim_dos_int || g_dos_wall_stall_ticks >= 182)) {
+                        (!msim_dos_int || (g_throttle_eff < 0.0f && g_dos_wall_stall_ticks >= 182))) {
                         float heading = g_pl.heading * 3.14159265f / 180.0f;
                         float away = g_pl_wall_normal[0] * sinf(heading) + g_pl_wall_normal[1] * cosf(heading);
                         if (away * g_throttle_eff > 0.0f) {

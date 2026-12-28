@@ -14755,6 +14755,34 @@ def wolf_trial_walls_on_satellite_map(c):
 
 
 @sequence
+def prov_native_wall_rebound(c):
+    """Forward throttle preserves the DOS rebound even after prolonged wall contact."""
+    with open(os.path.join(HERE, 'prov_dos_wall_ticks.txt')) as capture:
+        ticks = ' '.join(capture.read().split())
+    # The DOS capture used a solo Timber Wolf and five identical enemy stars.
+    files = _dos_instant_fixture(c)
+    del files['USERSTAR.BWD']
+    for n in range(1, 6):
+        name = 'EN%02dSTAR.BWD' % n
+        star = bytearray(files[name])
+        gps = star.index(b'GPS\0')
+        for i, (model, variant, chassis, loadout) in enumerate((
+                (96, 33, b'strmcrow', b'stm00std'), (76, 31, b'nova', b'nva00std')), 1):
+            offset = gps + i * 92
+            struct.pack_into('<HH', star, offset + 8, model, variant)
+            struct.pack_into('<9s9s', star, offset + 36, chassis, loadout)
+        files[name] = bytes(star)
+    run = c.run(secs=22990 / 182 + 0.01, mission='PROVSCN1', dos_look=True, files=files,
+                twist=0, size='640x480', dump='/0.001',
+                keys=[(8.28022, '0')], hold=[(12.35989, 14.57967, 'space')],
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_RENDER': '320x200'})
+    expected = {22023: (-16464, -13016), 22057: (-16463, -13017), 22990: (-16478, -13022)}
+    samples = {s['now'] * 182 // 1000: s for s in run.states}
+    actual = {t: (samples[t].get('x'), samples[t].get('z')) for t in expected if t in samples}
+    c(actual == expected, 'the player follows the DOS wall rebounds', str(actual))
+
+
+@sequence
 def falcon_trial_reverse_from_corner(c):
     """Reverse away after hitting the centre of a steep Falcon Trial wall corner."""
     cases = (
@@ -14902,6 +14930,39 @@ def silver_staff_native_patrol_aim(c):
     for tick, angle in ((4744, 2569256), (4835, -1386530)):
         twist = samples.get(tick, {}).get('w_twist', math.inf)
         c(abs(twist - angle / 65536) <= 0.05, 'the patroller keeps the original torso aim at tick %d' % tick, str(twist))
+
+
+@sequence
+def teal_native_footstep_range(c):
+    """A distant step still advances the pitch draw after the cockpit volume reduction."""
+    # At tick 21638 the updated walk pose puts a footstep just inside 500 m.
+    # Missing that draw changes the third Kit Fox's next manoeuvre.
+    with open(os.path.join(HERE, 'teal_dos_footstep_ticks.txt')) as capture:
+        ticks = ' '.join(capture.read().split())
+    run = c.run(secs=23676 / 182 + 0.01, mission='TEALSCN1', dos_look=True,
+                twist=0, size='640x480', dump='/0.001',
+                keys=[(8.31319, '0')], hold=[(12.36813, 14.54945, 'space')],
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_RENDER': '320x200', 'MW2_WATCH_ACTOR': '2'})
+    expected = {23605: (-195109, 52377), 23635: (-195135, 52703), 23663: (-195162, 53001)}
+    samples = {s['now'] * 182 // 1000: s for s in run.states}
+    actual = {t: (samples[t].get('w_x'), samples[t].get('w_z')) for t in expected if t in samples}
+    c(actual == expected, 'the third Kit Fox follows its DOS path after the distant footstep', str(actual))
+
+
+@sequence
+def silver_staff_native_jet_release(c):
+    """The Nova stops thrusting on the order change and lands at the DOS coordinates."""
+    # At 17,500 cycles, one extra jet frame at tick 11670 delays the landing.
+    with open(os.path.join(HERE, 'silv_dos_jet_ticks.txt')) as capture:
+        ticks = ' '.join(capture.read().split())
+    run = c.run(secs=13366 / 182 + 0.01, mission='SILVSCN1', dos_look=True,
+                twist=0, size='640x480', dump='/0.001',
+                keys=[(8.30495, '0')], hold=[(12.32692, 14.51923, 'space')],
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_RENDER': '320x200', 'MW2_WATCH_ACTOR': '6'})
+    expected = {11648: (26957, -39132), 13213: (-15652, -40686), 13300: (-15002, -40711)}
+    samples = {s['now'] * 182 // 1000: s for s in run.states}
+    actual = {t: (samples[t].get('w_x'), samples[t].get('w_z')) for t in expected if t in samples}
+    c(actual == expected, 'the Nova matches DOS before the order change and after landing', str(actual))
 
 
 @sequence

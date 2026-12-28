@@ -1478,8 +1478,8 @@ void mech3d_dos_pose_before_controller(mech3d *m, const anim_set *anim, float t)
     pose_parts(m, anim, t, 1);
 }
 
-int mech3d_dos_pre_move_eye(const mech3d *m, const int32_t origin[3],
-                           float heading, float twist, float tilt, float pitch, float eye[3])
+int mech3d_dos_eye_at(const mech3d *m, const int32_t origin[3], float heading, float twist,
+                      float tilt, float pitch, float pose_t, float eye[3])
 {
     mech3d pose = *m;
     float wrot[MECH3D_MAX_NODES][9], wpos[MECH3D_MAX_NODES][3];
@@ -1490,7 +1490,7 @@ int mech3d_dos_pre_move_eye(const mech3d *m, const int32_t origin[3],
     pose.twist = twist;
     pose.tilt = tilt;
     pose.pitch = pitch;
-    solve_nodes(&pose, (const anim_set *)m->pose_anim, m->pose_t, wrot, wpos, done, NULL, 1);
+    solve_nodes(&pose, (const anim_set *)m->pose_anim, pose_t, wrot, wpos, done, NULL, 1);
     for (int i = 0; i < m->skel_count; i++) {
         if (m->skel_index[i] != m->eye_node || !done[i]) continue;
         memcpy(eye, wpos[i], sizeof wpos[i]);
