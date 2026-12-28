@@ -95,10 +95,17 @@ int main(int argc, char **argv)
 
     if (argc < 3) return 2;
     printf("cdaudio\n");
-    CHECK(cdaudio_open(&cd, argv[1], &o) == 0, "open rip folder");
-    cdaudio_track_info(cd, 1, &s1, NULL);
-    cdaudio_track_info(cd, 2, &s2, NULL);
-    cdaudio_track_info(cd, 3, &s3, NULL);
+    if (cdaudio_open(&cd, argv[1], &o) != 0) {
+        fprintf(stderr, "Cannot open audio fixture '%s'. Set MUSIC to the test track directory.\n", argv[1]);
+        return 1;
+    }
+    if (cdaudio_track_info(cd, 1, &s1, NULL) != 0 ||
+        cdaudio_track_info(cd, 2, &s2, NULL) != 0 ||
+        cdaudio_track_info(cd, 3, &s3, NULL) != 0) {
+        fprintf(stderr, "Audio fixture must contain tracks 1 through 3.\n");
+        cdaudio_close(cd);
+        return 1;
+    }
     CHECK(cda_msf_to_hsg(cda_hsg_to_msf(s3)) == s3, "MSF<->HSG round trip");
 
     /* play the last second of track 2 straight into track 3, as a CD would */

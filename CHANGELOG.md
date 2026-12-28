@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.86 (2026-12-28)
+
+### DOS mode
+
+- Fix a one-frame error in reverse movement after limb loss. The damaged mech now follows the recorded DOS path in MARYSCN1.
+- Fix a Silver Staff collision where the Gargoyle stopped against a building after bumping the Dire Wolf. AI mechs now use the same scenery checks for the rebound as for the initial move.
+
+### Tests
+
+- Report a missing or incomplete audio fixture in test_port before reading track data.
+
 ## v2.85 (2026-12-27)
 
 ### DOS mode

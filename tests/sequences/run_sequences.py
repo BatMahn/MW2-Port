@@ -14905,6 +14905,22 @@ def silver_staff_native_patrol_aim(c):
 
 
 @sequence
+def silver_staff_native_unit_rebound(c):
+    """The Gargoyle bumps the Dire Wolf near S_BCHEMA and continues on its projected path."""
+    # Original DOS frames at 37,000 cycles through the rebound.
+    with open(os.path.join(HERE, 'silv_dos_rebound_ticks.txt')) as capture:
+        ticks = ' '.join(capture.read().split())
+    run = c.run(secs=7906 / 182 + 0.01, mission='SILVSCN1', dos_look=True,
+                twist=0, size='640x480', dump='/0.001',
+                keys=[(8.30495, '0')], hold=[(12.34615, 14.55220, 'space')],
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_RENDER': '320x200', 'MW2_WATCH_ACTOR': '3'})
+    expected = {7865: (-3104, 2504), 7875: (-3073, 2549), 7885: (-3066, 2548)}
+    samples = {s['now'] * 182 // 1000: s for s in run.states}
+    actual = {t: (samples[t].get('w_x'), samples[t].get('w_z')) for t in expected if t in samples}
+    c(actual == expected, 'the Gargoyle keeps its DOS position before, during and after the bump', str(actual))
+
+
+@sequence
 def silver_staff_native_wall_and_formation(c):
     """A patroller rebounds from the wall and clears its old route on returning to formation."""
     ticks = ' '.join(map(str, [*range(168, 3109, 14), *range(3127, 16922, 19)]))

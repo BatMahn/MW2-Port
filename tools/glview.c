@@ -8889,7 +8889,7 @@ static void dos_movement_contact(const float normal[3], float vz, float x, float
 
 /* one move of the player's locomotion: the drive (throttle -> speed), the move by the mean velocity, mech contact and
  * the terrain / object impact (engine 0x10019310, 0x1000b5e0); 1 when it touched a mech or was refused */
-static int pl_move(float dt, float top)
+static int pl_move(float dt, float top, int drive_seq)
 {
     float speed0 = g_pl_speed, h = g_pl.heading * 3.14159265f / 180.0f;
     int touched = 0, debris_contact = 0;
@@ -8902,7 +8902,7 @@ static int pl_move(float dt, float top)
      * Firemoth, FULL then BSP: 153 kph held 1.7 s, then 133 / 114 / 93 / 61 / 39 at 0.07 / 0.18 / 0.28 / 0.35 s and
      * backwards; the port had flipped the drive at the key - stopped and backing within 1 s) */
     const float throttle = fabsf(g_dos_shutdown_pending_move ? g_dos_shutdown_throttle : g_throttle_eff);
-    msim_drive_step(&g_thr_srv, &g_spd_srv, &g_pl_speed, throttle, g_pl_ap.cur == 2 ? -0.5f : 1.0f, top,
+    msim_drive_step(&g_thr_srv, &g_spd_srv, &g_pl_speed, throttle, drive_seq == 2 ? -0.5f : 1.0f, top,
                     !(g_sim_ok && ((g_sim.player_unit.shutdown && !g_dos_shutdown_pending_move) ||
                                    /* 0x27b54 adds turn throttle even after leg loss zeroes gain.
                                     * Only power-down at 0x280a1 clears drive outright. */
@@ -9149,24 +9149,24 @@ static int pl_move(float dt, float top)
  * have touched nothing (sliding round a mech, a few steps between touches are free: TNJ1 at most 3) - the slide is the
  * 30 fps one at 60 / 120 / 144 Hz. Out of contact the frame is one move (the mean-velocity move is exact at any rate). */
 #define CONTACT_HOLD 10
-static void pl_locomote(float dt, float top)
+static void pl_locomote(float dt, float top, int drive_seq)
 {
     const float step = 1.0f / 30.0f;
     if (msim_dos_int) {
-        if (g_pl_motion_ticks > 0) pl_move(dt, top);
+        if (g_pl_motion_ticks > 0) pl_move(dt, top, drive_seq);
         return;
     }
     if (g_pl_contact_hold <= 0) {   /* free: one move */
         g_pl_contact_acc = 0;
-        if (pl_move(dt, top)) g_pl_contact_hold = CONTACT_HOLD;
+        if (pl_move(dt, top, drive_seq)) g_pl_contact_hold = CONTACT_HOLD;
         return;
     }
     g_pl_contact_acc += dt;
     while (g_pl_contact_acc >= step - 1e-5f) {
         g_pl_contact_acc -= step;
-        if (pl_move(step, top)) g_pl_contact_hold = CONTACT_HOLD;
+        if (pl_move(step, top, drive_seq)) g_pl_contact_hold = CONTACT_HOLD;
         else if (--g_pl_contact_hold <= 0) {   /* out of contact: the rest of the frame as one move */
-            if (g_pl_contact_acc > 1e-5f) pl_move(g_pl_contact_acc, top);
+            if (g_pl_contact_acc > 1e-5f) pl_move(g_pl_contact_acc, top, drive_seq);
             g_pl_contact_acc = 0;
             return;
         }
@@ -12313,6 +12313,9 @@ int main(int argc, char **argv)
                  * next move still uses the drive queued before 0x280a1 clears it. */
                 const int dos_stop_gait = msim_dos_int && offline && !g_dos_shutdown_pending_move;
                 if (dos_stop_gait && dos_ticks > 0) g_reverse = 0;   /* 0x28141 clears the controller's reverse input. */
+                /* Movement uses the drive direction latched on the previous
+                 * update, even when detached parts need their new pose now. */
+                const int drive_seq = g_pl_ap.cur;
                 /* Detached limbs still receive their walk keys. 0x20570 tests
                  * their updated spheres during the player's movement pass. */
                 if (msim_dos_int && g_sim_ok && g_pl_ap_ok && g_sim.fly_seen && g_sim.fly_seen[0] &&
@@ -12328,7 +12331,7 @@ int main(int argc, char **argv)
                     g_sim.dos_player_anim_set = &g_pl_anim;
                     msim_dos_animate(&g_sim, dos_ticks);
                 }
-                pl_locomote(dt, top);
+                pl_locomote(dt, top, drive_seq);
                 if (dos_ticks > 0) g_dos_shutdown_pending_move = 0;
                 if (g_sim_ok && msim_dos_int) g_sim.player_unit.throttle_frac = fminf(fabsf(g_thr_srv), 1.0f);
                 {   /* the gait code (engine 0x1000b3a0) asks for a sequence by the current throttle c[0x13]; the key player

@@ -9633,8 +9633,11 @@ int msim_dos_unit_impact(msim *s, int self, const float start[3], float height, 
     mover->dos_attempted[2] = other[2];
     const int retry = msim_move_unit_contact(s, self, start, end, n, q, &rr, v);
     const int debris_contact = retry == -2 && dos_kick_debris_on_rebound(s, self, start, end, bounce);
-    const int world_hit = retry == -2 && !msim_can_move(s, start[0], start[2], end[0], end[2],
-                                                       start[1] - height, end[1] - start[1], height, radius, debris_contact);
+    /* Use the same collision list as the initial move. The player can
+     * still hit nearby walls outside the NPC visibility set. */
+    const int world_hit = retry == -2 && !can_move(s, start[0], start[2], end[0], end[2],
+                                                  start[1] - height, end[1] - start[1], height, radius,
+                                                  self >= 0, debris_contact);
     if (retry != -2) {
         /* 0x27109 replaces the contact used for damage at 0x27212. */
         mover->dos_contact_unit = retry + 2;
