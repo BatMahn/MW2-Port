@@ -144,6 +144,12 @@ void shim_dos_glide(int phase, int previous, int distance, int bearing, int twis
     out[7] = (int)lrintf(m.throttle * 1024.0f);
 }
 
+static int shim_jump_test(void *context, int check_high)
+{
+    (void)check_high;
+    return *(const int *)context;
+}
+
 void shim_dos_jump_climb(int phase, int elapsed, int left, int ticks, int bearing, int fuel,
                          int heat, int blocked, int grounded, int height, int vy, int jets, int held_jet, int out[6])
 {
@@ -164,7 +170,7 @@ void shim_dos_jump_climb(int phase, int elapsed, int left, int ticks, int bearin
                        .pilot_level = 4, .grounded = grounded, .height = grounded ? 1 : 1500,
                        .can_jump = jets && fuel >= 6, .jet_fuel = (float)fuel, .heat = (float)heat,
                        .world_height = (float)height, .vertical_speed = (float)vy / 65536, .jets_installed = jets,
-                       .jump_low = blocked, .twist_limit = 90};
+                       .dos_jump_test = shim_jump_test, .jump_context = &blocked, .twist_limit = 90};
     ai_step(NULL, &m, &v, (ticks + 0.25f) / 182.0f, ticks);
     out[0] = m.man;
     out[1] = m.man < 0 ? -1 : m.man_phase;
@@ -332,7 +338,8 @@ int shim_choose(int cls, int tons, int prev, int contact, int reverse, int jump_
     ai_set_class(&m, cls, tons);
     m.rng = seed; m.prev_man = prev; m.reverse = reverse; m.jump_man = jump_man; m.man = man;
     v.contact = contact; v.target_not_unit = tnu; v.can_jump = can_jump; v.heat = heat; v.pilot_level = level;
-    v.enemy_height = above ? 1000.0f : 0.0f; v.jump_view = above; v.height = 0; v.grounded = grounded; v.twist_limit = twist_limit;
+    v.dos_jump_test = shim_jump_test; v.jump_context = &above;
+    v.enemy_height = above ? 1000.0f : 0.0f; v.height = 0; v.grounded = grounded; v.twist_limit = twist_limit;
     v.enemy_bearing = off; v.heading = 0;
     return choose_manoeuvre(&m, &v);
 }
@@ -358,7 +365,8 @@ int shim_choose2(int cls, int tons, int prev, int contact, int reverse, int jump
     ai_set_class(&m, cls, tons);
     m.rng = seed; m.prev_man = prev; m.reverse = reverse; m.jump_man = jump_man; m.man = man; m.queue5 = queue5;
     v.contact = contact; v.target_not_unit = tnu; v.can_jump = can_jump; v.heat = heat; v.pilot_level = level;
-    v.jump_view = above; v.grounded = grounded; v.twist_limit = twist_limit; v.enemy_bearing = off; v.heading = 0;
+    v.dos_jump_test = shim_jump_test; v.jump_context = &above;
+    v.grounded = grounded; v.twist_limit = twist_limit; v.enemy_bearing = off; v.heading = 0;
     r = choose_manoeuvre(&m, &v);
     *rng_out = m.rng;
     return r;

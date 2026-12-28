@@ -52,9 +52,11 @@ static void mounts_local(mech3d *m);
 void mech3d_use_skeleton(mech3d *dst, const mech3d *src)
 {
     dst->skel_count = src->skel_count;
+    dst->dos_root_type = src->dos_root_type;
     memcpy(dst->skel_index, src->skel_index, sizeof src->skel_index);
     memcpy(dst->skel_parent, src->skel_parent, sizeof src->skel_parent);
     memcpy(dst->skel_offset, src->skel_offset, sizeof src->skel_offset);
+    memcpy(dst->dos_skel_group, src->dos_skel_group, sizeof dst->dos_skel_group);
     dst->bind_count = src->bind_count;
     memcpy(dst->bind_node, src->bind_node, sizeof src->bind_node);
     memcpy(dst->bind_track, src->bind_track, sizeof src->bind_track);
@@ -164,6 +166,7 @@ static int mech3d_load_repr(prj_archive *a, const char *record, int repr, mech3d
      * point even though the point produces no pixels. Class 0x70 holds
      * invisible skeleton nodes that are taken out of the world list. */
     const node *root = nodes[0].present ? &nodes[0] : &root_set[0];
+    out->dos_root_type = root->objtype;
     if (root->present && root->parent <= 0 && (root->objtype & 0xf0) != 0x70) {
         prj_record model;
         if (prj_read(a, poly_type, root->model, &model) == PRJ_OK) {
@@ -228,6 +231,8 @@ static int mech3d_load_repr(prj_archive *a, const char *record, int repr, mech3d
         if (strcmp(chunks[k].tag, "OBJL") == 0 && chunks[k].size >= 4) {
             int nodei = (int16_t)(chunks[k].data[0] | (chunks[k].data[1] << 8));
             int grp = (int16_t)(chunks[k].data[2] | (chunks[k].data[3] << 8));
+            for (i = 0; i < out->skel_count; i++)
+                if (out->skel_index[i] == nodei) out->dos_skel_group[i] = (uint8_t)grp;
             for (i = 0; i < out->part_count; i++) {
                 mech3d_part *p = &out->parts[i];
                 if (p->node != nodei) continue;
@@ -801,7 +806,7 @@ static void find_formation(prj_archive *a, const bwd_mission *m, const char *nam
     }
 }
 
-int world3d_formation(prj_archive *a, const char *name, int slot, float *x, float *z)
+int world3d_formation(prj_archive *a, const char *name, int slot, float *x, float *z, float *yaw)
 {
     formation f;
     bwd_mission none;
@@ -813,6 +818,7 @@ int world3d_formation(prj_archive *a, const char *name, int slot, float *x, floa
     c = cosf(ly); sn = sinf(ly);
     *x = c * (float)f.x[slot - 1] - sn * (float)f.z[slot - 1];
     *z = sn * (float)f.x[slot - 1] + c * (float)f.z[slot - 1];
+    *yaw = f.yaw[slot - 1];
     return 0;
 }
 
@@ -951,7 +957,7 @@ int world3d_actors(prj_archive *a, const char *scene, world_actor **actors, int 
                         float lh = leader_yaw * 3.14159265f / 180.0f;
                         ac->form_x = cosf(lh) * fx - sinf(lh) * fz;
                         ac->form_z = sinf(lh) * fx + cosf(lh) * fz;
-                        ac->form_yaw = yaw - leader_yaw;
+                        ac->form_yaw = yaw;
                     }
                     snprintf(ac->group, sizeof ac->group, "%s", m.records[i].name);
                     snprintf(ac->skel, sizeof ac->skel, "%s", skel);
@@ -1131,6 +1137,7 @@ void mech3d_dos_anim_step(const mech3d *m, const anim_set *anim, anim_player *pl
                           const mech3d_dos_anim_target *targets)
 {
     if (!player->dos_applied) return;
+    memset(player->dos_normalized, 0, sizeof player->dos_normalized);
     /* DOS runs track tasks newest first. The torso and weapon tracks also
      * consume normalization periods before the controller replaces their pose. */
     for (int k = m->bind_count - 1; k >= 0; k--) {
@@ -1150,6 +1157,7 @@ void mech3d_dos_anim_step(const mech3d *m, const anim_set *anim, anim_player *pl
             left = targets[k].countdown;
         }
         if (!*left) continue;
+        player->dos_normalized[tr] = *left == 1;
         mech3d_dos_rotate(rotation, left, phase,
                           type == 3 ? step : 0, type == 4 ? step : 0, type >= 5 ? step : 0);
     }
@@ -1256,6 +1264,9 @@ static void solve_nodes(const mech3d *m, const anim_set *anim, float t,
                         dos_matrix axis = dos_matrix_rotation(type == 3 ? step : 0, type == 4 ? step : 0,
                                                               type >= 5 ? step : 0);
                         local = dos_matrix_compose(&local, &axis);
+                        /* Replay the normalization on the servo pose at the same
+                         * delta, without advancing the global countdown twice. */
+                        if (m->pose_dos->dos_normalized[tr]) dos_anim_normalize(local.r);
                     }
                 }
             }
@@ -1298,6 +1309,44 @@ static void mounts_local(mech3d *m)
                 m->mount_local_ok |= 1u << q;
             }
 }
+/* 0x1e7a0 searches the object tree, visiting each parent before its
+ * children, newest child first. OBJL assignments survive mesh swaps. */
+static int dos_group_node(const mech3d *m, int group, int i, int depth)
+{
+    if (m->dos_skel_group[i] == group) return i;
+    if (depth >= m->skel_count) return -1;
+    for (int k = m->skel_count - 1; k >= 0; --k)
+        if (k != i && m->skel_parent[k] == m->skel_index[i]) {
+            int found = dos_group_node(m, group, k, depth + 1);
+            if (found >= 0) return found;
+        }
+    return -1;
+}
+
+int mech3d_dos_group_point(const mech3d *m, int group, int before_controller, float out[3])
+{
+    if (!mech3d_dos_hips || !m->skel_count) return -1;
+    int node = dos_group_node(m, group, 0, 0);
+    if (node < 0) node = dos_group_node(m, 3, 0, 0);
+    if (node < 0) return -1;
+    /* 0x25c1a reads the current model's world sphere centre. In the
+     * cockpit some exterior meshes are replaced by zero-radius pivots. */
+    dos_matrix pose[MECH3D_MAX_NODES];
+    float rot[MECH3D_MAX_NODES][9], pos[MECH3D_MAX_NODES][3];
+    int done[MECH3D_MAX_NODES];
+    solve_nodes(m, m->pose_anim, m->pose_t, rot, pos, done, pose, before_controller);
+    if (!done[node]) return -1;
+    int32_t centre[3];
+    memcpy(centre, pose[node].p, sizeof centre);
+    for (int i = 0; i < m->part_count; ++i)
+        if (m->parts[i].node == m->skel_index[node]) {
+            dos_matrix_point(&pose[node], m->parts[i].dos_sphere, centre);
+            break;
+        }
+    for (int i = 0; i < 3; ++i) out[i] = (float)centre[i];
+    return 0;
+}
+
 int mech3d_group_point(const mech3d *m, int group, const float origin[3], float heading, float out[3])
 {
     float wrot[MECH3D_MAX_NODES][9], wpos[MECH3D_MAX_NODES][3], c, sn, ctr[3] = {0, 0, 0}, lw[3];
@@ -1393,6 +1442,7 @@ static void pose_parts(mech3d *m, const anim_set *anim, float t, int before_cont
         if (m->eye_node >= 0 && m->skel_index[k] == m->eye_node && done[k]) {
             memcpy(m->eye_pos, wpos[k], sizeof m->eye_pos);
             memcpy(m->eye_rot, wrot[k], sizeof m->eye_rot);
+            if (mech3d_dos_hips) m->dos_eye_yaw = dos_atan2(fixed[k].r[2], fixed[k].r[8]);
             m->eye_ok = 1;
         }
         for (q = 0; q < 8; q++)

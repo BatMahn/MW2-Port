@@ -253,6 +253,7 @@ static int condition(const ai_mind *m, const ai_rule *r, const ai_view *v)
 void ai_dos_push(ai_mind *m, int assigned)
 {
     m->prev_state = m->state;
+    m->dos_held_program = 0;
     m->counter = 1;
     m->dos_saved.unit = m->target && assigned >= -1 ? assigned : -2;
     m->dos_saved.target = m->target;
@@ -266,6 +267,7 @@ int ai_dos_pop(ai_mind *m, int clock)
 {
     if (!m->counter) return 0;
     m->counter = 0;
+    m->dos_held_program = 0;
     m->entered = m->dos_popped = 1;
     m->entered_from = m->state;
     m->state = m->prev_state;
@@ -528,7 +530,7 @@ static int choose_manoeuvre(ai_mind *m, const ai_view *v)
         if (m->cls == 1) {
             if (v->contact && !m->reverse && !m->jump_man && m->man != 10) return 10;
             if (v->target_not_unit) return 0;
-            if (jets_ok(v, 20.0f) && level_lt4 && v->jump_view) {   /* 0x2da50 + 0x2e150 (the view test, msim) */
+            if (jets_ok(v, 20.0f) && level_lt4 && v->dos_jump_test && v->dos_jump_test(v->jump_context, 1)) {
                 if (m->prev_man == 0) return 9;
                 return ai_rand(m, 2) != 0 ? 8 : 0;
             }
@@ -633,7 +635,10 @@ static void start_manoeuvre(ai_mind *m, const ai_view *v, int man)
             int slot = v->enemy_dist >= 4000.0f ? (ai_rand(m, 2) == 0 ? 15 : 3) : (ai_rand(m, 2) == 0 ? 12 : 4);
             float px, pz;
             slot_point(v->self_x, v->self_z, v->heading, slot, 10000.0f, &px, &pz);
-            ai_waypoint_add(m, px, v->world_height, pz);
+            /* 0x2d0ba writes unit +0x60 to the middle output, which
+             * 0x2d034 passes to the waypoint allocator as Y. A gunship
+             * can inherit that point after shared table compaction. */
+            ai_waypoint_add(m, px, (float)m->dos_heading, pz);
             own_goal(m, -1);
             return;
         }
@@ -816,13 +821,16 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R,
                     /* 0x2e721 temporarily selects the attacker on the target.
                      * Restoring an empty selector leaves the measured bearing in +0xd4. */
                     if (v->dos_player_target_bearing) *v->dos_player_target_bearing = bearing;
-                    m->flank_slot = flank_pick(m, (double)bearing - v->enemy_heading, v->own_flank, v->flank_slots);
+                    const double heading = v->dos_enemy_heading ? v->dos_enemy_heading / 65536.0 : v->enemy_heading;
+                    m->flank_slot = flank_pick(m, (double)bearing - heading, v->own_flank, v->flank_slots);
                 }
                 if (v->flank_slots)
                     v->flank_slots[m->flank_slot] = (uint8_t)(v->flank_slots[m->flank_slot] + 1);
                 m->flank_retarget = 546.0f;
                 slot_point(v->enemy_x, v->enemy_z, v->enemy_heading, m->flank_slot * 2, 15000.0f, &m->flank_x, &m->flank_z);
-                ai_waypoint_add(m, m->flank_x, v->target_world_height, m->flank_z);
+                /* 0x2d010 uses the target unit's heading here, as in case 7. */
+                const float y = v->dos_enemy_heading ? (float)v->dos_enemy_heading : v->enemy_heading * 65536.0f;
+                ai_waypoint_add(m, m->flank_x, y, m->flank_z);
                 own_goal(m, -1);
             } else if (m->flank_slot < 0) {
                 float rel = wrap180(atan2f(v->self_x - v->enemy_x, v->self_z - v->enemy_z) * 180.0f / 3.14159265f - v->enemy_heading);
@@ -910,7 +918,7 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R,
              * along the line from the unit's centre; then the jets off, phase 1 for 0xb6 ticks (rand(4) == 0 with heat
              * under 20: 5 next) with the jets ON again and steering at the target, phase 2 ends on the ground */
             if (m->man_phase == 0) {
-                if (v->can_jump && v->heat < 40.0f && v->jump_low) { m->jet = 1; break; }
+                if (jets_ok(v, 40.0f) && v->dos_jump_test && v->dos_jump_test(v->jump_context, 0)) { m->jet = 1; break; }
                 m->man_phase = 1; m->man_phase_ticks = 0;
                 /* 0x2d5de selects a weapon before 0x2d6a9 rolls for the next manoeuvre. */
                 m->dos_jump_followup = v->can_jump && v->heat < 20.0f;
@@ -1133,8 +1141,12 @@ static int collect_rules(const ai_library *lib, const ai_mind *m, const ai_rule 
 {
     int count = 0;
     for (int slot = 2; slot >= 0; slot--) {
-        if (m->progs[slot] < 0) continue;
-        const ai_program *g = &lib->progs[m->progs[slot]];
+        /* 0x23c08 can install a new program without entering a state.
+         * The existing rule list at +0x114 survives until 0x23396. */
+        const int prog = ai_dos_int && slot == 1 && m->counter && m->dos_held_program ?
+                         m->dos_held_program : m->progs[slot];
+        if (prog < 0) continue;
+        const ai_program *g = &lib->progs[prog];
         for (int i = 0; i < g->state_count; i++) {
             if (g->states[i] != m->state) continue;
             for (int k = 0; k < g->rule_count[i]; k++) {
@@ -1160,6 +1172,7 @@ static int collect_rules(const ai_library *lib, const ai_mind *m, const ai_rule 
 void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int dos_ticks)
 {
     int fired = 0;
+    int scanned_enemy = 0;
     int was_attacking = m->state == AI_ATTACK;
     float ticks = ai_dos_int ? (float)dos_ticks : dt * 182.0f;
     int return_pt = -1;
@@ -1171,13 +1184,24 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
     for (int i = 0; i < count && !fired; i++) {
         const ai_rule *r = rules[i];
         if (m->event_cond == r->cond) m->event_cond = 0;           /* posted event: bypass the condition */
-        else if (!condition(m, r, v)) continue;
+        else {
+            if (ai_dos_int && r->cond == 7 && !v->commanded && !m->fled && v->has_enemy)
+                scanned_enemy = 1;
+            if (!condition(m, r, v)) continue;
+        }
         m->rule_fired = 0;
         if (!action(m, r, v->dos_clock)) {
             if (m->rule_fired) fired = 1;
             /* 0x23396 rebuilds the list. 0x2160c resumes at the
              * next index even if the restored state is different. */
-            else if (ai_dos_int && r->action == 3) count = collect_rules(lib, m, rules);
+            else if (ai_dos_int && r->action == 3) {
+                /* A saved patrol point (0x2101) was measured before the
+                 * pop. If compaction invalidated the restored order's slot,
+                 * 0x225df still steers on that range check's bearing. */
+                if (m->dos_popped && m->to_navref && m->dos_nav && r->cond_ref == 0x2101)
+                    dos_waypoint_measure(m, v, m->dos_saved_pt, &m->dos_return_dist, &m->dos_return_bearing);
+                count = collect_rules(lib, m, rules);
+            }
             continue;
         }
         fired = 1;
@@ -1239,6 +1263,7 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
         }
     }
     m->rule_fired = fired;
+    if (m->entered || !m->counter) m->dos_held_program = 0;
     if (m->state != AI_GODIRECT) m->to_navref = 0;
     if (!v->has_enemy && (m->state == AI_TARGET || m->state == AI_ATTACK) && !fired && !(ai_dos_int && m->entered)) { m->entered = 1; m->entered_from = m->state; m->state = m->prev_state; m->target = 0; }
     if (ai_dos_int && m->entered && m->state == AI_IDLE) m->throttle = 0;   /* DOS 0x22d44 clears the input on entry. */
@@ -1330,6 +1355,16 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
             }
             if (m->to_navref && v->navref_ok) { want = v->navref_bearing; dist = v->navref_dist; R = ai_goal_radius(v->navref_radius); break; }
             if (m->target && v->has_enemy) { want = v->enemy_bearing; dist = v->enemy_dist; R = 10000.0f; break; }
+            /* 0x2a15a rejects a nav belonging to another star. On entry
+             * +0xc0 is zero, but 0x225df still steers on the last +0xd4. */
+            if (ai_dos_int && !v->has_goal && (m->node_tgt >> 16) == 1) {
+                /* 0x223aa measures the nearest enemy even when it is out
+                 * of range. A failed nav lookup retains that measurement. */
+                if (scanned_enemy) m->dos_bearing = (int32_t)lrintf(v->enemy_bearing * 65536.0f);
+                want = m->dos_bearing / 65536.0f;
+                dist = scanned_enemy ? v->enemy_dist : 0;
+                break;
+            }
             if (!v->has_goal) { moving = 0; break; }
             want = v->goal_bearing; dist = v->goal_dist; R = ai_goal_radius(v->goal_radius); break;
         case AI_FOLLOW: case AI_RECON: case AI_PATROL:

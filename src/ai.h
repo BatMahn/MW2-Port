@@ -87,6 +87,7 @@ typedef struct {
     int   enemy_is_player;   /* the enemy is the player (0x100231a0: other targets need rand(3) == 0) */
     int   dos_first_thing;   /* DOS thing slot 0 shares the player slot in the fire gate. */
     float self_x, self_z, enemy_x, enemy_z, enemy_heading;
+    int32_t dos_enemy_heading; /* signed unit +0x60, also used as the flank point's Y */
     int  *flank_slots;       /* attackers per 45-degree slot around the enemy (engine target +0x1a2) */
     int   can_jump;          /* has jump jets and fuel (engine 0x10020a30) */
     float height;            /* current height above ground, cm */
@@ -95,11 +96,9 @@ typedef struct {
     int   jets_installed;
     float jet_fuel;          /* jet fuel, ticks (controller +0xc0; manoeuvre 5 ends under 1, 0x1001ea40) */
     float enemy_height;      /* target's height, cm (for "target above me", 0x10020090) */
-    int   jump_low;          /* DOS 0x2da50: a unit target 8 m above, hidden along the line from the unit's centre */
     float *dos_player_target_bearing;   /* bearing retained after a flank probe with an empty player selector */
     int  *own_flank;         /* DOS: this unit's own manoeuvre 1 counters (+0x19c; 0x2e6f0's front case reads them) */
     float enemy_dist3;       /* the 3D distance to the target (DOS +0xc4) */
-    int   jump_view;         /* DOS: the target 8 m above, hidden from the feet, in view at its height (0x2da50) */
     int   pilot_level;       /* GPS 1-4 (engine +0x159); < 4 enables jump-to-turn (0x10020950) */
     /* condition references (engine 0x10011d20 -> 0x10013400 / 0x10013a50: the rule's cond_ref is an iterator) */
     int   commanded;         /* +0x152 & 3: a commanded mate - condition 7 returns 0 (0x10012fd0) */
@@ -123,6 +122,8 @@ typedef struct {
     int (*dos_avoid)(void *context, float goal_bearing);
     const int *dos_avoid_side; /* current wall-follow side, which the probe can update */
     void *avoid_context;
+    int (*dos_jump_test)(void *context, int check_high);
+    void *jump_context;
 } ai_view;
 
 typedef struct ai_mind ai_mind;
@@ -148,6 +149,7 @@ struct ai_mind {
     int   target;            /* 1 = engaged with the enemy, 0 = none */
     int   counter;           /* engine +0x140 */
     int   progs[3];          /* slot 0 default, 1 order program, 2 unused */
+    int   dos_held_program;  /* rules retained across a node change while a state is saved, 0 if none */
     float throttle;          /* 0 .. 1 (fraction of full = walk speed) */
     float turn;              /* input units, +-1024 = full */
     float torso;             /* patrol sweep, degrees */
@@ -187,6 +189,7 @@ struct ai_mind {
      * 181 ticks/s; target = input +4 clamped to the MGEO limit (0x1001a180). Pitch: +0x14 servo, T = 0.2 s = 36.2 ticks,
      * target = input +0 = -clamp(elevation, +-60) (0x100135d0). Stored here in game sign: up +. */
     float twist, pitch;      /* current (lagged) torso twist relative to the legs / aim pitch, degrees */
+    int32_t dos_turret_twist; /* unwrapped 16.16 servo value, which can exceed 256 degrees */
     float twist_demand, pitch_demand;   /* the AI's inputs this step (0x100231a0: twist demand = param_2) */
     int   reverse;           /* input +0x2f (manoeuvres 8 / 10): drive backwards at half speed (0x1001ff70 / 0x1001fc00) */
     int   dos_reverse_drive; /* reverse gait accepted by the controller before this frame's animation */

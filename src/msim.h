@@ -13,6 +13,7 @@
 
 #include "ai.h"
 #include "combat.h"
+#include "fx.h"
 #include "mech3d.h"
 #include "mtbl.h"
 #include "prj.h"
@@ -118,7 +119,8 @@ typedef struct {
     unsigned     dos_random_index;
     int          dos_boot_ticks;  /* startup time before the first supplied simulation frame */
     int          dos_frame_ticks;
-    int          dos_chunk_age_on_spawn; /* elapsed ticks charged in the upcoming effect pass */
+    int32_t      dos_effect_tick; /* current DOS world tick, even during pre-step player movement */
+    int          dos_effect_age_on_spawn; /* elapsed ticks charged in the upcoming effect pass */
     int          dos_listener_ready;  /* DOS assigns the first camera after moving the units. */
     int32_t      dos_gaussian[128];
     unsigned     dos_gaussian_index;
@@ -137,7 +139,7 @@ typedef struct {
     const anim_set *dos_player_anim_set;
     anim_player *dos_player_anim;   /* player gait prepared by the front end for this frame */
     int          dos_player_anim_seq, dos_player_gait, dos_player_anim_rate, dos_player_anim_held;
-    int          dos_player_anim_event;
+    int          dos_player_anim_event, dos_animation_ready;
     int          dos_power_request;  /* pending controller command: -1 shutdown, 1 restart */
     void       (*on_dos_player_targets)(void);  /* selector commands between weapon release and lock */
     void       (*on_dos_player_gait)(void);  /* player gait sounds during the controller pass */
@@ -315,6 +317,8 @@ typedef struct {
     struct msim_area { int type, dos_slot; float pos[3], r; int32_t end, dos_ticks_left; } area[64];
     int          area_count, splash;
     float        fx_radius[32];
+    int          dos_pool_count;
+    fx_pool_slot dos_pool[FX_LIVE];
     msim_aim    *aim;              /* per actor: the same (stepped as each projectile leaves, 0x10043e2d) */
     int          player_eye_ok;    /* world cm, set by the front end each frame (0x10044950); 0: the body point pl_h x 0.7 */
     int          player_lock;
@@ -400,6 +404,15 @@ static inline int msim_dos_frame_ticks(int32_t now, int32_t dt_ms)
 {
     return (int)((((int64_t)now + dt_ms) * 182 / 1000) - ((int64_t)now * 182 / 1000));
 }
+/* Player landings can detonate ammunition before msim_step advances now.
+ * 0x5137e still uses this frame's elapsed ticks for these explosions. */
+static inline void msim_begin_effects(msim *s, int ticks)
+{
+    s->dos_frame_ticks = ticks;
+    s->dos_effect_tick = msim_dos_frame_ticks(0, s->now) + ticks;
+    s->dos_effect_age_on_spawn = ticks;
+}
+void msim_dos_animate(msim *s, int dos_ticks);
 void msim_step(msim *s, int32_t dt_ms);
 /* DOS 0x40bc0: obtain the positional sample's volume, bearing and delay and account for its pitch draw. */
 int msim_dos_sound_at(msim *s, int32_t x, int32_t y, int32_t z,
@@ -571,7 +584,7 @@ void msim_dos_project_velocity(const combat_unit *u, float heading, float *along
 float msim_dos_aim_servo(float cur, float demand, int tau, int ticks);
 float msim_dos_leg_step(float *servo, float demand, float *heading, int ticks);
 int msim_dos_align_feet(float *heading, float *twist, float *servo, float *demand, int ticks);
-float msim_twist_round(float cur, float demand, int tau, int ticks);   /* DOS 0x2edd1: a turret's whole-turn twist */
+int32_t msim_dos_turret_twist(int32_t cur, int32_t demand, int tau, int ticks);   /* 0x2edd1, 16.16 degrees */
 void msim_drive_step(float *thr, float *spd, float *vel, float thr_target, float rev, float top, int drive, int slow, int masc, float ticks);
 /* a mech's full-throttle speed c[0x22] / 64 (cm/s) on a planet of gravity_g, in DOS MW2.EXE's integer steps */
 float msim_top_speed(int walk_mp, float gravity_g);

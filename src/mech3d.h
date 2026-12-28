@@ -90,12 +90,14 @@ typedef struct {
     int          node_count;     /* including mount points (DUMMY) */
     int          repr_count;     /* skeleton sets in the record */
     int          dos_root_point; /* the root is a DUMMY record present in the DOS world sort */
+    uint16_t     dos_root_type;  /* OBJ flags retained even for an invisible root */
     int32_t      dos_root_pos[3];/* the last posed world position of that point */
     /* skeleton, kept for posing (mech3d_load only) */
     int          skel_count;
     int16_t      skel_index[MECH3D_MAX_NODES], skel_parent[MECH3D_MAX_NODES];
     int32_t      skel_offset[MECH3D_MAX_NODES][3];
     uint8_t      dos_skel_period[MECH3D_MAX_NODES];
+    uint8_t      dos_skel_group[MECH3D_MAX_NODES]; /* OBJL location, including DUMMY nodes */
     int          bind_count;     /* TSK "node;70,flags,track" */
     int16_t      bind_node[MECH3D_MAX_BINDS], bind_track[MECH3D_MAX_BINDS];
     int          anim_id;        /* ANIM resource id from the record's ANIM chunk, 0 if none */
@@ -117,6 +119,7 @@ typedef struct {
     int          eye_node;       /* EYEO chunk: the skeleton node of the pilot's eye (-1 if none) */
     float        eye_pos[3];     /* its world position after mech3d_pose */
     float        eye_rot[9];     /* its world rotation (row-major; forward = column 2: rot[2], rot[5], rot[8]) */
+    int32_t      dos_eye_yaw;    /* 16.16, extracted before rounding the eye matrix to float */
     int          eye_ok;
     /* POFO {i16 node, i16 slot} (engine 0x1003eb09: object +0x68[slot]): mount points. Slots by the skeletons'
      * geometry (Timber Wolf, Mad Dog): 0 head, 1 right torso, 2 centre torso, 3 left torso, 4 right arm, 5 left arm,
@@ -147,6 +150,7 @@ void mech3d_mount_rot(const mech3d *m, int slot, float heading, float rot[9]);
 /* the world bounding centre of the object of the node carrying the location (OBJL group 1-8) - the first part of that
  * group, else of the centre torso (3), as 0x1000fec0 finds it; 0x1000f760 -> 0x10029890: the box middle of its vertices
  * placed by the node - for the mech at origin with heading, in its last pose; -1 if none */
+int  mech3d_dos_group_point(const mech3d *m, int group, int before_controller, float out[3]);
 int  mech3d_group_point(const mech3d *m, int group, const float origin[3], float heading, float out[3]);
 
 void mech3d_use_skeleton(mech3d *dst, const mech3d *src);   /* dst's meshes posed on src's skeleton (the engine's LOD swap) */
@@ -237,8 +241,8 @@ int  world3d_mission(prj_archive *a, const char *scene, int with_damaged, mech3d
  * Returns the number of pieces placed. */
 int  world3d_spawns(prj_archive *a, const char *scene, mech3d *out);
 /* A follower slot (1..) of a named formation (FTBL in FORMATNS, e.g. "echelonl"), relative to the leader's facing
- * (the convention of world_actor.form_x / form_z). Returns 0, or -1 if there is no such slot. */
-int  world3d_formation(prj_archive *a, const char *name, int slot, float *x, float *z);
+ * (the convention of world_actor.form_x / form_z), plus the authored yaw. Returns 0, or -1 if there is no such slot. */
+int  world3d_formation(prj_archive *a, const char *name, int slot, float *x, float *z, float *yaw);
 
 /* Path tasks (TSK type 5, 3dfx MW2.DLL 0x1000ee10, the same in DOS): an OBJ node of a world record follows a PTBL path,
  * carrying its children. Created at load (0x10008280 runs the handler with mode 0: start = the load time, the position
@@ -311,7 +315,7 @@ typedef struct {
     int      friendly;       /* on the player's side: from the player's lance file (USERSTAR, file 0), or its star's alliance 0 */
     int      alliance;       /* its star's alliance (STAR entry +4: 0 the player's side, 1 enemy, 2 neutral - e.g. the
                                 training instructor, who doesn't fight unless provoked) */
-    float    form_x, form_z, form_yaw;   /* formation slot relative to the leader */
+    float    form_x, form_z, form_yaw;   /* leader-relative offsets and the authored slot yaw */
     char     group[17];      /* the record that spawned it (e.g. "CYANENS1") */
     char     skel[17];       /* skeleton record (e.g. "MADDOG"), also the MGEO record name */
     int      ai_skill;       /* GPS: fire interval base */

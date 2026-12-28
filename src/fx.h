@@ -25,7 +25,9 @@
 #define FX_TYPES   32
 #define FX_LIVE    256
 #define FX_FRAMES  32
-#define FX_CARD_SLOTS 16   /* pool slots kept per type for the 3D cards (MZL0: 16) */
+#define FX_CARD_SLOTS 24   /* TEAL has three sets of eight explosion cards */
+
+typedef struct { int type; int32_t radius; } fx_pool_slot;
 
 /* hit flags (engine projectile flags) */
 #define FX_HIT_UNIT    0x100
@@ -64,6 +66,9 @@ typedef struct {
     int     slots[FX_TYPES];          /* pool slots of each type (XPLO count) */
     int     anim[FX_TYPES];           /* texture slot of the type's first pool object, -1 none */
     float   half_w[FX_TYPES], half_h[FX_TYPES];   /* card size (cm) */
+    int     dos_pool_count;
+    fx_pool_slot dos_pool[FX_LIVE];   /* XPLO entries in DOS object order */
+    int32_t dos_radius[FX_TYPES];   /* 0x51633: scaled model sphere for blast damage */
     /* a colour type 3 card (0x3xxx, drawn by the billboard 0x1002a8e0): its foot (texel u 0, v > 0) and top (u 0, v 0)
      * corners, cm from the effect's position (x 0..2: game x, y, z; the pool objects are unrotated, 0x10045c30) */
     int     bb[FX_TYPES];
@@ -98,6 +103,8 @@ typedef struct {
     int32_t dos_anim_start[512];
 } fx_world;
 
+/* Scales the last POLY object in place. Call after extracting render data. */
+int32_t fx_dos_model_radius(wtb_model *model, const int32_t scale[3]);
 /* Load the DOS scene's effect pool, or the default pool when dos_scene is NULL. */
 int  fx_load(prj_archive *models, const char *dos_scene, fx_defs *d);
 
@@ -119,6 +126,8 @@ int  fx_light(int type);      /* lights its surroundings */
  * when the type has no free pool slot or two of it are already alive within 5 m. */
 extern int fx_detail_low;   /* DISPLAY DETAIL low: no neighbouring effects of a type within 5 m */
 int  fx_spawn(fx_world *w, const fx_defs *d, int type, const float pos[3], int32_t now, int dos);
+/* Pass zero before DOS area damage, or this frame's ticks after that pass. */
+int  fx_spawn_dos(fx_world *w, const fx_defs *d, int type, const float pos[3], int32_t now, int after_pass);
 void fx_update(fx_world *w, int32_t now);
 const fx_dos_billboard *fx_billboard(const fx_defs *d, const fx_live *e);
 const fx_dos_outline *fx_outline(const fx_defs *d, const fx_live *e);

@@ -71,6 +71,7 @@ typedef struct anim_player {
     int dos_drive_slow;          /* object +0x80 bit 1, latched by an animation key */
     int32_t dos_rot[ANIM_MAX_TRACKS][9];
     unsigned dos_rot_left[ANIM_MAX_TRACKS];
+    uint8_t dos_normalized[ANIM_MAX_TRACKS];  /* which delta triggered 0x3ad00 this frame */
 } anim_player;
 #define ANIM_EV_STEP 1   /* entered a key flagged 0x800 (a foot coming down: +0x80 bit 3) */
 #define ANIM_EV_SLOW 2   /* entered a key flagged 0x10 (+0x80 bit 1) */

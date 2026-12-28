@@ -3612,26 +3612,25 @@ def servo_setup(rep, rnd, n):
 @test
 def turret_twist(rep, rnd, n):
     """MW2.EXE 0x2edc3..0x2ee2a (a turret's twist demand, limit >= 360: the servo value taken round to within 180 of the
-    demand) + the servo step 0x49b80 (T 145) vs msim_twist_round"""
+    demand) + the servo step 0x49b80 (T 145) vs the raw signed servo value"""
     e = emu(); L = lib('msim')
-    L.msim_twist_round.restype = ctypes.c_float
-    L.msim_twist_round.argtypes = [ctypes.c_float, ctypes.c_float, ctypes.c_int, ctypes.c_int]
+    L.msim_dos_turret_twist.restype = ctypes.c_int32
+    L.msim_dos_turret_twist.argtypes = [ctypes.c_int32, ctypes.c_int32, ctypes.c_int, ctypes.c_int]
     for case in range(n * 10):
         obj = e.alloc(0x100); ib = e.alloc(0x50); c = e.alloc(0x200)
         e.w32(c, obj); e.w32(obj + 0x4c, ib); e.w32(c + 0xe0, 0x1680000); e.w32(c + 0x10, 145)
         cur = rnd.randint(-0xb40000, 0xb40000); now = 5000
         e.w32(c + 0xc, cur); e.w32(c + 4, now)
-        pc = cur / 65536.0
+        pc = cur
         for f in range(20):
             dem = rnd.choice([0xb30000, -0xb30000, 0xb40000, -0xb40000, rnd.randint(-0xb40000, 0xb40000)])
             e.w32(ib + 4, dem); e.w32(ib, 0)
             e.run(0x2edc3, 0x2ee2a, edx=c)
             t = rnd.choice([3, 4, 6, 12]); now += t; e.w32(NOW, now)
             e.call(0x49b80, eax=c + 4)
-            dv = s32(e.r32(c + 0xc)) / 65536.0
-            pc = L.msim_twist_round(pc, dem / 65536.0, 145, t)
-            d = (dv - pc + 180.0) % 360.0 - 180.0
-            rep.check(d == 0, 'case %d frame %d demand %.6f: dos %.6f port %.6f' % (case, f, dem / 65536.0, dv, pc))
+            dv = e.rs32(c + 0xc)
+            pc = L.msim_dos_turret_twist(pc, dem, 145, t)
+            rep.check(dv == pc, 'case %d frame %d demand %d: dos %d port %d' % (case, f, dem, dv, pc))
         if case % 20 == 19: e.reset_data()
 
 def collision_fixture():

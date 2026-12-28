@@ -59,7 +59,7 @@ groups and 269,132 passing assertions on the same seed and case count.
 | dos_drive_servo | 0x49b80 | DOS drive speed servo, including signed sub-threshold values | PASS |
 | dos_drive_input_order | 0x27ecf, 0x49b80 | Previous throttle feeds the drive target before movement steps both servos | PASS |
 | servo_setup | 0x49b40 (T = chop(s x 182)) | servo T constants | PASS |
-| turret_twist | 0x2edc3..0x2ee2a + 0x49b80 | msim_twist_round | PASS |
+| turret_twist | 0x2edc3..0x2ee2a + 0x49b80 | msim_dos_turret_twist | PASS |
 | collision_damage | 0x20890 / 0x20a50 -> 0x20930 | collide | PASS |
 | manoeuvre_start | 0x2cbf0 (limits, reverse, 11's jet, the +0x17e flag) | start_manoeuvre | **fixed** (v1.1.41) |
 | manoeuvre_choose | 0x2c880 (every class, the Elemental table) | choose_manoeuvre | **fixed** (v1.1.41) |

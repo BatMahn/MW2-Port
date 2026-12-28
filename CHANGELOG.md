@@ -1,5 +1,21 @@
 # Changelog
 
+## v2.85 (2026-12-27)
+
+### DOS mode
+
+- Correct formation positions, follow orders and leadership changes after a pilot dies. Surviving wingmen now aim from their own formation after taking command.
+- Match more of the original attack turns, obstacle checks and jump decisions. Turrets finish pending volleys when they come back online.
+- Fix proximity damage and hit credit, prevent extra shots after a killing hit, and correct detached limb collisions and wreck motion.
+- Restore the original timing of scenery destruction and explosion effects, including the extra blast definitions in TEAL.
+- Make Cold Crescent’s gates slide and settle like the DOS gates. Moving scenery now uses its last displayed model for obstruction checks.
+- Correct cockpit and wreck camera positions used for positional audio. Footsteps and scenery sounds near the audible range limit now have the correct effect on combat randomness.
+- Match keyboard repeat timing for weapon groups while retaining continuous fire for held driver controls.
+
+### Verification
+
+- Add regression tests for combat, formation changes, moving scenery, sound timing and controls. See [the AI audit](https://github.com/BatMahn/MW2-Port/blob/v2.85/tools/audit/AI_PARITY.md) for the scope of the DOS comparisons.
+
 ## v2.84 (2026-12-27)
 
 ### DOS mode

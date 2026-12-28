@@ -412,6 +412,24 @@ static void recon_rules(void)
     ai_step(&sim.ai, m, &v, 0.05f, 9);
     assert(m->state == AI_ATTACK);
 
+    /* BRONSCN1 gunship 6. A posted sighting interrupted FOLLOW before
+     * the recon node arrived. 0x23c34 leaves the 350 m rule in place
+     * until the attack transition rebuilds the list at 0x23396. */
+    m->state = AI_TARGET;
+    m->progs[1] = -1;
+    m->counter = 1;
+    sync_unit_node(&sim, 0, 0);
+    m->progs[1] = AIP_FRECON;
+    v.enemy_dist = 35000;
+    ai_step(&sim.ai, m, &v, 0.05f, 9);
+    assert(m->state == AI_TARGET && m->counter);
+    v.enemy_dist = 34927;
+    ai_step(&sim.ai, m, &v, 0.05f, 9);
+    assert(m->state == AI_ATTACK && !m->counter && !m->dos_held_program);
+    m->state = AI_TARGET;
+    ai_step(&sim.ai, m, &v, 0.05f, 9);
+    assert(m->state == AI_TARGET);
+
     msim_set_dos(0);
     m->state = AI_TARGET;
     v.enemy_dist = 30000;
@@ -445,6 +463,34 @@ static void idle_reference(void)
     ai_step(&sim.ai, m, &v, 0.05f, 9);
     dos_warning_bearing(&sim, m, &v);
     assert(m->state == AI_IDLE && m->dos_bearing == 6200492);
+
+    /* BRONSCN1, Battlemaster 10 at tick 5676. Nav 15 belongs
+     * to star 7. Star 8 coasts while steering on its last bearing. */
+    m->state = AI_GODIRECT;
+    m->node_tgt = 0x1000f;
+    m->dos_bearing = -436932;
+    m->dos_heading = -369471;
+    v = (ai_view){.dos_clock = 5676};
+    ai_step(&sim.ai, m, &v, 0.1f, 20);
+    assert(m->state == AI_GODIRECT && !m->throttle && m->turn == ai_nav_turn(-2));
+    m->dos_heading = -394317;
+    v.dos_clock = 5697;
+    ai_step(&sim.ai, m, &v, 0.1f, 21);
+    assert(!m->throttle && m->turn == ai_nav_turn(-1));
+
+    /* GREYSCN1. The Summoner tries a foreign nav after the player
+     * dies. Condition 7 measures the distant dropship, then fails. */
+    p->rule_count[0] = 2;
+    p->rules[1] = (ai_rule){.cond = 7, .cond_ref = 0x4201, .range = -2};
+    m->node_tgt = 0x1000e;
+    m->dos_heading = -8899554;
+    m->turn = 5964595 / 65536.0f;
+    v = (ai_view){.dos_clock = 23267, .has_enemy = 1, .enemy_dist = 352077,
+                  .enemy_bearing = -7061825 / 65536.0f, .c7_ok = 1,
+                  .c7_nearest = 352077, .range_b = 35000};
+    ai_step(&sim.ai, m, &v, 0.1f, 18);
+    assert(!m->rule_fired && m->dos_bearing == -7061825);
+    assert(m->throttle == 963 / 1024.0f && m->turn == ai_nav_turn(28));
 }
 
 static void resume_rules(void)
@@ -470,6 +516,33 @@ static void resume_rules(void)
     ai_view v = {.has_goal = 1, .c7_ok = 1};
     ai_step(&sim.ai, m, &v, 0.05f, 9);
     assert(m->dos_popped && m->c7_fired && m->state == AI_TARGET);
+
+    /* SABLSCN1 tick 19675. The saved return order still refers to slot 4
+     * after compaction. Its range rule just measured the valid patrol
+     * point in slot 1 and the failed lookup must retain that bearing. */
+    setup();
+    p->rule_count[0] = 1;
+    p->rules[0] = (ai_rule){.cond = 2, .cond_ref = 0x2101, .range = -4, .action = 3};
+    sim.dos_nav.count = 4;
+    sim.dos_nav.entry[1].owner = m;
+    sim.dos_nav.entry[1].point[0] = -47818;
+    sim.dos_nav.entry[1].point[2] = 14690;
+    m->state = AI_GODIRECT;
+    m->to_navref = 1;
+    m->goal_pt = 4;
+    m->dos_saved_pt = 1;
+    m->dos_return_bearing = 3680422 / 65536.0f;
+    m->dos_return_dist = 17655;
+    ai_dos_push(m, -2);
+    m->state = AI_TARGET;
+    m->target = 1;
+    m->to_navref = 0;
+    m->dos_heading = -13371337;
+    v = (ai_view){.dos_clock = 19675, .self_x = 19489, .self_z = 29394, .range_c = 40000};
+    ai_step(&sim.ai, m, &v, 0.14f, 26);
+    assert(m->dos_popped && m->state == AI_GODIRECT && m->goal_pt == 4);
+    assert(m->dos_return_dist == 68894 && m->dos_return_bearing == -6705860 / 65536.0f);
+    assert(m->turn == 819.2f);
 }
 
 static void approach_first_tick(void)
@@ -677,6 +750,89 @@ static void navigation_aim(void)
     }
 }
 
+static void turret_launch_angle(void)
+{
+    /* GREYSCN1, tick 23376. The DropShip turret's controller sees
+     * 7864317, but its placed eye still inherits exactly 120 degrees. */
+    setup();
+    world_actor *actor = actors;
+    mech3d *root = &actor->mech, pose;
+    actor->unit_class = root->unit_class = 3;
+    actor->form_yaw = 120;
+    root->heading = dos_spawn_heading(actor->form_yaw);
+    root->twist = 8943739 / 65536.0f;
+    root->skel_count = 1;
+    root->skel_index[0] = root->eye_node = root->twist_node = 1;
+    root->skel_parent[0] = root->pitch_node = -1;
+    dos_actor_shot_pose(actor, &pose);
+    assert(root->heading * 65536 == 7864317);
+    assert(pose.eye_ok && pose.dos_eye_yaw == -6784897);
+    float ray[3];
+    dos_aim_direction(ray, pose.dos_eye_yaw, -137220 / 65536.0f);
+    assert(ray[0] * 65536 == -63675 && ray[1] * 65536 == -2394 && ray[2] * 65536 == -15321);
+}
+
+static void turret_wake_order(void)
+{
+    /* ORANSCN1, tick 11485. The group's wake resets all controllers.
+     * The AI target roll precedes the first turret's startup draw. */
+    setup();
+    float deadline[4] = {0};
+    sim.online_at = deadline;
+    sim.dos_random[0] = 12356;
+    sim.dos_random[1] = 4019;
+    for (int i = 0; i < 3; i++) {
+        actors[i].unit_class = 3;
+        down[i] = 1;
+        ai_wake(&sim, i);
+        assert(!down[i] && deadline[i] == DOS_STARTUP_PENDING);
+    }
+    assert(sim.dos_random_index == 0);
+    assert(ms_roll(&sim, 10) == 6);
+    assert(startup_ticks(&sim) == DOS_STARTUP_BASE_TICKS + 4019 % 364);
+}
+
+static void turret_pending_volley(void)
+{
+    /* GREYSCN1. The DropShip turret is still in REST when 0x2eec1
+     * restores controller state 2. The pre-existing volley resumes. */
+    setup();
+    combat_unit *u = &units[0];
+    actors[0].unit_class = 3;
+    minds[0].state = AI_REST;
+    down[0] = 1;
+    armed[0] = 0;  /* Inspect the due pulse before projectile dispatch. */
+    u->dos_turret = 1;
+    u->weapon_count = 1;
+    u->weapons[0] = (combat_weapon){.weapon = 0, .state = CW_FIRING, .shots = 3, .ammo = -1, .t = 5};
+    dos_ai_weapon_step(&sim, 0, 8.0f / 182, 8, 1);
+    assert(u->offline && u->weapons[0].t == 5 && !u->weapons[0].pulses_due);
+    dos_ai_weapon_step(&sim, 0, 8.0f / 182, 8, 0);
+    assert(!u->offline && u->weapons[0].pulses_due > 0);
+}
+
+static void turret_wreck(void)
+{
+    /* FUCHSCN1. The turret starts its debris timer without the walker
+     * explosion. Both controllers still roll for debris on this frame. */
+    setup();
+    float centre[3] = {0, 550, 0};
+    int32_t until[4] = {0};
+    sim.now = 1000;
+    sim.centre_h = centre;
+    sim.wreck_until = until;
+    actors[0].unit_class = 3;
+    actors[1].unit_class = 1;
+    units[0].dos_turret = 1;
+    units[0].destroyed = units[1].destroyed = 1;
+    sim.dos_random[0] = sim.dos_random[1] = 99;
+    wreck_step(&sim, 0, 50);
+    assert(until[0] == 182 + 0x71c && sim.dos_random_index == 1 && !sim.area_count);
+    wreck_step(&sim, 1, 50);
+    assert(until[1] == until[0] && sim.dos_random_index == 2);
+    assert(sim.area_count == 1 && sim.area[0].type == 0x0d);
+}
+
 static void twist_stops(void)
 {
     /* The next controller update can retain the last input, as when
@@ -692,6 +848,28 @@ static void twist_stops(void)
         minds[0].twist_demand = sign * 117;
         actor_move(&sim, 0, 1.0f / 182, 1, 0, 0, 0);
         assert(minds[0].twist_demand == sign * 15);
+
+        /* Turning across the rear arc can leave a turret beyond 180
+         * degrees. Wrapping it can let the turret fire too early when the
+         * target crosses behind it. */
+        limit = 360;
+        actors[0].unit_class = 3;
+        ai_mind *m = &minds[0];
+        m->dos_turret_twist = -sign * 179 * 65536;
+        m->twist_demand = sign * 179;
+        actor_move(&sim, 0, 24.0f / 182, 24, 0, 0, 0);
+        assert(m->dos_turret_twist == sign * (181 * 65536 - 2 * 65536 * 24 / 145));
+        ai_view v = {.has_enemy = 1, .enemy_bearing = -sign * 179, .enemy_dist = 20000,
+                     .twist_limit = 360, .dos_clock = 200};
+        m->state = AI_TARGET;
+        m->random_roll = ms_roll;
+        m->random_context = &sim;
+        ai_step(&sim.ai, m, &v, 0.05f, 9);
+        assert(!m->wants_fire && sim.dos_random_index == 1);
+        m->pitch_demand = sign * 12;
+        assert(m->twist_demand);
+        actor_move(&sim, 0, 9.0f / 182, 9, 1, 0, 0);
+        assert(!m->twist_demand && !m->pitch_demand);
     }
 }
 
@@ -749,6 +927,71 @@ static void flank_boundary(void)
     }
 }
 
+static void shared_attack_waypoints(void)
+{
+    setup();
+    ai_mind *air = &minds[0], *mech = &minds[1];
+    ai_view v = {.has_enemy = 1, .enemy_is_player = 1, .enemy_dist = 20000,
+                 .self_z = 20000, .enemy_heading = 90, .dos_clock = 200};
+    ai_waypoint_add(air, 1000, 0, 1000);
+    mech->state = AI_ATTACK;
+    mech->man = 1;
+    mech->man_limit = 3640;
+    ai_step(&sim.ai, mech, &v, 0.05f, 9);
+    assert(sim.dos_nav.count == 2 && sim.dos_nav.entry[1].point[1] == 90 * 65536);
+    /* Dropping the gunship's point moves the flank point into slot 0.
+     * Its Y is the signed heading, so the aircraft aims at its pitch stop. */
+    air->state = AI_ATTACK;
+    air->man = 12;
+    air->man_limit = 18200;
+    air->dos_next_fire = 250;
+    ai_set_class(air, 5, 80);
+    v.self_z = 0;
+    ai_step(&sim.ai, air, &v, 0.05f, 9);
+    assert(air->dos_fire_at_waypoint && air->pitch_demand == 60);
+
+    setup();
+    mech->state = AI_ATTACK;
+    mech->forced_man = 7;
+    mech->dos_heading = -270 * 65536;
+    v.heading = 90;
+    ai_step(&sim.ai, mech, &v, 0.05f, 9);
+    assert(mech->man == 7 && sim.dos_nav.entry[0].point[1] == -270 * 65536);
+
+    /* The next formation refresh moves the slot behind the other
+     * unit's point and updates its coordinates and both goal indices. */
+    setup();
+    actors[1].form_x = -4000;
+    actors[1].form_yaw = 110;
+    dos_formation_waypoint(&sim, 1, &actors[0], 0);
+    ai_waypoint_add(air, 2000, 0, 1000);
+    air->goal_pt = 1;
+    actors[0].mech.origin[0] = 7000;
+    dos_formation_waypoint(&sim, 1, &actors[0], 0);
+    assert(sim.dos_nav.count == 2 && air->goal_pt == 0 && mech->goal_pt == 1);
+    assert(ai_waypoint_first(mech)[0] == 3000 && ai_waypoint_first(air)[0] == 2000);
+    assert(ai_waypoint_first(mech)[1] == 7208960);
+
+    /* GREYSCN1. The wingman keeps following after losing the player,
+     * then replaces the player's slot with its own position and heading. */
+    actors[1].friendly = 1;
+    actors[1].table = 0;
+    assert(starmate_aim(&sim, &actors[1]));
+    sim.player[0] = -12286;
+    sim.player[2] = 49931;
+    dos_formation_waypoint(&sim, 1, NULL, 1);
+    assert(ai_waypoint_first(mech)[0] == -16286 && ai_waypoint_first(mech)[2] == 49931);
+    sim.player_unit.destroyed = 1;
+    assert(!starmate_aim(&sim, &actors[1]));
+    mech->dos_heading = -7731268;
+    actors[1].mech.origin[0] = -69657;
+    actors[1].mech.origin[2] = -16428;
+    dos_formation_waypoint(&sim, 1, &actors[1], 0);
+    const float *point = ai_waypoint_first(mech);
+    assert(point[0] == -69657 && point[1] == -7731268 && point[2] == -16428);
+    assert(sim.dos_nav.count == 2 && mech->goal_pt == 1);
+}
+
 static void sweep_resume(void)
 {
     setup();
@@ -771,6 +1014,198 @@ static void sweep_resume(void)
     v.dos_clock++;
     ai_step(&sim.ai, m, &v, 0.05f, 1);
     assert(m->twist_demand == 0);
+}
+
+static void blocked_probe(void)
+{
+    /* At tick 20173 in AMY_SCN1, the second avoidance ray misses a hill
+     * because adding the Z product to a negative X product sets carry.
+     * The walker's blocked flag does not change this sphere test. */
+    setup();
+    actors[0].unit_class = 1;
+    units[0].blocked = 1;
+    minds[0].state = AI_TARGET;
+    minds[0].tgt = -1;
+    int index = 0, stamp = 0;
+    cell_t cell = {.idx = &index, .n = 1};
+    cobj_t hill = {.type = 5, .sph = {-100, 0, 500, 380}};
+    cpoly_t face = {.n = 3, .v = {{-200, -100, 500}, {0, 200, 500}, {200, -100, 500}},
+                    .dos_nrm = {0, 0, -(1 << 29)}};
+    qnode_t leaf = {.r = {-200, 200, -100, 200, 400, 600}, .np = 1};
+    terrain_t t = {.co = &hill, .nco = 1, .ccell = &cell, .stamp = &stamp, .cp = &face,
+                   .qn = &leaf, .qidx = &index, .gw = 1, .gh = 1, .cs = 2000};
+    sim.terrain = &t;
+    const float start[3] = {0}, end[3] = {100, 0, 1000};
+    float x, z;
+    int climb;
+    assert(dos_probe(&sim, 0, start, end, &climb, &x, &z, NULL) == 0);
+    hill.sph[0] = 100;
+    assert(dos_probe(&sim, 0, start, end, &climb, &x, &z, NULL) == 1);
+
+    /* One forward hit before the probe to the left clears the hill. */
+    int side = 0;
+    float centre = 0, scale = 0, turn = 0, throttle = 0, next = 0;
+    sim.actor_count = 1;
+    sim.centre_h = &centre;
+    sim.avoid_side = &side;
+    sim.avoid_len = &scale;
+    sim.avoid_turn = &turn;
+    sim.avoid_thr = &throttle;
+    sim.avoid_next = &next;
+    minds[0].throttle = 1;
+    assert(avoid_obstacles(&sim, 0, minds, 0, 1));
+    assert(minds[0].turn * 65536 == -13421772 && minds[0].throttle == 0.25f);
+}
+
+static void detached_piece_order(void)
+{
+    /* GREYSCN1 at tick 9456. A detached piece is closer, but a later
+     * scenery hit supplies the next movement update's scratch normal. */
+    setup();
+    int stamp = 0, index = 0, sequence = 10;
+    cell_t cell = {.idx = &index, .n = 1};
+    cobj_t box = {.box = {500, 510, -1000, 1000, 0, 1000}, .sph = {505, 0, 500, 1200}};
+    terrain_t t = {.co = &box, .nco = 1, .ccell = &cell, .stamp = &stamp,
+                   .gw = 1, .gh = 1, .cs = 2000};
+    mech3d_part limb = {.objl = 1, .dos_sphere = {0, 0, 0, 100}};
+    sim.terrain = &t;
+    sim.clist_seq = &sequence;
+    sim.clist_seq_n = 1;
+    sim.debris_count = 1;
+    sim.debris[0] = (msim_debris){.kind = 2, .dos_limb_collidable = 1, .dos_limb = &limb,
+                                  .p = {250, 0, 250}, .dos_limb_sequence = 11};
+    const float start[3] = {0}, delta[3] = {1000, 0, 1000};
+    const dos_shot_segment ray = dos_shot_segment_make(start, delta, 0);
+    int unit, group, part, debris;
+    float point[3];
+    assert(dos_scan_segment(&sim, 0, &ray, &unit, &group, &part, &debris, point, NULL, 1) == 300);
+    assert(debris == 0 && t.dos_query_normal[0] == -1 && t.dos_query_normal[2] == 0);
+    sequence = 12;
+    assert(dos_scan_segment(&sim, 0, &ray, &unit, &group, &part, &debris, point, NULL, 1) == 300);
+    assert(debris == 0 && t.dos_query_normal[2] < 0);
+
+    /* Within one representation, the higher part index wins a tie. */
+    mech3d_part pieces[3] = {{.objl = 1, .pos = {250, 0, 250}, .dos_sphere = {0, 0, 0, 100}}};
+    mech3d model = {.part_count = 3, .parts = pieces};
+    struct msim_dos_hull hull = {.unit = -1, .sequence = 11, .repr = &model};
+    sim.actor_count = 0;
+    sim.dos_hulls = &hull;
+    sim.debris[0].part = 1;
+    assert(dos_scan_segment(&sim, 0, &ray, &unit, &group, &part, &debris, point, NULL, 1) == 300);
+    assert(debris == 0);
+    pieces[2] = pieces[0];
+    assert(dos_scan_segment(&sim, 0, &ray, &unit, &group, &part, &debris, point, NULL, 1) == 300);
+    assert(unit == -1 && debris == -1);
+}
+
+static void moving_scenery_pose(void)
+{
+    /* PLUMSCN1's convoy crosses the Timber Wolf's probe before the
+     * player sees it. The moving sphere alone does not pose its mesh. */
+    wtb_vertex verts[3] = {{.x = -100, .y = -100}, {.x = 100, .y = -100}, {.y = 100}};
+    wtb_poly face = {.n = 3, .idx = {0, 1, 2}};
+    wtb_object object = {.verts = verts, .vert_count = 3, .polys = &face, .poly_count = 1};
+    mech3d_part part = {.moving = 1, .coll = 7, .pos = {0, 0, 1000},
+                        .model = {.objects = &object, .object_count = 1}};
+    mech3d world = {.parts = &part, .part_count = 1};
+    cobj_t c = {.moving = 1, .type = 7, .lod_count = 1};
+    scenery_faces faces = {0};
+    scenery_state state = {.radius = 150};
+    terrain_t t = {.co = &c, .nco = 1, .dos_scenery = &state, .scenery_faces = &faces};
+    msim_camera camera = {.far_clip = 10000, .near_clip = 10, .lod_scale = 1,
+                          .focal_x = 65536, .focal_y = 65536};
+    const float start[3] = {0, 0, 900}, delta[3] = {0, 0, 200};
+    const dos_shot_segment ray = dos_shot_segment_make(start, delta, 0);
+    float hit[3];
+    int32_t normal[3];
+    setup();
+    sim.world = &world;
+    sim.terrain = &t;
+    sim.cam_ok = 1;
+    assert(dos_shot_mesh(&sim, &t, &c, &ray, faces, hit, normal) == INT32_MAX);
+    state.model = 2;   /* Stale selection after a rebuild with fewer levels. */
+    assert(dos_shot_mesh(&sim, &t, &c, &ray, faces, hit, normal) == INT32_MAX);
+    dos_prepare_scenery(&sim, &camera);
+    assert(dos_shot_mesh(&sim, &t, &c, &ray, faces, hit, normal) < ray.length);
+    part.pos[2] = 1800;
+    camera.yaw = 180;
+    dos_prepare_scenery(&sim, &camera);
+    assert(state.centre[2] == 1800 && state.moving_pose.p[2] == 1000);
+    camera.yaw = 0;
+    dos_prepare_scenery(&sim, &camera);
+    assert(dos_shot_mesh(&sim, &t, &c, &ray, faces, hit, normal) == INT32_MAX);
+}
+
+static int jump_probe(void *context, int check_high)
+{
+    int *counts = context;
+    counts[check_high]++;
+    return 1;
+}
+
+static void jump_probe_order(void)
+{
+    setup();
+    int counts[2] = {0};
+    ai_view v = {.has_enemy = 1, .enemy_dist = 20000, .pilot_level = 1, .can_jump = 1,
+                 .jets_installed = 1, .jet_fuel = 300, .twist_limit = 90,
+                 .dos_jump_test = jump_probe, .jump_context = counts};
+    ai_mind *m = minds;
+    ai_set_class(m, 1, 50);
+    m->state = AI_ATTACK;
+    m->prev_man = 0;
+    ai_step(&sim.ai, m, &v, 0.05f, 9);
+    assert(m->man == 9 && counts[1] == 1 && counts[0] == 0);
+    ai_step(&sim.ai, m, &v, 0.05f, 9);
+    assert(m->jet && counts[1] == 1 && counts[0] == 1);
+    v.heat = 40;
+    ai_step(&sim.ai, m, &v, 0.05f, 9);
+    assert(counts[1] == 1 && counts[0] == 1);
+}
+
+static void offline_coast(void)
+{
+    /* TNJ1SCN1, tick 9267. The instructor goes to REST at speed. */
+    setup();
+    float height = 550, radius = 450;
+    sim.actor_count = 1;
+    sim.centre_h = &height;
+    sim.radius = &radius;
+    actors[0].unit_class = 1;
+    actors[0].speed = 1497;
+    minds[0].drive_slow = 1;
+    minds[0].thr_servo = 381.0f / 1024.0f;
+    minds[0].spd_servo = 428989 * (182.0f / 65536.0f);
+    actor_move(&sim, 0, 0.066f, 12, 1, 0, 0);
+    assert(lrint(minds[0].spd_servo * (65536.0 / 182.0)) == 372420);
+    assert(minds[0].thr_servo == 254.0f / 1024.0f);
+}
+
+static void attack_on_slope(void)
+{
+    ai_mind m = {.state = AI_ATTACK, .man = 10, .throttle = 1.0f,
+                 .terrain_block_ticks = 182, .terrain_normal = {0, 1}};
+    ai_escape_terrain(&m, 0, 0, 20, 1);
+    assert(m.terrain_escape_ticks == 0 && m.turn == 0 && m.throttle == 1.0f);
+
+    /* JACKSCN1 keeps the normal steering while pursuing the player. */
+    m.state = AI_TARGET;
+    m.tgt = -1;
+    m.turn = 204.8f;
+    ai_escape_terrain(&m, 0, 0, 20, 1);
+    assert(m.terrain_escape_ticks == 0 && m.turn == 204.8f);
+
+    /* EDAMSCN1's third walker steers itself off the slope in formation. */
+    m.state = AI_FOLLOW;
+    m.turn = 819.2f;
+    ai_escape_terrain(&m, 0, 0, 20, 1);
+    assert(m.terrain_escape_ticks == 0 && m.turn == 819.2f && m.throttle == 1);
+
+    /* The Sable Flame route to a structure can still use recovery. */
+    m.state = AI_TARGET;
+    m.tgt = -2;
+    ai_escape_terrain(&m, 0, 0, 20, 1);
+    assert(m.terrain_escape_ticks == 526 && m.turn > 0 && m.throttle == 0.25f);
 }
 
 static void landing_slope(void)
@@ -807,6 +1242,12 @@ static void landing_slope(void)
     actors[0].unit_class = 1;
     actors[0].mech.origin[0] = actors[0].mech.origin[2] = 1000;
     actors[0].mech.heading = 90;
+    /* The first movement has no leg axes yet. The floor still resolves,
+     * but an early slope correction leaves a one-bit drive into startup.
+     * On GREYSCN1 that changes the Kit Fox's position at tick 9729. */
+    units[0].y = 200;
+    actor_move(&sim, 0, 940 / 1000.0f, 171, 1, 0, 1);
+    assert(units[0].y == 0 && units[0].ground == 0 && minds[0].spd_servo == 0);
     units[0].y = 52;
     units[0].vy = -0.9f;
     actor_move(&sim, 0, 198 / 1000.0f, 36, 0, 0, 0);
@@ -838,8 +1279,44 @@ static void sphere_centre_rebound(void)
     sim.terrain = NULL;
 }
 
+static void stopped_debris_retry(void)
+{
+    /* EDAMSCN1 tick 47716. A one-tick equivalent of the blocked zero
+     * displacement. Both contact tests kick the same detached piece. */
+    setup();
+    float height = 550, radius = 100;
+    sim.actor_count = 1;
+    sim.centre_h = &height;
+    sim.radius = &radius;
+    actors[0].unit_class = 1;
+    units[0].blocked = 1;
+    units[0].dos_vel[0] = 746;
+    units[0].dos_vel[1] = 2724;
+    mech3d_part part = {.objl = 1, .dos_sphere = {0, 0, 0, 260}};
+    sim.debris_count = 1;
+    sim.debris[0] = (msim_debris){.kind = 2, .dos_limb_collidable = 1, .dos_limb = &part,
+                                  .p = {0, 550, 0}, .moving = 1};
+    actor_move(&sim, 0, 1.0f / 182, 1, 0, 0, 0);
+    assert(units[0].dos_vel[0] == 1492 && units[0].dos_vel[1] == 5448);
+    assert(sim.dos_gaussian_index == 12);   /* Six draws per toss. */
+}
+
 static void movement_contacts(void)
 {
+    setup();
+    /* SWISSCN1 tick 17880. Only the rebound hits the player. The second
+     * consecutive manoeuvre 10 must keep reverse for the full eight seconds. */
+    ai_view view = {.has_enemy = 1, .enemy_is_player = 1, .enemy_dist = 1035};
+    ai_mind *m = &minds[0];
+    m->state = AI_ATTACK;
+    m->cls = 1;
+    m->prev_man = 10;
+    units[0].blocked = 1;
+    units[0].dos_contact_unit = 1;
+    ai_contact_view(&sim, 0, &view);
+    ai_step(&sim.ai, m, &view, 0.04f, 7);
+    assert(m->man == 10 && m->reverse && m->man_limit == 1456);
+
     setup();
     float height = 550, radius = 100;
     sim.actor_count = 1;
@@ -933,8 +1410,15 @@ int main(void)
     assert(approx_len3_dos(INT32_MIN, 0, 0) == -536870912);
     objective_targets();
     landing_before_criticals();
+    stopped_debris_retry();
     movement_contacts();
     sphere_centre_rebound();
+    blocked_probe();
+    detached_piece_order();
+    moving_scenery_pose();
+    jump_probe_order();
+    offline_coast();
+    attack_on_slope();
     landing_slope();
     interrupted_coverage();
     heat_shutdown_claims();
@@ -951,10 +1435,15 @@ int main(void)
     approach_first_tick();
     turning_jets();
     flank_boundary();
+    shared_attack_waypoints();
     attack_aim();
     missile_dodge();
     navigation_aim();
     twist_stops();
+    turret_wreck();
+    turret_launch_angle();
+    turret_wake_order();
+    turret_pending_volley();
     obstacle_inputs();
     sweep_resume();
     unsupported_transition();

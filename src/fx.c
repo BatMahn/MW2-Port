@@ -3,6 +3,7 @@
  */
 #include "fx.h"
 #include "bwd.h"
+#include "mech3d.h"
 #include "dos_raster.h"
 #include "wtb.h"
 
@@ -168,71 +169,64 @@ int fx_dos_outline_place(const fx_dos_outline_face *face, const dos_matrix *pose
     return face->count;
 }
 
-static int fx_scene_uses_second_pool(prj_archive *a, const char *scene)
+/* DOS appends XPLO entries in include order, including repeated
+ * records. TEALSCN1 includes TEALSHT1 both before and after MW2_SHT1. */
+static int fx_scene_pools(prj_archive *a, const char *scene, const char **names, int *second)
 {
     prj_record record;
-    if (!scene || prj_read_named(a, "BWD", scene, &record) != PRJ_OK) return 0;
-    const int count = bwd_chunks(record.data, record.size, NULL, 0);
-    bwd_chunk *chunks = count > 0 ? calloc((size_t)count, sizeof *chunks) : NULL;
-    int second = 0;
-    if (chunks) {
-        bwd_chunks(record.data, record.size, chunks, count);
-        for (int i = 0; i < count; i++) {
-            uint16_t id;
-            char name[11];
-            if (bwd_incl(&chunks[i], &id, name) == 0 && strcasecmp(name, "MW2_SHT2") == 0) {
-                second = 1;
-                break;
+    int n = 0;
+    if (scene && prj_read_named(a, "BWD", scene, &record) == PRJ_OK) {
+        const int count = bwd_chunks(record.data, record.size, NULL, 0);
+        bwd_chunk *chunks = count > 0 ? calloc((size_t)count, sizeof *chunks) : NULL;
+        if (chunks) {
+            bwd_chunks(record.data, record.size, chunks, count);
+            for (int i = 0; i < count && n < FX_LIVE; i++) {
+                uint16_t id;
+                char name[11];
+                if (bwd_incl(&chunks[i], &id, name) != 0) continue;
+                if (!strcasecmp(name, "MW2_SHT1")) names[n++] = "MW2_SHT1";
+                else if (!strcasecmp(name, "MW2_SHT2")) {
+                    names[n++] = "MW2_SHT2";
+                    *second = 1;
+                } else if (!strcasecmp(name, "TEALSHT1")) names[n++] = "TEALSHT1";
             }
+            free(chunks);
         }
-        free(chunks);
+        prj_record_free(&record);
     }
-    prj_record_free(&record);
-    return second;
+    if (!n) names[n++] = "MW2_SHT1";
+    return n;
 }
 
-int fx_load(prj_archive *a, const char *dos_scene, fx_defs *d)
+/* 0x37f60 measures the scaled model in all three axes. A card can be
+ * edge-on in XY, so its projected width and height can miss a dimension. */
+int32_t fx_dos_model_radius(wtb_model *model, const int32_t scale[3])
 {
-    prj_record r, pool;
+    if (model->object_count == 0) return 0;
+    wtb_object *o = &model->objects[model->object_count - 1];
+    const int32_t sx = scale[0] ? scale[0] : 1;
+    const int32_t sy = scale[1] ? scale[1] : 1;
+    const int32_t sz = scale[2] ? scale[2] : 1;
+    for (int i = 0; i < o->vert_count; i++) {
+        o->verts[i].x = (int32_t)((int64_t)o->verts[i].x * sx);
+        o->verts[i].y = (int32_t)((int64_t)o->verts[i].y * sy);
+        o->verts[i].z = (int32_t)((int64_t)o->verts[i].z * sz);
+    }
+    int32_t sphere[4];
+    mech3d_dos_model_sphere(o, sphere);
+    return sphere[3] > 0 && sphere[3] <= INT32_MAX / 2 ? sphere[3] : 0;
+}
+
+static int fx_append_pool(prj_archive *a, const char *pool, const char *dos_scene, fx_defs *d)
+{
+    prj_record r;
     bwd_chunk *c;
-    int n, k, model = -1, scale = 1, run[FX_FRAMES], nrun = 0, run_closed = 0;
+    int n, k, model = -1, scale = 1;
     float sc3[3] = {1, 1, 1};
     int32_t dos_scale[3] = {1, 1, 1};
-    memset(d, 0, sizeof *d);
-    for (k = 0; k < FX_TYPES; k++) d->anim[k] = -1;
-
-    const int second = fx_scene_uses_second_pool(a, dos_scene) &&
-                       prj_read_named(a, "BWD", "MW2_SHT2", &pool) == PRJ_OK;
-    if (!second && prj_read_named(a, "BWD", "MW2_SHT1", &pool) != PRJ_OK) return -1;
-
-    if (prj_read_named(a, "BWD", second ? "MW2_XPL2" : "MW2_XPL1", &r) == 0) {
-        n = bwd_chunks(r.data, r.size, NULL, 0);
-        c = n > 0 ? calloc((size_t)n, sizeof *c) : NULL;
-        if (c) {
-            bwd_chunks(r.data, r.size, c, n);
-            for (k = 0; k < n; k++) {
-                if (strcmp(c[k].tag, "BMPJ") == 0 && c[k].size >= 2) {
-                    if (run_closed) { nrun = 0; run_closed = 0; }   /* a new run of frames */
-                    if (nrun < FX_FRAMES) run[nrun++] = (uint16_t)rd16(c[k].data);
-                } else if (strcmp(c[k].tag, "BMID") == 0 && c[k].size >= 2) {
-                    fx_anim *an = &d->tex[(uint16_t)rd16(c[k].data) & 0x1FF];
-                    memcpy(an->cel, run, sizeof run);
-                    an->frames = nrun;
-                    an->rate = 45;   /* engine default (0x1002d150) */
-                    run_closed = 1;
-                } else if (strcmp(c[k].tag, "BSEC") == 0 && c[k].size >= 4) {
-                    int slot = (uint16_t)rd16(c[k].data) & 0x1FF, rate = rd16(c[k].data + 2);
-                    if (rate > 0) d->tex[slot].rate = rate;
-                }
-            }
-            free(c);
-        }
-        prj_record_free(&r);
-    }
-
     /* Pool objects are stored as OBJ and XPLO pairs. */
     int draw_flags = 0;
-    r = pool;
+    if (prj_read_named(a, "BWD", pool, &r) != PRJ_OK) return -1;
     n = bwd_chunks(r.data, r.size, NULL, 0);
     c = n > 0 ? calloc((size_t)n, sizeof *c) : NULL;
     if (!c) { prj_record_free(&r); return -1; }
@@ -257,7 +251,13 @@ int fx_load(prj_archive *a, const char *dos_scene, fx_defs *d)
             int texslot = rd16(c[k].data + 2), type = rd16(c[k].data + 4);
             int si;
             if (type < 0 || type >= FX_TYPES) continue;
+            if (dos_scene && d->dos_pool_count >= FX_LIVE) break;
             si = d->slots[type]++;
+            fx_pool_slot *slot = dos_scene ? &d->dos_pool[d->dos_pool_count++] : NULL;
+            if (slot) {
+                slot->type = type;
+                slot->radius = d->dos_radius[type];
+            }
             if (si < FX_CARD_SLOTS)
                 d->dos_restart[type][si] = texslot < 512 ? texslot : -1;
             if (si > 0 && si < FX_CARD_SLOTS && model >= 0 &&
@@ -271,6 +271,7 @@ int fx_load(prj_archive *a, const char *dos_scene, fx_defs *d)
                             if (dos_scene) {
                                 fx_load_dos_billboard(&d->dos_billboard[type][si], &m.objects[0], sc3, draw_flags);
                                 fx_dos_outline_load(&d->dos_outline[type][si], &m.objects[m.object_count - 1], dos_scale, draw_flags);
+                                slot->radius = fx_dos_model_radius(&m, dos_scale);
                             }
                         }
                         wtb_free(&m);
@@ -313,6 +314,7 @@ int fx_load(prj_archive *a, const char *dos_scene, fx_defs *d)
                         if (dos_scene) {
                             fx_load_dos_billboard(&d->dos_billboard[type][0], o, sc3, draw_flags);
                             fx_dos_outline_load(&d->dos_outline[type][0], &m.objects[m.object_count - 1], dos_scale, draw_flags);
+                            slot->radius = d->dos_radius[type] = fx_dos_model_radius(&m, dos_scale);
                         }
                         wtb_free(&m);
                     }
@@ -323,6 +325,47 @@ int fx_load(prj_archive *a, const char *dos_scene, fx_defs *d)
     }
     free(c);
     prj_record_free(&r);
+    return 0;
+}
+
+int fx_load(prj_archive *a, const char *dos_scene, fx_defs *d)
+{
+    prj_record r;
+    bwd_chunk *c;
+    int n, k, run[FX_FRAMES], nrun = 0, run_closed = 0;
+    memset(d, 0, sizeof *d);
+    for (k = 0; k < FX_TYPES; k++) d->anim[k] = -1;
+
+    const char *pools[FX_LIVE];
+    int second = 0;
+    const int pool_count = fx_scene_pools(a, dos_scene, pools, &second);
+    if (prj_read_named(a, "BWD", second ? "MW2_XPL2" : "MW2_XPL1", &r) == 0) {
+        n = bwd_chunks(r.data, r.size, NULL, 0);
+        c = n > 0 ? calloc((size_t)n, sizeof *c) : NULL;
+        if (c) {
+            bwd_chunks(r.data, r.size, c, n);
+            for (k = 0; k < n; k++) {
+                if (strcmp(c[k].tag, "BMPJ") == 0 && c[k].size >= 2) {
+                    if (run_closed) { nrun = 0; run_closed = 0; }   /* a new run of frames */
+                    if (nrun < FX_FRAMES) run[nrun++] = (uint16_t)rd16(c[k].data);
+                } else if (strcmp(c[k].tag, "BMID") == 0 && c[k].size >= 2) {
+                    fx_anim *an = &d->tex[(uint16_t)rd16(c[k].data) & 0x1FF];
+                    memcpy(an->cel, run, sizeof run);
+                    an->frames = nrun;
+                    an->rate = 45;   /* engine default (0x1002d150) */
+                    run_closed = 1;
+                } else if (strcmp(c[k].tag, "BSEC") == 0 && c[k].size >= 4) {
+                    int slot = (uint16_t)rd16(c[k].data) & 0x1FF, rate = rd16(c[k].data + 2);
+                    if (rate > 0) d->tex[slot].rate = rate;
+                }
+            }
+            free(c);
+        }
+        prj_record_free(&r);
+    }
+
+    for (int i = 0; i < pool_count; i++)
+        if (fx_append_pool(a, pools[i], dos_scene, d) != 0) return -1;
     return 0;
 }
 
@@ -378,6 +421,18 @@ void fx_update(fx_world *w, int32_t now)
         e->alive = 0;
         if (e->dos_restart >= 0) w->dos_anim_start[e->dos_restart] = 0;
     }
+}
+
+int fx_spawn_dos(fx_world *w, const fx_defs *d, int type, const float pos[3], int32_t now, int after_pass)
+{
+    /* 0x51684 releases expired slots after area damage. Wreck effects can
+     * already reuse them, whereas earlier projectile impacts cannot. */
+    if (after_pass) fx_update(w, now);
+    int i = fx_spawn(w, d, type, pos, now, 1);
+    /* 0x5137e adds this frame to the lifetime. Only effects born before
+     * the pass are charged the frame immediately. */
+    if (i >= 0) w->e[i].end += after_pass;
+    return i;
 }
 
 const fx_dos_billboard *fx_billboard(const fx_defs *d, const fx_live *e)

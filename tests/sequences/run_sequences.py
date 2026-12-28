@@ -3205,7 +3205,8 @@ def aqua_time_to_death(c):
                 f = l.split()
                 if f[3] == '1' and f[5] == '23':
                     carry = launches[f[-1]]
-                    flight = int(f[-3])
+                    # DOS 0x5276b seeds the logged projectile age with the weapon slot's carry.
+                    flight = int(f[-3]) - carry
                     frame_ticks = math.ceil(182 * math.ceil(1000 / fps) / 1000)
                     # The original checks impact before expiry on the final frame (0x5091c).
                     limit = 182 - carry + frame_ticks - 1
@@ -3228,7 +3229,7 @@ def aqua_time_to_death(c):
         c(by_hit or (len(arm) == 8 and arm[2] < full[2]), 'a critical ended it: the CT armour struck', '%s' % arm)
         c(aim and all(abs(float(f[19]) - float(f[21])) < 0.3 for f in aim), 'every AI aim ray along legs + lagged twist (no torso sway; the hips\' carried offsets)')
     outside = [(flight, limit, carry, ticks) for flight, limit, carry, ticks in flight_checks
-               if flight > limit or not 60 - ticks <= carry < 60]
+               if not 0 < flight <= limit or not 60 - ticks <= carry < 60]
     c(flight_checks and not outside, 'each ER ML hit respects its DOS carry and final-frame lifetime', str(outside))
     c(long_shots and max(long_shots) >= 450.0, 'the Stormcrow fires early ER ML shots from beyond 450 m',
       'farthest %.0f m' % max(long_shots or [0]))
@@ -8258,6 +8259,22 @@ def dos_target_control_update_order(c):
 
 
 @sequence
+def dos_group_keyboard_repeat(c):
+    """GAMEKEY commands repeat at 2 Hz after 250 ms. INPUT.MAP buttons stay down."""
+    times = (0.1, 0.3, 0.55, 0.8, 1.05, 1.4, 1.6)
+    files = {'GAMEKEY.MAP': b'FIRE_WEAPON_GROUP H\n',
+             'INPUT.MAP': b'weapon_fire_group {\n+ keyboard G\n}\n'}
+    for key in ('h', 'g'):
+        run = c.run(suffix='_' + key, secs=1.7, dos_look=True, nostart=True, throttle=0,
+                    files=files, mech='maddog/mdg00std', hold=[(0.2, 1.3, key)],
+                    dump=','.join(map(str, times)),
+                    env={'MW2_TEST_FPS': 60, 'MW2_GROUPS': '1:0,1;2:2,3;3:4,5', 'SDL_AUDIODRIVER': 'none'})
+        selected = [run.at(t)['sel'] for t in times]
+        expected = [1, 0, 1, 1, 0, 0, 0] if key == 'h' else [1, 1, 1, 1, 1, 0, 0]
+        c(selected == expected, 'trigger releases advance the selected weapon for ' + key, str(selected))
+
+
+@sequence
 def dos_mapped_waypoints_and_group(c):
     """INPUT.MAP drives the same waypoint requests and current-group trigger as GAMEKEY.MAP."""
     files = {'GAMEKEY.MAP': b'MAIN_MENU Esc\n',
@@ -8926,6 +8943,26 @@ def dos_manual_auto_heading(c):
     a, b = r.at(1.3), r.at(3.7)
     c(b['autopilot'] and b['nav'] == -1 and abs(a['heading']) > 10 and a['heading'] == b['heading'],
       'holds the punched-in heading', str((a['heading'], b['heading'])))
+
+
+@sequence
+def wolf_trial_footstep_during_hit(c):
+    """A cockpit hit brings the second enemy's footstep just inside the 500 m sound radius."""
+    # Recorded DOS frame lengths in ticks, stored as offsets from 15.
+    lengths = ('543332435334222423232322322213123212213232212312321312222221221322332232232222223223'
+               '232423333323433334233443343533434434333433333333333334433344333454443344434434443334'
+               '433334424343334342434445443435333345344444443544645454565465556655566676776665755565'
+               '65655675565765')
+    ticks = [164]
+    for extra in lengths:
+        ticks.append(ticks[-1] + 15 + int(extra))
+    run = c.run(secs=ticks[-1] / 182 + 0.01, throttle=-9, twist=0, mission='AMY_SCN1', dos_look=True,
+                size='640x480', dump='/0.001', env={'MW2_TEST_FRAME_TICKS': ' '.join(map(str, ticks)),
+                'MW2_WATCH_ACTOR': 1, 'SDL_AUDIODRIVER': 'none'})
+    # Tick 3844 uses a 49,987 cm sound vector. Its pitch draw changes the next attack.
+    expected = {3844: (50322, -43839), 5016: (61067, -57357), 5059: (61381, -57789)}
+    positions = {tick: (s['w_x'], s['w_z']) for s in run.states if (tick := s['now'] * 182 // 1000) in expected}
+    c(positions == expected, 'the second attacker turns at the recorded positions', str(positions))
 
 
 @sequence
@@ -14503,14 +14540,15 @@ def bone_machine_native_firemoth_wall_damage(c):
 
 @sequence
 def cold_crescent_gate_cycle(c):
-    """The two doors slide fully open on approach, shut on departure, and open on return."""
-    for actor, ends in ((11, (154150, 156150)), (12, (149000, 147000))):
+    """The DOS doors open on approach, shut on departure, and open on return."""
+    # At 12 fps the integer servo stops 3 cm short of each new target.
+    for actor, expected in ((11, [154150, 156147, 154153, 156147]),
+                            (12, [149000, 147003, 148997, 147003])):
         run = c.run('_%d' % actor, secs=32, throttle=0, mission='CYANSCN1', dos_look=True,
                     env={'MW2_TEST_FPS': '12', 'MW2_TEST_PASSIVE': '1', 'MW2_WATCH_ACTOR': str(actor),
                          'MW2_TEST_PLACE_PLAYER': '5:-231600:151600,13:-190000:151600,23:-231600:151600'})
         got = [run.at(t)['w_z'] for t in (3, 11, 21, 30)]
-        c(all(abs(a - b) <= 1 for a, b in zip(got, ends * 2)),
-          'door %d reaches both of its authored end stops' % actor, str(got))
+        c(got == expected, 'door %d matches the DOS positions through both cycles' % actor, str(got))
 
 
 @sequence
@@ -16057,6 +16095,30 @@ def taupe_native_jet_sound_origin(c):
     actual = {tick: (state['w_x'], state['w_z']) for state in run.states
               if (tick := state['now'] * 182 // 1000) in expected}
     c(actual == expected, 'the Kit Fox follows its DOS route across the terrain seam', str(actual))
+
+
+@sequence
+def grey_dos_wind_at_cockpit(c):
+    """The animated listener is exactly 500 m from WIND4 at tick 3442."""
+    with open(os.path.join(HERE, 'grey_dos_stride_ticks.txt')) as capture:
+        ticks = ' '.join(capture.read().split())
+    run = c.run(secs=19.05, throttle=-9, twist=0, mission='GREYSCN1', dos_look=True,
+                keys=[(8.31593, '0')], mech='timbrwlf/tbr00std', size='640x480',
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_SFX_LOG': '1'})
+    loops = re.findall(r'^LOOPLOG 18\.\d+ task 6 wind4 run (\d+) vol (\d+)', run.out, re.M)
+    c(loops[:1] == [('224', '2')], 'WIND4 resumes at 49730 cm on tick 3456', str(loops))
+
+
+@sequence
+def maro_dos_scenery_audio_order(c):
+    """A rejected SFLX loop leaves the next pitch draw for the first WAV."""
+    run = c.run(secs=1.2, throttle=0, twist=0, mission='MAROSCN1', dos_look=True,
+                mech='timbrwlf/tbr00std', size='640x480',
+                env={'MW2_TEST_FRAME_TICKS': '171 205 231 258', 'MW2_SFX_LOG': '1'})
+    loops = re.findall(r'^LOOPLOG 0\.000 task \d+ (\w+) run 1 vol \d+ rate (\d+)$', run.out, re.M)
+    c(loops == [('meclttr1', '11686'), ('meclttr1', '11466'),
+                ('meclttr1', '11686'), ('police3', '11466')],
+      'the four accepted loops draw from DOS random table slots 2 through 5', str(loops))
 
 
 @sequence
