@@ -1342,6 +1342,15 @@ static void on_effect(void *u, int type, const float pos[3])
     if (snd > 0) snd_at(snd, pos, 1, view_in_cockpit() && !g_sim.fx_player_hit);
 }
 static void dos_step_listener(float eye[3]);
+static void snd_after_gait(int snd, const float pos[3])
+{
+    if (msim_dos_int && g_sim.dos_player_anim && g_snd_ok && snd_cockpit()) {
+        float eye[3];
+        dos_step_listener(eye);
+        snd_vector_at(snd, eye[0] - pos[0], eye[1] - pos[1], eye[2] - pos[2], g_snd_yaw, 1);
+    } else snd_at(snd, pos, 1, snd_cockpit());
+}
+
 static void on_sound(void *user, int snd, const float pos[3])
 {
     if (snd == -1) {   /* the collision clang (KICKCHNK) */
@@ -1356,13 +1365,8 @@ static void on_sound(void *user, int snd, const float pos[3])
      * gait 0x1000b567, KICKCHNK 0x1000bff2 / 0x1000c53a, NONPSTRT 0x1001ac01, landing 0x1001c115 ... - except a unit's
      * start-up MECTURX2, halved OUTSIDE the cockpit (0x1001ac19: edx = DAT_1024e678 == 0). Heard from the camera; the
      * footsteps (NONFOOT 0x103, 0x1000b4b9 -> 0x1000b370) pass camera - mech: mirrored */
-    if (msim_dos_int && snd == 0x103 && g_sim.dos_player_anim && g_snd_ok && snd_cockpit()) {
-        float eye[3];
-        dos_step_listener(eye);
-        snd_vector_at(snd, eye[0] - pos[0], eye[1] - pos[1], eye[2] - pos[2], g_snd_yaw, 1);
-        return;
-    }
-    snd_at(snd, pos, snd == 0x103, snd == 0xf7 ? !snd_cockpit() : snd_cockpit());
+    if (snd == 0x103) snd_after_gait(snd, pos);
+    else snd_at(snd, pos, 0, snd == 0xf7 ? !snd_cockpit() : snd_cockpit());
 }
 /* object sound tasks (TSK type 4: 0x1000ec90 -> 0x10032cc0, once per run of the task - every TSK period): a looping
  * sample at the node, at most 8 at once (sample channels 8-15, the first to ask keeps one); the task's first run does
@@ -5319,7 +5323,7 @@ static mech3d      g_plpit;     /* the player's cockpit representation (repr 4) 
 static int         g_plpit_ok;
 static void dos_step_listener(float eye[3])
 {
-    /* NPC footsteps are heard after the walk key advances. Sample that
+    /* NPC footsteps and shots are heard after the walk key advances. Sample that
      * pose without changing the earlier aiming ray or the rendered mech. */
     const mech3d *model = g_plpit_ok && !mw2_development_env("MW2_EYE_FULL") ? &g_plpit : &g_pl;
     if (mech3d_dos_eye_at(model, g_pl.origin, g_pl.heading, model->twist, model->tilt,
@@ -5327,7 +5331,10 @@ static void dos_step_listener(float eye[3])
         memcpy(eye, g_snd_eye, sizeof g_snd_eye);
         return;
     }
-    for (int axis = 0; axis < 3; axis++) eye[axis] += g_jolt_view[axis];
+    dos_jolt_state preview = g_dos_jolt;
+    float offset[4];
+    dos_jolt_step(&preview, g_sim.now, offset);
+    for (int axis = 0; axis < 3; axis++) eye[axis] += offset[axis];
 }
 
 static int player_render_eye(float eye[3])
@@ -15843,6 +15850,6 @@ static void on_shot(void *u, int weapon, int owner, int first, float x, float z)
          * flight altitude. It can put a distant shot outside audio range. */
         if (msim_dos_int) p3[1] = msim_dos_object_y(&g_sim, owner);
         (void)x; (void)z;
-        snd_at(snd, p3, 1, snd_cockpit());
+        snd_after_gait(snd, p3);
     }
 }

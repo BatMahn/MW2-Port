@@ -1,5 +1,19 @@
 # Changelog
 
+## v2.89 (2026-12-29)
+
+### DOS mode
+
+- Use the current cockpit stride and impact shake when deciding whether distant shots and footsteps are audible. This keeps weapon timing in sync with DOS in RICOSCN1 and Golden Spade.
+- In Silver Staff, preserve a grounded Nova’s steering when a new order cuts thrust. Disable contact as a rest order takes effect so the Nova can coast to its stopping point.
+- In Sable Flame, keep direct waypoint steering during a stall and leave sighting dispatch with the designated leader. Finish the current step before rolling a new startup delay.
+- Let a destroyed ’Mech finish its animation keys. Use the wreck model when it breaks apart and retain flying debris during the end camera. On a second leg loss the head comes off before the arms.
+- Clear the old ground offset when a vehicle follows a path. This restores the placement and bounce of transport fragments in Umber Wall.
+
+### Tests
+
+- Add 13 recorded DOS input sequences covering sound range, mission orders, movement and wreck debris.
+
 ## v2.88 (2026-12-28)
 
 ### DOS mode

@@ -1456,9 +1456,9 @@ static void ai_wake(msim *s, int i)
 {
     if (!s->powered_down || !s->powered_down[i]) return;
     s->powered_down[i] = 0;
-    /* 0x22bff resets the controller even if a turret came online during REST.
-     * 0x2eea0 rolls its delay after that turret's AI pass, in actor order. */
-    if (msim_dos_int && s->online_at && (s->actors[i].unit_class == 3 || s->online_at[i] < 0.0f)) {
+    /* 0x22bff resets the controller. Roll the delay after this actor's
+     * queued step at 0x28187 (turrets use 0x2eea0), in controller order. */
+    if (msim_dos_int && s->online_at) {
         s->online_at[i] = DOS_STARTUP_PENDING;
         return;
     }
@@ -2880,6 +2880,16 @@ static void dos_blow_off_remaining(msim *s, int unit, const mech3d *model, unsig
         blow_off_part(s, unit, model, q, mask, old);
 }
 
+/* 0x2569b selects representation 1 for a wreck. The death mesh can
+ * differ from both the cockpit and the camera's distance selection. */
+static const mech3d *dos_wreck_hull(msim *s, int unit)
+{
+    const int slot = unit < 0 ? s->actor_count : unit;
+    const mech3d *base = unit < 0 ? &s->pl_mech : &s->actors[unit].mech;
+    const char *skel = unit < 0 ? s->player_skel : s->actors[unit].skel;
+    return pose_collision_lod(s, slot, 1, skel, base) ? &s->col_lod[slot][0] : base;
+}
+
 static void blow_off(msim *s, int unit, unsigned mask, unsigned old, int keep_pose)
 {
     const mech3d *m = unit < 0 ? &s->pl_mech : &s->actors[unit].mech;
@@ -2898,24 +2908,25 @@ static void blow_off(msim *s, int unit, unsigned mask, unsigned old, int keep_po
      * before the head leaves the skeleton. Its sphere controls the bounce. */
     if (msim_dos_int && unit >= 0 && (mask & ~old & (1u << 1)) && !(mask & ~old & (1u << 3)) &&
         s->units[unit].destroyed && !s->units[unit].intact_out && s->col_lod && s->col_lod_ok) {
-        const world_actor *ac = &s->actors[unit];
-        const unsigned char repr = pose_collision_lod(s, unit, 1, ac->skel, &ac->mech);
-        m = repr ? &s->col_lod[unit][repr - 1] : &ac->mech;
+        m = dos_wreck_hull(s, unit);
     }
     if (msim_dos_int && (mask & ~old & (1u << 3)) && s->col_lod && s->col_lod_ok) {
-        /* 0x2589d removes 5 then 6 from the active representation,
-         * including the Tarantula's forelegs and vehicle mounts. */
+        /* Losing the second leg at 0x2585a detaches the head before the
+         * centre torso. The arms then come from the wreck model too. */
+        const unsigned legs = (1u << 7) | (1u << 8);
+        const int legs_lost = (mask & legs) == legs && (mask & ~old & legs);
+        if (legs_lost) {
+            m = dos_wreck_hull(s, unit);
+            dos_blow_off_remaining(s, unit, m, mask & (1u << 1), old);
+        }
+        /* A direct torso kill at 0x2589d releases both arms first. */
         for (int loc = 5; loc <= 6; loc++)
             dos_blow_off_remaining(s, unit, m, mask & (1u << loc), old);
-        /* Death switches to representation 1 (0x2569b), including when
-         * the last active mesh on an NPC was a distant representation. */
-        const int slot = unit < 0 ? s->actor_count : unit;
-        const mech3d *base = unit < 0 ? &s->pl_mech : &s->actors[unit].mech;
-        const char *skel = unit < 0 ? s->player_skel : s->actors[unit].skel;
-        const unsigned char repr = pose_collision_lod(s, slot, 1, skel, base);
-        m = repr ? &s->col_lod[slot][repr - 1] : base;
         old |= (1u << 5) | (1u << 6);
-        dos_blow_off_remaining(s, unit, m, mask & (1u << 1), old);
+        if (!legs_lost) {
+            m = dos_wreck_hull(s, unit);
+            dos_blow_off_remaining(s, unit, m, mask & (1u << 1), old);
+        }
         old |= 1u << 1;
     }
     if (msim_dos_int) {
@@ -3144,7 +3155,10 @@ static void debris_step(msim *s, float ticks)
     }
     for (i = 0; i < s->debris_count; i++) {
         msim_debris *d = &s->debris[i];
-        const int expired = d->dos_chunk ? !d->until && !d->moving : now >= d->until;
+        /* DOS 0x2b780 keeps detached nodes through the deadline. The end
+         * camera flag at 0x9620c suspends cleanup while bodies still fly. */
+        const int expired = d->dos_chunk ? !d->until && !d->moving :
+                            msim_dos_int ? !s->player_unit.destroyed && now > d->until : now >= d->until;
         if (expired) {
             remove_debris(s, i);
             i--;
@@ -3582,6 +3596,17 @@ static void dos_actor_pose(msim *s, int i)
     else mech3d_pose_like(hull, base);
 }
 
+/* Movement precedes sync_unit_node. Saved orders and player-led wingmen
+ * do not switch controllers on a mission node change. */
+static int dos_order_changing(const msim *s, int i)
+{
+    const world_actor *actor = &s->actors[i];
+    return s->seen_node && !s->minds[i].counter && actor->table >= 0 &&
+           actor->table < s->logic.table_count &&
+           !(actor->friendly && actor->table == 0 && !s->player_unit.destroyed) &&
+           s->seen_node[i] != s->logic.current[actor->table];
+}
+
 static void actor_move(msim *s, int i, float dt, int dos_ticks, int starting, int jets_installed, int first_move)
 {
     world_actor *ac = &s->actors[i];
@@ -3674,14 +3699,13 @@ static void actor_move(msim *s, int i, float dt, int dos_ticks, int starting, in
          * or a directional jet held (+0x1e / +0x1f / +0x20 / +0x21) no lift - the vertical acceleration 0 (rising: -g),
          * 0x100196cc..0x10019711; else lift (combat_jets). The flag is combat_unit.jet_forward (combat_jets_dy /
          * combat_jets) */
-        /* A DOS mission order change ends the attack manoeuvre before
-         * movement. Release the jets now, even though sync_unit_node
-         * dispatches the new order later in the controller pass. */
-        if (msim_dos_int && m->jet && m->state == AI_ATTACK && m->man >= 0 &&
-            !m->counter && s->seen_node && ac->table >= 0 && ac->table < s->logic.table_count &&
-            !(ac->friendly && ac->table == 0 && !s->player_unit.destroyed) &&
-            s->seen_node[i] != s->logic.current[ac->table])
+        /* On a change of orders, release thrust before moving. A grounded
+         * pilot still uses the previous jet input for leg steering (0x27ce3). */
+        int steering_jet = 0;
+        if (msim_dos_int && m->jet && m->state == AI_ATTACK && m->man >= 0 && dos_order_changing(s, i)) {
+            steering_jet = s->units[i].y - s->units[i].ground <= (s->centre_h ? s->centre_h[i] : 550.0f);
             m->jet = 0;
+        }
         int firing = m->jet && s->units[i].jets > 0 && s->units[i].jet_fuel > 0 && !s->units[i].no_jump && !s->units[i].shutdown;
         int jdir = m->jet_side < 0 ? 1 : m->jet_side > 0 ? 2 : m->jet_forward ? 3 : m->jet_back ? 4 : 0;   /* the first of
                                                                                * left, right, forward, back */
@@ -3752,7 +3776,7 @@ static void actor_move(msim *s, int i, float dt, int dos_ticks, int starting, in
                  * toward the demand with T = chop(0.3 x 182) = 54 ticks (0x2675c): a turn builds up and runs on ~0.3 s.
                  * Found by the GBL port's emulated comparison (GBL 0x28054 / 0x278e1; MW2.EXE the same code) */
                 const combat_unit *unit = &s->units[i];
-                int jets_held = m->jet && unit->jets > 0 && !unit->no_jump && !unit->shutdown && unit->jet_fuel >= 0;
+                int jets_held = (m->jet || steering_jet) && unit->jets > 0 && !unit->no_jump && !unit->shutdown && unit->jet_fuel >= 0;
                 if (jets_held) rate = dos_jet_turn(m->turn, !starting && unit->jet_fuel > 0);
                 else {
                     int airborne = s->units[i].y - s->units[i].ground > (s->centre_h ? s->centre_h[i] : 550.0f);
@@ -4101,11 +4125,11 @@ static void ai_escape_terrain(ai_mind *m, float heading, float goal, int ticks, 
 {
     if (m->terrain_escape_ticks <= 0) {
         if (m->terrain_block_ticks < 182 || m->throttle <= 0.0f) return;
-        /* Keep combat and formation steering. The CINDSCN1 Hellbringer
+        /* Keep combat, direct orders and formation steering. The CINDSCN1 Hellbringer
          * reverses after a one-second stall and the EDAMSCN1 follower
          * steers away itself. Routes to structures can still recover. */
         if (dos && (m->state == AI_ATTACK || m->state == AI_FOLLOW || (m->state == AI_TARGET && m->tgt >= -1) ||
-                    m->rule_fired || m->terrain_slide_ticks > 0)) return;
+                    m->state == AI_GODIRECT || m->rule_fired || m->terrain_slide_ticks > 0)) return;
         const float downhill = atan2f(m->terrain_normal[0], m->terrain_normal[1]) * 57.29578f;
         const float side = wrap180((dos ? heading : goal) - downhill);
         /* Give the DOS obstacle controller time to finish a turn away from
@@ -4167,17 +4191,14 @@ static void dos_actor_footstep(msim *s, int i)
 
 /* The DOS animation task can finish a stride after the controller dies.
  * Its remaining keys still move detached nodes and queue sound events.
- * Keep the struck pose for the renderer and the collision hull. */
+ * Retain their final transforms for any later breakup of the wreck. */
 static void dos_finish_wreck_gait(msim *s, int i, int ticks)
 {
     world_actor *ac = &s->actors[i];
     anim_player *player = &s->anim_pl[i];
-    const anim_player pose = *player;
     int rate = ac->mech.anim_rate > 0 ? ac->mech.anim_rate : 70;
     anim_player_step(&ac->anim, player, -1, 0, rate, (float)ticks, 1);
     dos_animate_parts(s, i, &ac->mech, &ac->anim, player);
-    memcpy(player->dos_value, pose.dos_value, sizeof player->dos_value);
-    memcpy(player->dos_rot, pose.dos_rot, sizeof player->dos_rot);
 }
 
 static void actors_animate(msim *s, float dt, int dos_ticks)
@@ -4222,7 +4243,7 @@ static void actors_animate(msim *s, float dt, int dos_ticks)
             int rate = ac->mech.anim_rate > 0 ? ac->mech.anim_rate : 70;   /* the TSK key time */
             /* DOS 0x2809c clears the gait request while the mech coasts
              * through a power-down. The current key still finishes. */
-            const int down = msim_dos_int && (s->units[i].shutdown || (s->powered_down && s->powered_down[i]));
+            const int down = msim_dos_int && (s->units[i].offline || s->units[i].shutdown || (s->powered_down && s->powered_down[i]));
             if (m && !down && fr > 1.0f / 32.0f) {
                 gait = fr < 0.25f ? 1 : fr < 0.75f ? 2 : 3;
                 req = gait == 3 ? 1 : 0;
@@ -4349,6 +4370,12 @@ void msim_step(msim *s, int32_t dt_ms)
                 s->online_at && s->online_at[i] >= 0.0f && (float)(s->now - dt_ms) >= s->online_at[i] &&
                 !(s->powered_down && s->powered_down[i]))
                 unit->offline = 0;
+            /* A new power-down order disables contact before the movement
+             * pass, while the drive still coasts on the previous input. */
+            if (!unit->destroyed && !first_frame && dos_order_changing(s, i)) {
+                const uint32_t order = scenario_order(s, s->actors[i].table);
+                if (order == 0x400 || order == 0x800 || order == 0x10) unit->offline = 1;
+            }
             if (unit->destroyed) actor_wreck_move(s, i, dt, dos_ticks);
             else actor_move(s, i, dt, dos_ticks, starting,
                             unit->jets > 0 && !unit->no_jump, first_frame);
@@ -4505,8 +4532,9 @@ void msim_step(msim *s, int32_t dt_ms)
             continue;
         }
         /* 0x242a1 dispatches the posted sighting after the star's node
-         * change. This determines which order the sighting interrupts. */
-        if (msim_dos_int && l == ac && m->event_cond == 7) {
+         * change. The leader slot at 0x2b180 owns this dispatch. A pilot
+         * taking over formation duties does not inherit the sighting. */
+        if (msim_dos_int && l == ac && ac->leader && m->event_cond == 7) {
             group_assign(s, ac->table, i, m->event_who);
             m->event_cond = 0;
         }
@@ -7023,6 +7051,7 @@ static void projectile_step(msim *s, float ticks, int dos_ticks)
          * (DOS 0x506f0 / 0x50bc6, 3D 0x10044f60). */
         float total = msim_dos_int ? (float)dos_ticks : ticks;
         float step, o[3], dv[3], dos_unit_contact[3];
+        int32_t dos_next[3] = {0};
         float tbest = 2;
         int hit_unit = -2, hit_group = 0, gone = 0, sub, nsub = msim_dos_int ? 1 : (int)ceilf(total);
         if (msim_dos_int && !dos_ticks) continue;
@@ -7031,7 +7060,6 @@ static void projectile_step(msim *s, float ticks, int dos_ticks)
         for (sub = 0; sub < nsub && hit_unit == -2; sub++) {
             const float ov[3] = {sh->vx, sh->vy, sh->vz};
             float vnew[3];
-            int32_t dos_next[3];
             o[0] = sh->x; o[1] = sh->y; o[2] = sh->z;
             if (sh->prox && sh->homing != -2) {
                 /* 0x10044f60: a projectile flagged by the guidance (+0x38 & 0x8000) skips the collision test and hits its
@@ -7237,7 +7265,10 @@ static void projectile_step(msim *s, float ticks, int dos_ticks)
             dealt = combat_hit(tu, sh->weapon, hit_group, rel_angle, &s->rng);
             if (msim_dos_int && hit_unit == -1 && s->on_player_impact) {
                 int32_t direction[3];
-                memcpy(direction, sh->dos_vel, sizeof direction);
+                /* DOS 0x50aae shakes the cockpit along the integrated velocity,
+                 * while armour facing at 0x509d4 uses the incoming velocity.
+                 * A proximity hit skips the segment integration entirely. */
+                memcpy(direction, sh->prox ? sh->dos_vel : dos_next, sizeof direction);
                 msim_dos_normalize(direction);
                 s->on_player_impact(s->shot_user, direction);
             }
@@ -9563,6 +9594,9 @@ static void dos_shatter_wreck(msim *s, int unit, const float centre[3])
     combat_unit *wreck = unit < 0 ? &s->player_unit : &s->units[unit];
     const mech3d *model = unit < 0 ? player_hull(s) : msim_unit_hull(s, unit);
     const unsigned detached = s->fly_seen ? s->fly_seen[unit + 1] : mech3d_fly_mask(wreck->loc_gone);
+    /* A fatal collision can shatter the wreck before the next camera
+     * update. Release the remaining pieces from the death model. */
+    if (unit >= 0 && s->col_lod && s->col_lod_ok) model = dos_wreck_hull(s, unit);
     dos_blow_off_remaining(s, unit, model, UINT_MAX, detached);
     wreck->dos_wreck_shattered = 1;
     unit_sound(s, 181, centre);

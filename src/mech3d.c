@@ -2176,6 +2176,9 @@ static void wp_place_parts(world3d_paths *P, mech3d *world, int only_rec, int on
         } else if (ri < 0) continue;
         if (wp_world(&P->recs[ri], node, &w, 0) != 0) continue;
         pp->pos[0] = (int32_t)lrintf(w.t[0]); pp->pos[1] = (int32_t)lrintf(w.t[1]); pp->pos[2] = (int32_t)lrintf(w.t[2]);
+        /* The path replaces the original placement, including any four-centimetre
+         * decal lift. Don't subtract that lift again when the vehicle settles. */
+        pp->ground_draw_lift = 0;
         memcpy(pp->rot, w.R, sizeof w.R);
         pp->has_rot = 1;
         pp->has_dos_rot = 0;   /* the path replaces the authored pose */

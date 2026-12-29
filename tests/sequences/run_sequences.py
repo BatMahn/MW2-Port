@@ -14949,6 +14949,160 @@ def silver_staff_native_patrol_aim(c):
 
 
 @sequence
+def rico_native_shot_range(c):
+    """The distant weapon falls outside earshot after the cockpit advances."""
+    # The DOS capture used a lone Timber Wolf versus Mad Dog, Stormcrow and Nova.
+    import struct
+    files = _dos_instant_fixture(c)
+    del files['USERSTAR.BWD']
+    for name in list(files):
+        if name.startswith('EN'):
+            data = bytearray(files[name])
+            for k, (model, variant, chassis, loadout) in enumerate((
+                    (96, 33, b'strmcrow', b'stm00std'), (76, 31, b'nova', b'nva00std')), 1):
+                gps = data.index(b'GPS\0') + k * 92
+                struct.pack_into('<HH', data, gps + 8, model, variant)
+                struct.pack_into('<9s9s', data, gps + 36, chassis, loadout)
+            files[name] = bytes(data)
+    with open(os.path.join(HERE, 'rico_native_shot_range_ticks.txt')) as capture:
+        ticks = ' '.join(capture.read().split())
+    run = c.run(secs=9055 / 182 + 0.01, mission='RICOSCN1', dos_look=True, files=files,
+                twist=0, size='640x480', dump='/0.001',
+                keys=[(8.37363, '0')], hold=[(12.37088, 14.51923, 'space')],
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_RENDER': '320x200', 'MW2_WATCH_ACTOR': '1'})
+    expected = {9001: (3757, -8806), 9028: (3722, -9071)}
+    samples = {s['now'] * 182 // 1000: s for s in run.states}
+    actual = {t: (samples[t].get('w_x'), samples[t].get('w_z')) for t in expected if t in samples}
+    c(actual == expected, 'RICOSCN1 actor 2 follows the DOS path', str(actual))
+
+
+@sequence
+def golden_spade_native_step_jolt(c):
+    """A footstep falls outside earshot as the cockpit recovers from a hit."""
+    with open(os.path.join(HERE, 'golden_spade_native_step_jolt_ticks.txt')) as capture:
+        ticks = ' '.join(capture.read().split())
+    run = c.run(secs=22071 / 182 + 0.01, mission='GOLDSCN1', dos_look=True,
+                twist=0, size='640x480', dump='/0.001',
+                keys=[(9.32418, '0')], hold=[(12.34890, 14.55769, 'space')],
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_RENDER': '320x200', 'MW2_WATCH_ACTOR': '1'})
+    expected = {22001: (31124, 20067), 22008: (31129, 20117), 22015: (31134, 20167), 22020: (31138, 20203), 22027: (31143, 20253), 22033: (31147, 20296)}
+    samples = {s['now'] * 182 // 1000: s for s in run.states}
+    actual = {t: (samples[t].get('w_x'), samples[t].get('w_z')) for t in expected if t in samples}
+    c(actual == expected, 'GOLDSCN1 actor 2 follows the DOS path', str(actual))
+
+
+@sequence
+def sable_flame_native_return(c):
+    """The Hellbringer retains direct steering on return from combat."""
+    with open(os.path.join(HERE, 'sable_flame_native_return_ticks.txt')) as capture:
+        ticks = ' '.join(capture.read().split())
+    run = c.run(secs=33572 / 182 + 0.01, mission='SABLSCN1', dos_look=True,
+                twist=0, size='640x480', dump='/0.001',
+                keys=[(8.39286, '0')], hold=[(12.38187, 14.54396, 'space')],
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_RENDER': '320x200', 'MW2_WATCH_ACTOR': '1'})
+    expected = {33504: (-21926, 36908), 33521: (-22087, 37076)}
+    samples = {s['now'] * 182 // 1000: s for s in run.states}
+    actual = {t: (samples[t].get('w_x'), samples[t].get('w_z')) for t in expected if t in samples}
+    c(actual == expected, 'SABLSCN1 actor 2 follows the DOS path', str(actual))
+
+
+@sequence
+def silver_staff_native_jet_steering(c):
+    """The grounded Nova finishes its turn without another frame of thrust."""
+    with open(os.path.join(HERE, 'silver_staff_native_jet_steering_ticks.txt')) as capture:
+        ticks = ' '.join(capture.read().split())
+    run = c.run(secs=12061 / 182 + 0.01, mission='SILVSCN1', dos_look=True,
+                twist=0, size='640x480', dump='/0.001',
+                keys=[(9.18681, '0')], hold=[(12.38736, 14.54945, 'space')],
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_RENDER': '320x200', 'MW2_WATCH_ACTOR': '6'})
+    expected = {12004: (33863, -27395), 12017: (33903, -27508), 12032: (33932, -27651)}
+    samples = {s['now'] * 182 // 1000: s for s in run.states}
+    actual = {t: (samples[t].get('w_x'), samples[t].get('w_z')) for t in expected if t in samples}
+    c(actual == expected, 'SILVSCN1 actor 7 follows the DOS path', str(actual))
+
+
+def _dos_actor_path(c, mission, actor, throttle_time, trigger, expected):
+    with open(os.path.join(HERE, c.name + '_ticks.txt')) as capture:
+        frames = capture.read().split()
+    run = c.run(secs=int(frames[-1]) / 182 + 0.01, mission=mission, dos_look=True,
+                twist=0, size='640x480', dump='/0.001', keys=[(throttle_time, '0')],
+                hold=[(*trigger, 'space')],
+                env={'MW2_TEST_FRAME_TICKS': ' '.join(frames), 'MW2_RENDER': '320x200',
+                     'MW2_WATCH_ACTOR': str(actor - 1)})
+    samples = {s['now'] * 182 // 1000: s for s in run.states}
+    actual = {t: (samples[t].get('w_x'), samples[t].get('w_z')) for t in expected if t in samples}
+    c(actual == expected, '%s actor %d follows the DOS path' % (mission, actor), str(actual))
+
+
+@sequence
+def golden_spade_native_second_leg(c):
+    """The second leg loss releases the head before the arms of the wreck."""
+    with open(os.path.join(HERE, 'golden_spade_native_second_leg_ticks.txt')) as capture:
+        ticks = ' '.join(capture.read().split())
+    run = c.run(secs=14979 / 182 + 0.01, mission='GOLDSCN1', dos_look=True,
+                twist=0, size='640x480', keys=[(8.69780, '0')],
+                hold=[(10.47253, 11.30495, 'right'), (12.34615, 14.57418, 'space')],
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_RENDER': '320x200', 'MW2_DEBRIS_TRACE': '1'})
+    c('debris bounce 14948 body 3' in run.out.splitlines(), 'the arm rebounds on the DOS frame')
+
+
+@sequence
+def golden_spade_native_wreck(c):
+    """The surviving Warhawk follows the recorded route after a wingmate breaks apart."""
+    _dos_actor_path(c, 'GOLDSCN1', 3, 9.13462, (12.34615, 14.57418),
+                    {18653: (13608, 17753), 18720: (13986, 17654)})
+
+
+@sequence
+def sable_flame_native_leader_loss(c):
+    """The surviving Mad Dogs finish the return after losing the leader."""
+    _dos_actor_path(c, 'SABLSCN1', 3, 9.32967, (12.36538, 14.58791),
+                    {41019: (-43105, 30222), 41057: (-43549, 29948)})
+
+
+@sequence
+def sable_flame_native_restart(c):
+    """A powered-down Mad Dog completes its stride before restarting."""
+    _dos_actor_path(c, 'SABLSCN1', 4, 8.31044, (12.38462, 14.57418),
+                    {43105: (-46592, 20027), 43170: (-45986, 20027)})
+
+
+@sequence
+def sable_flame_native_wreck_hull(c):
+    """The Hellbringer breaks apart using the death model."""
+    _dos_actor_path(c, 'SABLSCN1', 3, 8.31044, (12.38462, 14.54670),
+                    {35215: (-45642, 20292), 35283: (-46034, 21137)})
+
+
+@sequence
+def silver_staff_native_end_camera(c):
+    """A flying part still bounces after the player dies."""
+    _dos_actor_path(c, 'SILVSCN1', 1, 8.28846, (12.38187, 14.51923),
+                    {24482: (108908, -15322), 24545: (109418, -15526)})
+
+
+@sequence
+def umber_wall_native_transport_debris(c):
+    """Transport fragments leave the parent at its original placement height."""
+    _dos_actor_path(c, 'UMBESCN1', 1, 8.30220, (12.37637, 14.54945),
+                    {45324: (234926, 105090), 45387: (234892, 104428)})
+
+
+@sequence
+def silver_staff_native_wreck_motion(c):
+    """The Nova completes its last animation keys before breaking apart."""
+    _dos_actor_path(c, 'SILVSCN1', 2, 8.29396, (12.35165, 14.53022),
+                    {18959: (119188, -27201), 19011: (119071, -27437)})
+
+
+@sequence
+def silver_staff_native_rest_contact(c):
+    """A new rest order disables unit contact before the Nova finishes coasting."""
+    _dos_actor_path(c, 'SILVSCN1', 7, 8.01374, (12.38187, 14.57143),
+                    {20253: (30514, -69641), 20313: (30384, -69128)})
+
+
+@sequence
 def teal_native_detached_step(c):
     """A Kit Fox loses its centre torso mid-stride. Its final step still consumes a sound pitch draw."""
     # At 30,000 cycles the third Kit Fox breaks apart before the step at tick 20995.
