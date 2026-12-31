@@ -1148,6 +1148,7 @@ static int view_in_cockpit(void);   /* VIEW_IN_COCKPIT (DAT_1024e678, the engine
  * port's g_snd_* below, set where the frame's camera is final (camera_modes). The cockpit flag DAT_1024e678 (the
  * "halve" argument of most callers) is set there too (0x1002dc90: 0, the cockpit camera 0x1002e640: 1) - g_snd_pit. */
 static float g_snd_eye[3], g_snd_yaw;
+static float g_dos_motion_eye[3];
 static int   g_snd_ok, g_snd_pit = 1;
 static int   g_reset_object_sounds;
 static int   g_snd_frame_ticks = 6;
@@ -1281,6 +1282,26 @@ static int player_torso_motor_active(void)
     return view_in_cockpit() && fabsf(g_twist_dem - g_pl.twist) > 2.0f;
 }
 
+static int g_dos_jet_pending;
+
+static void player_jet_effects(void)
+{
+    float feet[3], nozzle[3];
+    const float *origin = g_pl.mount_from;
+    if (!msim_dos_int || !g_pl.mount_ok) {
+        snd_player_pos(feet);
+        origin = feet;
+    }
+    msim_jet_flames_at(&g_sim, &g_pl, origin[0], origin[1], origin[2], g_pl.heading,
+                       msim_dos_int ? nozzle : NULL);
+    if (msim_dos_int) {
+        const float fuel = g_sim.player_unit.jet_fuel;
+        if (fuel < 455.0f && fuel + g_snd_frame_ticks > 455.0f)
+            sfx_play(g_sfx, 0xde, 0x64, 0.0f);
+        else snd_at(0xdf, nozzle, 0, snd_cockpit());
+    }
+}
+
 static void dos_player_gait_sound(void)
 {
     /* The player controller runs after weapon dispatch. Its drive demand takes effect on the next move. */
@@ -1294,6 +1315,12 @@ static void dos_player_gait_sound(void)
      * finishes the active gait and the controller still holds its request. */
     player_gait_sound(player_gait_request(g_thr_srv, g_reverse, &gait), g_dos_gait_pos);
     if (g_sim.player_unit.destroyed) return;
+    /* DOS 0x27c15 emits the jet effects in the controller pass. Damage
+     * rolls from incoming fire precede the positional sound pitch. */
+    if (g_dos_jet_pending) {
+        g_dos_jet_pending = 0;
+        player_jet_effects();
+    }
     const int stride = g_pl_ap.key >= 0 && g_pl_ap.key < g_pl_anim.key_count && (g_pl_anim.key_flags[g_pl_ap.key] & 0x10);
     /* 0x27f0e skips MASC for a held jet input even when the tank ran dry. */
     g_dos_masc_drive = g_masc && stride && !g_dos_jet_held;
@@ -1365,7 +1392,12 @@ static void on_sound(void *user, int snd, const float pos[3])
      * gait 0x1000b567, KICKCHNK 0x1000bff2 / 0x1000c53a, NONPSTRT 0x1001ac01, landing 0x1001c115 ... - except a unit's
      * start-up MECTURX2, halved OUTSIDE the cockpit (0x1001ac19: edx = DAT_1024e678 == 0). Heard from the camera; the
      * footsteps (NONFOOT 0x103, 0x1000b4b9 -> 0x1000b370) pass camera - mech: mirrored */
-    if (snd == 0x103) snd_after_gait(snd, pos);
+    /* DOS 0x28c35 tests the landing at the old feet against the
+     * pre-move listener. Even a muted in-range sound rolls pitch. */
+    if (msim_dos_int && (snd == 0xe5 || snd == 0xe6) && g_snd_ok && snd_cockpit())
+        snd_vector_at(snd, pos[0] - g_dos_motion_eye[0], pos[1] - g_dos_motion_eye[1],
+                      pos[2] - g_dos_motion_eye[2], g_snd_yaw, 1);
+    else if (snd == 0x103) snd_after_gait(snd, pos);
     else snd_at(snd, pos, 0, snd == 0xf7 ? !snd_cockpit() : snd_cockpit());
 }
 /* object sound tasks (TSK type 4: 0x1000ec90 -> 0x10032cc0, once per run of the task - every TSK period): a looping
@@ -9098,7 +9130,7 @@ static int pl_move(float dt, float top, int drive_seq)
              * 0x27109 retries the debris hit before doubling the rebound. */
             if (debris_contact) {
                 const float pos[3] = {nx, g_sim.player_unit.y + g_sim.player_centre_h, nz};
-                msim_dos_kick_debris(&g_sim, -1, pos, pos, velocity);
+                msim_dos_retry_debris(&g_sim, -1, pos, velocity);
             }
             g_sim.player_unit.dos_vel[0] = (int32_t)((uint32_t)velocity[0] * 2u);
             g_sim.player_unit.dos_vel[1] = (int32_t)((uint32_t)velocity[2] * 2u);
@@ -11634,6 +11666,8 @@ int main(int argc, char **argv)
             const float pitch_limit = msim_dos_int ? 60.0f : 30.0f;
             /* DOS 0x40aad compares propagation delay to the current frame's whole ticks. */
             g_snd_frame_ticks = dos_ticks;
+            g_dos_jet_pending = 0;
+            if (msim_dos_int) memcpy(g_dos_motion_eye, g_snd_eye, sizeof g_dos_motion_eye);
             mech3d all;
             int i;
             aprev = now;
@@ -12628,22 +12662,8 @@ int main(int argc, char **argv)
                         g_pl_imp3 = 0;
                     }
                     if (g_sim.player_unit.jet_on && !g_dos_eject_pending) {
-                        float pos[3];
-                        const float *origin = g_pl.mount_from;
-                        if (!msim_dos_int || !g_pl.mount_ok) {
-                            snd_player_pos(pos);
-                            origin = pos;
-                        }
-                        msim_jet_flames_at(&g_sim, &g_pl, origin[0], origin[1], origin[2], g_pl.heading,
-                                           msim_dos_int ? pos : NULL);
-                        if (msim_dos_int) {
-                            /* 0x28ae0 uses the posed nozzle each tick, except for the
-                             * frame that crosses the low-fuel warning threshold. */
-                            float fuel = g_sim.player_unit.jet_fuel;
-                            if (fuel < 455.0f && fuel + dos_ticks > 455.0f)
-                                sfx_play(g_sfx, 0xde, 0x64, 0.0f);
-                            else snd_at(0xdf, pos, 0, snd_cockpit());
-                        }
+                        if (msim_dos_int && g_pl_ap_ok) g_dos_jet_pending = 1;
+                        else player_jet_effects();
                     }
                     /* the damage alarm 0xd0: with each announced critical (below, by the messages: 0x100167b0 is its only caller) */
                     /* touching down on the terrain from a fall or a jump (engine 0x10019310 at 0x10019e28: faster than 5.384
@@ -12812,9 +12832,11 @@ int main(int argc, char **argv)
                         /* DOS requests the stop sequence so the last stride finishes on the wreck. */
                         g_sim.dos_player_anim_seq = -1;
                         g_sim.dos_player_gait = 0;
-                        snd_player_pos(g_dos_gait_pos);
-                        g_dos_gait_pos[1] += g_sim.player_centre_h;
                     }
+                    /* The controller emits footsteps and motor sounds from the
+                     * current centre, after movement has advanced the chassis. */
+                    snd_player_pos(g_dos_gait_pos);
+                    g_dos_gait_pos[1] += g_sim.player_centre_h;
                     g_sim.dos_player_model = &g_pl;
                     g_sim.dos_player_anim_set = &g_pl_anim;
                 }

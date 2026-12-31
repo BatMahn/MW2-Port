@@ -1080,6 +1080,12 @@ static void detached_piece_order(void)
     float point[3];
     assert(dos_scan_segment(&sim, 0, &ray, &unit, &group, &part, &debris, point, NULL, 1) == 300);
     assert(debris == 0 && t.dos_query_normal[0] == -1 && t.dos_query_normal[2] == 0);
+    /* A later box loses to the detached sphere. Its vertical normal must
+     * not replace the one used for the next zero-step landing test. */
+    sim.debris[0].p[1] = -80;
+    assert(dos_scan_segment(&sim, 0, &ray, &unit, &group, &part, &debris, point, NULL, 1) == 300);
+    assert(debris == 0 && t.dos_hit_normal_y > 0 && t.dos_query_normal[1] == 0);
+    sim.debris[0].p[1] = 0;
     sequence = 12;
     assert(dos_scan_segment(&sim, 0, &ray, &unit, &group, &part, &debris, point, NULL, 1) == 300);
     assert(debris == 0 && t.dos_query_normal[2] < 0);
@@ -1299,6 +1305,15 @@ static void stopped_debris_retry(void)
     actor_move(&sim, 0, 1.0f / 182, 1, 0, 0, 0);
     assert(units[0].dos_vel[0] == 1492 && units[0].dos_vel[1] == 5448);
     assert(sim.dos_gaussian_index == 12);   /* Six draws per toss. */
+
+    /* A walkable contact clears only after both kicks. The next
+     * stationary probe cannot retry against a cleared contact. */
+    terrain_t t = {.dos_hit_normal_y = 1};
+    sim.terrain = &t;
+    units[0].blocked = 1;
+    actor_move(&sim, 0, 1.0f / 182, 1, 0, 0, 0);
+    assert(!units[0].blocked && sim.dos_gaussian_index == 24);
+    sim.terrain = NULL;
 }
 
 static void movement_contacts(void)

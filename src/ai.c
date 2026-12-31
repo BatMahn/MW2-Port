@@ -1360,6 +1360,17 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt, int 
             }
             if (m->to_navref && v->navref_ok) { want = v->navref_bearing; dist = v->navref_dist; R = ai_goal_radius(v->navref_radius); break; }
             if (m->target && v->has_enemy) { want = v->enemy_bearing; dist = v->enemy_dist; R = 10000.0f; break; }
+            /* 0x2277e can restore an authored navigation point in the
+             * middle of the scan. 0x225df already steers to that point
+             * on this update, before the next view is built. */
+            if (ai_dos_int && m->dos_popped && v->dos_saved_nav && m->node_tgt == v->dos_saved_nav) {
+                const int32_t x = (int32_t)lroundf(v->dos_saved_x - v->self_x);
+                const int32_t z = (int32_t)lroundf(v->dos_saved_z - v->self_z);
+                want = (float)dos_atan2(x, z) / 65536.0f;
+                dist = (float)dos_level_distance(x, z);
+                R = ai_goal_radius(v->dos_saved_radius);
+                break;
+            }
             /* 0x2a15a rejects a nav belonging to another star. On entry
              * +0xc0 is zero, but 0x225df still steers on the last +0xd4. */
             if (ai_dos_int && !v->has_goal && (m->node_tgt >> 16) == 1) {

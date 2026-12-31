@@ -9349,6 +9349,22 @@ def sable_flame_native_player_pulse_fire(c):
 
 
 @sequence
+def taupe_native_landing_contact(c):
+    """The player lands on a Kit Fox without provoking a change of target."""
+    with open(os.path.join(HERE, 'taup_contact_ticks.txt')) as capture:
+        ticks = ' '.join(capture.read().split())
+    run = c.run(secs=11955 / 182 + 0.01, mission='TAUPSCN1', dos_look=True,
+                mech='maddog/mdg00std', twist=0, size='640x480', dump='/0.001',
+                keys=[(9.04945, '0')], hold=[(10.52198, 11.03297, 'right'), (13.30769, 15.94231, 'space')],
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_RENDER': '320x200', 'MW2_WATCH_ACTOR': '5'})
+    # At 11820 the DOS unit index is 6 but the active contact count is zero.
+    expected = {11906: (2, 150.2), 11955: (2, 160.6)}
+    actual = {s['now'] * 182 // 1000: (s.get('w_st'), s.get('w_hd')) for s in run.states
+              if s['now'] * 182 // 1000 in expected}
+    c(actual == expected, 'the Kit Fox continues turning toward its original target', str(actual))
+
+
+@sequence
 def sable_flame_bump_retaliation(c):
     last = 37745
     ticks = ' '.join(map(str, [*range(168, 3109, 14), *range(3127, last + 1, 19)]))
@@ -12634,19 +12650,27 @@ def controls_driver_std_menu(c):
     only (a held J opens one page, it does not go on to confirm Abort Mission). Without it (the shipped files: no
     KEYBOARD.STD) J and K do nothing in the menu"""
     std = b'# Menu system controls\r\nmenu_enter {\r\n\t+ keyboard\tJ\r\n}\r\nmenu_abort {\r\n\t+ keyboard\tK\r\n}\r\n'
-    _GIDDI_RUNS.add(c.name)
+    # Give both runs the same private driver directory. The CD can
+    # supply additional joystick and mouse maps in either run.
+    _GIDDI_RUNS.update((c.name, c.name + '_none'))
+
+    def map_count(run):
+        match = re.search(r'controls: (\d+) driver map file', run.out)
+        return int(match[1]) if match else 0
+
     keys = [(UP, '0'), (10, 'esc')]
     hold = [(11, 12.5, 'j'), (13.5, 13.8, 'k'), (14.5, 14.8, 'k')]
     cd = {'MW2_CD_DIR': os.path.join(GTEST, 'cd')}   # the disc (GIDDI\\KEYBOARD.DLL), as the launcher passes it
     r = c.run(secs=16, files={'giddi/keyboard.std': std}, keys=keys, hold=hold, env=cd)
-    c('controls: 1 driver map file(s)' in r.out, 'giddi/keyboard.std read after INPUT.MAP', (re.findall(r'controls: .*', r.out) or ['-'])[-1])
+    with_keyboard = map_count(r)
     c(r.at(10.5)['menu'] == 1, 'Esc opens the MAIN MENU', 'menu %d' % r.at(10.5)['menu'])
     c(r.at(12.4)['menu'] == 2, 'held J (menu_enter): Enter once - Abort Mission opens, not confirmed', 'menu %d' % r.at(12.4)['menu'])
     c(r.tag('over') is None, 'the mission is not aborted')
     c(r.at(14.2)['menu'] == 1 and r.at(15.2)['menu'] == 0, 'K (menu_abort) goes back a page each press',
       'menu %d, %d' % (r.at(14.2)['menu'], r.at(15.2)['menu']))
     r = c.run('_none', secs=16, keys=keys, hold=hold, env=cd)
-    c('driver map file' not in r.out, 'the shipped files: no .std read (no KEYBOARD.STD)')
+    c(with_keyboard == map_count(r) + 1, 'keyboard.std adds one driver map after INPUT.MAP',
+      'with keyboard %d, without %d' % (with_keyboard, map_count(r)))
     c(r.at(12.4)['menu'] == 1 and r.at(15.2)['menu'] == 1, 'J and K do nothing in the menu without it',
       'menu %d, %d' % (r.at(12.4)['menu'], r.at(15.2)['menu']))
 
@@ -15035,6 +15059,22 @@ def _dos_actor_path(c, mission, actor, throttle_time, trigger, expected):
 
 
 @sequence
+def brow_native_landing_range(c):
+    """A landing 50109 cm from the previous cockpit eye must not roll pitch."""
+    with open(os.path.join(HERE, 'brow_landing_ticks.txt')) as capture:
+        ticks = ' '.join(capture.read().split())
+    run = c.run(secs=5439 / 182 + 0.01, mission='BROWSCN1', dos_look=True,
+                mech='nova/nva00std', twist=0, size='640x480', dump='/0.001',
+                keys=[(8.46703, '0')], hold=[(12.68681, 43.46978, 'space')],
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_RENDER': '320x200',
+                     'MW2_WATCH_ACTOR': '5'})
+    expected = {5404: (-23575, 31983), 5422: (-23605, 31863)}
+    actual = {s['now'] * 182 // 1000: (s.get('w_x'), s.get('w_z')) for s in run.states
+              if s['now'] * 182 // 1000 in expected}
+    c(actual == expected, 'the Falcon Jenner follows the recorded path after landing', str(actual))
+
+
+@sequence
 def golden_spade_native_second_leg(c):
     """The second leg loss releases the head before the arms of the wreck."""
     with open(os.path.join(HERE, 'golden_spade_native_second_leg_ticks.txt')) as capture:
@@ -15082,6 +15122,31 @@ def silver_staff_native_end_camera(c):
 
 
 @sequence
+def umber_wall_native_mining_machine(c):
+    """The shovel fragments inherit the nested shovel's world position."""
+    run = c.run(secs=1.3, mission='UMBESCN1', dos_look=True, twist=0, size='640x480',
+                env={'MW2_TEST_FRAME_TICKS': '173 189 202 215 227 240',
+                     'MW2_TEST_BLD_KILL': '0.9:7', 'MW2_DEBRIS_TRACE': '2'})
+    positions = [tuple(map(int, p)) for p in re.findall(r'kind 3 at (-?\d+) (-?\d+) (-?\d+)', run.out)]
+    c(positions == [(-18050, 1759, 67311), (-18195, 1391, 66923)],
+      'the shovel breaks apart at the intact pose', str(positions))
+
+
+@sequence
+def umber_wall_native_collision_bearing(c):
+    """The gunship takes a torso hit while its heading and twist exceed one turn."""
+    _dos_actor_path(c, 'UMBESCN1', 10, 7.76923, (12.33242, 14.55220),
+                    {44502: (103152, 25015), 44560: (103421, 24651)})
+
+
+@sequence
+def umber_wall_native_landing_debris(c):
+    """A falling gunship breaks apart before its new transform is applied."""
+    _dos_actor_path(c, 'UMBESCN1', 6, 8.29670, (12.35989, 14.52747),
+                    {23693: (-16962, 26590), 23765: (-16388, 26896)})
+
+
+@sequence
 def umber_wall_native_transport_debris(c):
     """Transport fragments leave the parent at its original placement height."""
     _dos_actor_path(c, 'UMBESCN1', 1, 8.30220, (12.37637, 14.54945),
@@ -15100,6 +15165,25 @@ def silver_staff_native_rest_contact(c):
     """A new rest order disables unit contact before the Nova finishes coasting."""
     _dos_actor_path(c, 'SILVSCN1', 7, 8.01374, (12.38187, 14.57143),
                     {20253: (30514, -69641), 20313: (30384, -69128)})
+
+
+@sequence
+def teal_native_debris_retry(c):
+    """A zero-length rebound clears contact at the walkable landing before the next kick."""
+    with open(os.path.join(HERE, 'teal_native_debris_retry_ticks.txt')) as capture:
+        ticks = ' '.join(capture.read().split())
+    run = c.run(secs=41501 / 182 + 0.01, mission='TEALSCN1', dos_look=True,
+                twist=0, size='640x480', dump='/0.001',
+                keys=[(8.57143, '0')], hold=[(12.34615, 14.55220, 'space')],
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_RENDER': '320x200', 'MW2_DEBRIS_TRACE': '1'})
+    # Player movement uses the previous simulation clock. DOS kicks the same
+    # detached part twice at 41440, then only once at 41449 and stops at 41458.
+    kicks = re.findall(r'^debris kick ([0-9]+) body 0$', run.out, re.M)
+    counts = [kicks.count(str(t)) for t in (41432, 41440, 41449)]
+    c(counts == [2, 1, 0], 'the player stops retrying a cleared debris contact', str(counts))
+    samples = {s['now'] * 182 // 1000: (s['x'], s['z']) for s in run.states}
+    pos = [samples.get(t) for t in (41449, 41467, 41484)]
+    c(pos == [(-196823, 7904)] * 3, 'the stopped Timber Wolf stays on its DOS coordinates', str(pos))
 
 
 @sequence
@@ -16273,6 +16357,21 @@ def plum_wine_native_flank_jets(c):
 
 
 @sequence
+def bronze_anvil_native_gunship_return(c):
+    """The gunship turns toward its restored nav point on the first update."""
+    with open(os.path.join(HERE, 'bron_return_ticks.txt')) as capture:
+        ticks = ' '.join(capture.read().split())
+    run = c.run(secs=10175 / 182 + 0.01, mission='BRONSCN1', dos_look=True,
+                mech='maddog/mdg00std', twist=0, size='640x480', dump='/0.001',
+                keys=[(9.13462, '0')], hold=[(10.58242, 11.06593, 'right'), (13.35714, 16.00824, 'space')],
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_RENDER': '320x200', 'MW2_WATCH_ACTOR': '7'})
+    expected = {10105: (-12266, -13438), 10148: (-13065, -13369)}
+    actual = {s['now'] * 182 // 1000: (s.get('w_x'), s.get('w_z')) for s in run.states
+              if s['now'] * 182 // 1000 in expected}
+    c(actual == expected, 'the gunship resumes its route after targeting', str(actual))
+
+
+@sequence
 def bronze_anvil_native_detached_mount(c):
     """A detached Gauss mount still takes its carrier's pitch input before its body spins."""
     ticks = ' '.join(map(str, [*range(168, 3109, 14), *range(3127, 10994, 19)]))
@@ -16449,6 +16548,21 @@ def bronze_anvil_native_scenery_audio_order(c):
 
     sounds = re.findall(r'^SFXLOG 48\.709 snd (181|251) ', run.out, re.M)
     c(sounds == ['181', '251'], 'the tank kicks its detached turret before the laser impact cue', str(sounds))
+
+
+@sequence
+def golden_spade_native_jet_order(c):
+    """The controller requests the jet cue after incoming fire on the same tick."""
+    with open(os.path.join(HERE, 'gold_jet_order_ticks.txt')) as capture:
+        ticks = ' '.join(capture.read().split())
+    run = c.run(secs=2745 / 182 + 0.01, mission='GOLDSCN1', dos_look=True,
+                mech='nova/nva00std', twist=0, size='640x480', keys=[(8.28297, '0')],
+                hold=[(14.31593, 15.92857, 'j')], files=full_effects_cfg(),
+                env={'MW2_TEST_FRAME_TICKS': ticks, 'MW2_RENDER': '320x200', 'MW2_SFX_LOG': '1'})
+    cues = re.findall(r'^SFXLOG ([\d.]+) snd (210|223) ', run.out, re.M)
+    for time in ('14.479', '14.550', '14.819'):  # DOS ticks 2648, 2660 and 2710
+        order = [snd for stamp, snd in cues if stamp == time]
+        c(order == ['210', '223'], 'impact before jet at ' + time, str(order))
 
 
 @sequence

@@ -108,6 +108,8 @@ typedef struct {
     int   navref_ok;         /* the assigned nav +0x16a (ref 0x2101): 0 = none (0x1000, excluded by 0x10013c40) */
     float navref_dist, navref_bearing, navref_radius;
     int   dos_return_target;
+    int   dos_saved_nav;     /* authored nav restored when a temporary order ends */
+    float dos_saved_x, dos_saved_z, dos_saved_radius;
     int   unit_led;          /* the group's leader is not the player (0x10018f90 != 0) */
     int   leader_ok;         /* ref 0x2201: my leader (another unit) */
     float leader_dist;

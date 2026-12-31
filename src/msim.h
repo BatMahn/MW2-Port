@@ -485,6 +485,8 @@ int32_t msim_dos_camera_min_y(const msim *s, float x, float z);
  * ground (normal y < 0.707) within 1 m ahead rises more than the step height (1 m), when the ground is
  * outside the window (more than 10 m up / 100 m down), or inside a type 1 obstacle. */
 int  msim_can_step(const msim *s, float x0, float z0, float x, float z, float y);
+/* Repeat a stationary debris contact, then apply the DOS landing test. */
+void msim_dos_retry_debris(msim *s, int actor, const float pos[3], const int32_t velocity[3]);
 /* Mech-mech contact (engine 0x1000ba20): every unit is a sphere (MGEO radius, centred centre_h above the feet). A move of
  * unit `self` (-1 the player) from centre p0 to centre p1 touches another unit when the centres come closer than
  * r1 + r2 and closer than before. Returns the unit touched (-1 the player, else an actor; -2 none) with the contact normal

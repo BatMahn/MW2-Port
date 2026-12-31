@@ -1,5 +1,21 @@
 # Changelog
 
+## v2.90 (2026-12-31)
+
+### DOS mode
+
+- In TAUPSCN1, landing on a Kit Fox no longer makes it switch targets after ground contact clears the collision. Active bumps still provoke retaliation.
+- In Bronze Anvil, let the gunship steer toward its restored navigation point on the same update it stops targeting an enemy.
+- In TEALSCN1, use the last accepted contact normal when debris hits a surface again. A later rejected collision no longer changes the rebound.
+- In Umber Wall, preserve the signed vehicle heading and the pose just before a landing impact when a wreck breaks apart. Stationary wrecks now use the same rotation for their fragments.
+- Play the player’s jump-jet cue after incoming damage on the same update. This keeps the random draws in DOS order during combat.
+- Position footsteps and motor sounds at the moved chassis. Use the earlier cockpit position for distant landing sounds so that a landing outside the 500 m range does not change the next AI decision.
+
+### Tests
+
+- Add eight DOS replay checks for TAUPSCN1, TEALSCN1, Umber Wall, BROWSCN1, Bronze Anvil and Golden Spade.
+- Compare the keyboard driver map count against the same CD without the custom map. This allows discs that also supply joystick and mouse maps.
+
 ## v2.89 (2026-12-29)
 
 ### DOS mode
